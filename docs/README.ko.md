@@ -117,6 +117,12 @@ Notes는 노트를 어디에 둘지 묻습니다.
   3. 상대방은 Notes를 열고 **Connect to a server**를 고른 뒤 링크를 붙여넣습니다.
 
   다른 사람이 접속하려면 내 Mac이 켜져 있고 Notes가 실행 중이어야 합니다.
+
+  **바로 실행:** Notes를 직접 빌드했다면 1단계를 명령 하나로 할 수 있습니다. 터미널의 `note` 폴더에서 다음을 실행합니다.
+  ```bash
+  scripts/wifi.sh
+  ```
+  네트워크 공유를 켠 채로 Notes를 열고, 다른 사람이 입력할 주소(예: `http://192.168.0.10:7878`)를 보여 줍니다. 공유는 **Settings → Server**에서 다시 끌 수 있습니다.
 - **항상 켜져 있는 서버로.** 개발 경험이 있는 사람이 서버를 설치하고([서버 운영하기](#server) 참고), 모두 그 주소로 접속합니다.
 
 페이지 하나만 공유하려면 그 페이지를 열고 **Share**(공유)를 누른 뒤 상대의 이메일을 입력합니다. 상대가 같은 서버에 그 이메일로 로그인하면 *Shared with me*(나와 공유됨)에 페이지가 나타납니다. 페이지를 공유하면 그 안의 하위 페이지도 함께 공유됩니다.
@@ -207,6 +213,7 @@ Notes는 노트를 어디에 둘지 묻습니다.
 cargo run --release -p note-app        # 데스크톱 앱(실행 파일 이름: notes)
 cargo run --release -p note-server     # 단독 서버
 scripts/bundle-macos.sh                # target/release/bundle/Notes.app 과 note-server
+scripts/wifi.sh                        # 로컬 네트워크 공유를 켜고 앱 실행(notes --wifi)
 ```
 
 `NOTES_HOME=/some/dir`를 설정하면 앱의 환경설정과 내장 서버 데이터를 다른 곳에 둡니다. 실제 노트를 건드리지 않고 빌드를 시험할 때 유용합니다. 기본 위치는 플랫폼 데이터 디렉터리(macOS에서는 `~/Library/Application Support/app.Notes.Notes/`)이며, `prefs.json`, `server/notes.sqlite3`, `server/assets/`가 들어 있습니다.

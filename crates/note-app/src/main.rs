@@ -1,5 +1,6 @@
 //! Starts the Notes desktop app. `notes --write-icon DIR` writes the app icon as PNGs (for
-//! packaging) and exits.
+//! packaging) and exits. `notes --wifi` first turns on Settings → Server → "Let other devices
+//! on your network join" (see `scripts/wifi.sh`).
 
 fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().collect();
@@ -13,6 +14,16 @@ fn main() -> eframe::Result {
             }
         }
         return Ok(());
+    }
+
+    if args.iter().any(|a| a == "--wifi") {
+        let mut prefs = note_app::prefs::Prefs::load();
+        if matches!(prefs.server, note_app::prefs::ServerChoice::Remote { .. }) {
+            eprintln!("--wifi: this app is connected to another server, so there's nothing to share from here");
+        } else if !prefs.local_network {
+            prefs.local_network = true;
+            prefs.save();
+        }
     }
 
     tracing_subscriber::fmt()

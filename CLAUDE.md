@@ -9,6 +9,7 @@ cargo test --workspace --no-fail-fast      # all tests (~470); must stay green
 cargo clippy --workspace --all-targets     # must stay at 0 warnings
 cargo test -p note-app --test <name>screens -- --nocapture    # UI walkthroughs; PNGs under target/tmp/ (the test prints each path; NOTES_SCREENS=dir overrides)
 scripts/bundle-macos.sh                    # target/release/bundle/Notes.app + note-server
+scripts/wifi.sh                            # run the app with LAN sharing on (notes --wifi), printing the Wi-Fi address
 NOTES_HOME=$(mktemp -d) target/release/bundle/Notes.app/Contents/MacOS/Notes   # try a build without touching real data
 ```
 

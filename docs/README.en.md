@@ -115,6 +115,12 @@ There are two ways for people to share notes.
   3. They open Notes, choose **Connect to a server**, and paste the link.
 
   Your Mac has to be on and running Notes for them to reach it.
+
+  **Shortcut:** if you built Notes yourself, step 1 is one command. In Terminal, in the `note` folder, run:
+  ```bash
+  scripts/wifi.sh
+  ```
+  It starts Notes with sharing turned on and prints the address the others use (such as `http://192.168.0.10:7878`). Turn sharing off again in **Settings â†’ Server**.
 - **On a server that's always on.** Someone technical sets it up (see [Running a server](#server)), and everyone connects to its address.
 
 To share just one page, open it, click **Share**, and enter the person's email. When they sign in to the same server with that email, the page appears under *Shared with me*. Sharing a page also shares the pages inside it.
@@ -205,6 +211,7 @@ To put the imported pages inside an existing page, use **Import into this pageâ€
 cargo run --release -p note-app        # the desktop app (binary: notes)
 cargo run --release -p note-server     # the standalone server
 scripts/bundle-macos.sh                # target/release/bundle/Notes.app and note-server
+scripts/wifi.sh                        # the app with sharing on the local network turned on (notes --wifi)
 ```
 
 Set `NOTES_HOME=/some/dir` to keep the app's preferences and built-in server data somewhere else, for example to try a build without touching your real notes. By default they're in the platform data directory (`~/Library/Application Support/app.Notes.Notes/` on macOS): `prefs.json`, `server/notes.sqlite3` and `server/assets/`.

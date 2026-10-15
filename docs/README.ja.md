@@ -117,6 +117,12 @@ Notes はノートをどこに置くかを尋ねます。
   3. 相手は Notes を開いて **Connect to a server** を選び、リンクを貼り付けます。
 
   相手が接続するには、自分の Mac の電源が入っていて Notes が起動している必要があります。
+
+  **ショートカット:** Notes を自分でビルドした場合、手順 1 はコマンド 1 つで済みます。ターミナルで `note` フォルダに移動して次を実行します。
+  ```bash
+  scripts/wifi.sh
+  ```
+  ネットワーク共有をオンにして Notes を起動し、相手が入力するアドレス(例: `http://192.168.0.10:7878`)を表示します。共有は **Settings → Server** でオフに戻せます。
 - **常に動いているサーバーで。** 技術に詳しい人がサーバーを用意し([サーバーの運用](#server)を参照)、全員がそのアドレスに接続します。
 
 1 つのページだけを共有するには、そのページを開いて **Share**(共有)をクリックし、相手のメールアドレスを入力します。相手が同じサーバーにそのメールアドレスでサインインすると、*Shared with me*(共有されたページ)にページが表示されます。ページを共有すると、その中のサブページも共有されます。
@@ -207,6 +213,7 @@ Notes はノートをどこに置くかを尋ねます。
 cargo run --release -p note-app        # デスクトップアプリ(実行ファイル名: notes)
 cargo run --release -p note-server     # 単体のサーバー
 scripts/bundle-macos.sh                # target/release/bundle/Notes.app と note-server
+scripts/wifi.sh                        # ローカルネットワーク共有をオンにしてアプリを起動(notes --wifi)
 ```
 
 `NOTES_HOME=/some/dir` を設定すると、アプリの設定と内蔵サーバーのデータを別の場所に置きます。実際のノートに触れずにビルドを試すときに便利です。既定ではプラットフォームのデータディレクトリ(macOS では `~/Library/Application Support/app.Notes.Notes/`)にあり、`prefs.json`、`server/notes.sqlite3`、`server/assets/` が入っています。
