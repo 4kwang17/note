@@ -4,7 +4,7 @@
 //! A page belongs to whoever created it or one of its ancestors (to the workspace owners when a
 //! page on the way up has no creator). Others edit or view it through a share for their email
 //! on the page or an ancestor. The server computes that [`Access`] with [`access_map`] /
-//! [`access_of`], mirroring personal-note's SQL `page_access`; the app reads it from
+//! [`access_of`]; the app reads it from
 //! [`Page::access`] to build the sidebar sections ([`group_pages`]) and to offer only the moves
 //! the server's guard accepts.
 

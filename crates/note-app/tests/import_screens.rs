@@ -66,8 +66,7 @@ impl egui::DroppedFile for Dropped {
     }
 }
 
-/// A workspace export as personal-note writes it: pages, a picture, the calendar and two
-/// people's workouts.
+/// A workspace export: pages, a picture, the calendar and two people's workouts.
 fn export_zip(dir: &Path) -> PathBuf {
     let files: Vec<(&str, Vec<u8>)> = vec![
         ("Trip plan/Trip plan.md", "# ✈️ Trip plan\n\nFlights on Friday.\n\n[🧳 Packing list](Packing%20list.md)\n".into()),

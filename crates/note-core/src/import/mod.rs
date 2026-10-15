@@ -1,6 +1,6 @@
-//! Importing notes: exports of this app and of personal-note (pages, files, the calendar and
-//! health logs), Notion exports (Markdown & CSV, or HTML), Obsidian vaults and other folders
-//! of Markdown, single Markdown, text, HTML and CSV files, and iCalendar (`.ics`) files.
+//! Importing notes: exports of this app (pages, files, the calendar and health logs), Notion
+//! exports (Markdown & CSV, or HTML), Obsidian vaults and other folders of Markdown, single
+//! Markdown, text, HTML and CSV files, and iCalendar (`.ics`) files.
 //!
 //! [`plan_import`] reads the files into an [`ImportPlan`]: pages (parents first) with their
 //! blocks, the archive files they use, calendar events and health log rows. Links between
@@ -55,7 +55,7 @@ pub const ASSET_REF: &str = "import-asset:";
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ImportSource {
-    /// An export of this app or of personal-note.
+    /// An export of this app.
     Notes,
     Notion,
     Obsidian,

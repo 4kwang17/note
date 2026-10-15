@@ -1,4 +1,4 @@
-//! Blocks to Markdown (lossy, like personal-note's export): text colours, highlights and
+//! Blocks to Markdown (lossy): text colours, highlights and
 //! underline are dropped; callouts become quotes; toggles become list items.
 //!
 //! Page links and sub-page blocks are written as placeholder links

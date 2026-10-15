@@ -1,4 +1,4 @@
-//! The workspace data of a Notes (or personal-note) export, read back: `Calendar.md` and
+//! The workspace data of a Notes export, read back: `Calendar.md` and
 //! the health tables under `Health/` (see `crate::export`).
 
 use chrono::{DateTime, Duration, NaiveDate, NaiveTime, TimeZone, Utc};

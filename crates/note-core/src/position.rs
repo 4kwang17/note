@@ -1,6 +1,6 @@
 //! Fractional ordering keys: strings that sort byte-wise and always leave room between two
 //! neighbours. A port of the `fractional-indexing` algorithm (base 62), so keys made by
-//! personal-note sort the same way here.
+//! other implementations of it sort the same way here.
 
 use thiserror::Error;
 

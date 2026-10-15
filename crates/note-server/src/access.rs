@@ -1,4 +1,4 @@
-//! Who may see and change which page (personal-note's RLS `page_access`, in Rust).
+//! Who may see and change which page.
 //!
 //! A page is private to whoever created it or one of its ancestors (`full`); others get
 //! `edit` / `view` through a share on the page or an ancestor, keyed by email. Creator-less

@@ -1,8 +1,8 @@
 //! SQLite storage: schema, connection pool and small row helpers.
 //!
 //! Ids are UUID strings, timestamps RFC 3339 UTC strings with milliseconds (so they sort
-//! as text), dates `YYYY-MM-DD`. Access rules that Postgres RLS enforced in
-//! personal-note are enforced in the handlers (see `access.rs`).
+//! as text), dates `YYYY-MM-DD`. Access rules are enforced in the handlers (see
+//! `access.rs`).
 
 use std::path::Path;
 use std::str::FromStr;

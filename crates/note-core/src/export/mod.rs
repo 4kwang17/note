@@ -1,4 +1,4 @@
-//! Pages to Markdown files (personal-note's export). A lone page downloads as `.md`; anything
+//! Pages to Markdown files. A lone page downloads as `.md`; anything
 //! more becomes the files of a zip, which the caller writes.
 //!
 //! Each page is `Title.md`, or `Title/Title.md` with its included sub-pages inside `Title/`

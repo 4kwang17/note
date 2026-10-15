@@ -633,7 +633,7 @@ impl State {
         });
     }
 
-    /// Debounced title save (last write wins, like personal-note).
+    /// Debounced title save (last write wins).
     pub fn set_title(&mut self, id: Id, title: String) {
         if let Some(p) = self.pages.get_mut(&id) {
             p.title = title.clone();

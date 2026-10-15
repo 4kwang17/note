@@ -624,7 +624,7 @@ async fn an_editor_cannot_trash_a_page_shared_with_them_directly_inside_another(
     owner.share(top, editor.email(), ShareRole::Editor).await;
     owner.share(inner, editor.email(), ShareRole::Editor).await;
     // "Middle" holds "Inner", which was shared with the editor directly: that's its owner's
-    // to trash (as in personal-note).
+    // to trash.
     expect_status(editor.trash(middle).await, StatusCode::FORBIDDEN);
     assert!(!is_trashed(&owner, middle).await && !is_trashed(&owner, inner).await);
     // Pages that came only with "Top" are the editor's to trash.

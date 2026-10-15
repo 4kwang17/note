@@ -248,7 +248,7 @@ async fn update(State(st): State<AppState>, user: AuthUser, Path(id): Path<Id>, 
     Ok(Json(page))
 }
 
-/// Mirrors personal-note's `pages_guard`: editors stay inside the page shared with them,
+/// Where a page may move: editors stay inside the page shared with them,
 /// owners move freely within the workspace, nobody makes a cycle.
 fn check_move(tx: &Transaction, user: &AuthUser, id: Id, new_parent: Option<Id>, position_changed: bool) -> ApiResult<(Id, Option<Id>)> {
     let access = require_edit(tx, user.id, &user.email, id)?;

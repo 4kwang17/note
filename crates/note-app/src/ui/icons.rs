@@ -1,5 +1,5 @@
 //! Material Symbols by name (generated from `egui_material_icons`), for page icons stored
-//! as `ms:<name>` like personal-note does.
+//! as `ms:<name>`.
 
 /// `(name, glyph)`, sorted by name.
 pub static SYMBOLS: &[(&str, &str)] = &[
