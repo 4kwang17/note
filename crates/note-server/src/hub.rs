@@ -20,10 +20,14 @@ struct Conn {
     _close: oneshot::Sender<()>,
 }
 
+/// Told of every change notice (see [`Hub::watch`]).
+pub type Watcher = Box<dyn Fn(&Topic) + Send + Sync>;
+
 #[derive(Default)]
 pub struct Hub {
     next: AtomicU64,
     conns: Mutex<HashMap<u64, Conn>>,
+    watcher: std::sync::OnceLock<Watcher>,
 }
 
 impl Hub {
@@ -40,8 +44,17 @@ impl Hub {
         self.conns.lock().expect("hub").remove(&conn);
     }
 
+    /// Also tells `watcher` of every change notice, whoever it goes to (a vault writes the
+    /// change to its files). Only the first watcher counts.
+    pub fn watch(&self, watcher: Watcher) {
+        let _ = self.watcher.set(watcher);
+    }
+
     /// Sends `topic` to every connection of the given users.
     pub fn notify<I: IntoIterator<Item = Id>>(&self, users: I, topic: Topic) {
+        if let Some(w) = self.watcher.get() {
+            w(&topic);
+        }
         let users: std::collections::HashSet<Id> = users.into_iter().collect();
         if users.is_empty() {
             return;

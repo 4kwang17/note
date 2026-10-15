@@ -10,7 +10,7 @@
 mod calendar_md;
 mod health_md;
 mod layout;
-mod links;
+pub(crate) mod links;
 mod safe_name;
 
 use std::cmp::Ordering;
@@ -136,6 +136,27 @@ struct Rendered<'a> {
     file: PlannedFile,
     page: &'a ExportPage,
     body: String,
+}
+
+/// The calendar as [`CALENDAR_FILE`] at the root, its events linking to the pages' files.
+pub fn calendar_markdown(events: &[CalendarEvent], page_files: &HashMap<Id, String>, pages: &[ExportPage]) -> String {
+    let pages: HashMap<Id, &ExportPage> = pages.iter().map(|p| (p.id, p)).collect();
+    render_calendar_markdown(events, page_files, &pages)
+}
+
+/// The health logs as `Health/Sleep.md`, `Health/Diet.md` and `Health/Workouts.md`: (path,
+/// Markdown).
+pub fn health_markdown(entries: &[HealthEntry], member_names: &HashMap<Id, String>) -> Vec<(String, String)> {
+    render_health_markdown(entries, member_names)
+}
+
+/// Resolves the links of a page body rendered by [`blocks_to_markdown`] for its file at
+/// `path`: uploads to `asset_paths`, sub-pages and `[[page links]]` to `page_files` (all
+/// relative to `path`). Targets missing from the maps stay as text (or as they are).
+pub fn resolve_links(markdown: &str, path: &str, page_files: &HashMap<Id, String>, asset_paths: &HashMap<String, String>, pages: &HashMap<Id, &ExportPage>) -> String {
+    let body = rewrite_asset_links(markdown, path, asset_paths);
+    let (body, _) = rewrite_subpage_links(&body, path, page_files, pages);
+    rewrite_page_links(&body, path, page_files, pages)
 }
 
 /// Renders the planned pages; one whose blocks fail is reported in `errors` and left out.

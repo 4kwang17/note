@@ -197,6 +197,122 @@ impl State {
                 self.net.api.set_base(&url);
                 self.resume();
             }
+            ServerChoice::Vault { path } => {
+                let opened = if std::path::Path::new(&path).is_dir() { self.open_vault(path.clone().into()) } else { Err(anyhow::anyhow!("The folder {path} was moved or deleted.")) };
+                if let Err(e) = opened {
+                    self.prefs.server = ServerChoice::Unset;
+                    self.phase = Phase::Welcome(Box::new(ui::welcome::Welcome::start()));
+                    self.error(format!("Couldn't open the vault: {e}"));
+                }
+            }
+        }
+    }
+
+    /// Whether the notes are a vault (a folder of Markdown files) on this computer.
+    pub fn is_vault(&self) -> bool {
+        matches!(self.prefs.server, ServerChoice::Vault { .. })
+    }
+
+    /// The vault's folder, when the notes are one.
+    pub fn vault_path(&self) -> Option<std::path::PathBuf> {
+        match &self.prefs.server {
+            ServerChoice::Vault { path } => Some(path.into()),
+            _ => None,
+        }
+    }
+
+    /// Opens a folder as the vault (making it if needed): starts the built-in server
+    /// keeping it, and signs in as its owner. Leaves the notes open before.
+    pub fn open_vault(&mut self, path: std::path::PathBuf) -> anyhow::Result<()> {
+        if self.me.is_some() {
+            self.settle();
+            self.clear_session();
+        }
+        self.stop_local();
+        std::fs::create_dir_all(&path)?;
+        let mut config = note_server::Config::for_vault(&path, crate::prefs::vault_cache_dir(&path));
+        config.bind = std::net::SocketAddr::from(([127, 0, 0, 1], 0));
+        config.user_name = owner_name();
+        config.time_zone = iana_time_zone::get_timezone().ok();
+        let running = self.net.rt.block_on(note_server::start(config))?;
+        let token = note_server::vault::local_token(&running.state).map_err(|e| anyhow::anyhow!(e.message))?;
+        self.net.api.set_base(&format!("http://{}", running.addr));
+        self.local = Some(Local { addr: running.addr, running: Some(running) });
+        self.net.api.set_token(Some(token));
+        let path = path.to_string_lossy().into_owned();
+        crate::prefs::remember_vault(&mut self.prefs, &path);
+        self.prefs.server = ServerChoice::Vault { path };
+        self.prefs.save();
+        self.phase = Phase::Loading;
+        let api = self.net.api.clone();
+        self.net.spawn(async move { api.get::<Me>("/api/me").await }, |st, res| match res {
+            Ok(me) => st.signed_in(me),
+            Err(e) => {
+                st.phase = Phase::Welcome(Box::new(ui::welcome::Welcome::start()));
+                st.error(format!("Couldn't open the vault: {}", e.message));
+            }
+        });
+        Ok(())
+    }
+
+    /// Moves the current workspace into a new vault at `dir`: exports it, opens the vault,
+    /// and imports the export there (with the caller's own health logs).
+    pub fn move_to_vault(&mut self, dir: std::path::PathBuf) {
+        let Some(ws) = self.workspace else { return };
+        let has_notes = std::fs::read_dir(&dir).map(|mut d| d.any(|e| e.is_ok_and(|e| !e.file_name().to_string_lossy().starts_with('.')))).unwrap_or(false);
+        if has_notes {
+            self.error("Choose an empty folder for the vault.");
+            return;
+        }
+        let me = self.me.as_ref().map(|u| u.name.clone()).filter(|n| !n.trim().is_empty());
+        let api = self.net.api.clone();
+        self.toast("Moving your notes into the vault…");
+        self.net.spawn(async move { api.download(&format!("/api/export?scope=workspace&workspace={ws}")).await }, move |st, res| {
+            let bytes = match res {
+                Ok((bytes, _)) => bytes,
+                Err(e) => return st.fail(e),
+            };
+            if let Err(e) = st.open_vault(dir) {
+                return st.error(format!("Couldn't open the vault: {e}"));
+            }
+            let api = st.net.api.clone();
+            let options = note_core::api::ImportOptions { time_zone: iana_time_zone::get_timezone().ok(), health_member: me, ..Default::default() };
+            st.net.spawn(
+                async move {
+                    let me: Me = api.get("/api/me").await?;
+                    let ws = me.workspaces.first().map(|w| w.id).unwrap_or_default();
+                    // The new vault's welcome page: the moved notes come instead.
+                    let tree: PageTree = api.get(&format!("/api/workspaces/{ws}/pages")).await?;
+                    if let [only] = tree.pages.as_slice() {
+                        api.post::<_, ()>(&format!("/api/pages/{}/trash", only.id), &()).await?;
+                        api.delete::<()>(&format!("/api/pages/{}", only.id)).await?;
+                    }
+                    api.import(ws, vec![("Workspace.zip".into(), bytes)], &options).await
+                },
+                |st, res| match res {
+                    Ok(r) => st.toast(format!("Moved {} {} into the vault", r.pages, if r.pages == 1 { "page" } else { "pages" })),
+                    Err(e) => st.fail(e),
+                },
+            );
+        });
+    }
+
+    /// Closes the vault (or leaves the built-in server), back to the start screen.
+    pub fn close_vault(&mut self) {
+        self.settle();
+        self.clear_session();
+        self.stop_local();
+        self.prefs.server = ServerChoice::Unset;
+        self.prefs.save();
+        self.phase = Phase::Welcome(Box::new(ui::welcome::Welcome::start()));
+    }
+
+    /// Stops the built-in server, which writes what it has left.
+    fn stop_local(&mut self) {
+        if let Some(mut local) = self.local.take()
+            && let Some(running) = local.running.take()
+        {
+            self.net.rt.block_on(running.stop());
         }
     }
 
@@ -922,6 +1038,13 @@ impl State {
     /// Saves everything before the app quits: titles, the open page's last changes (the
     /// server answers a ping only after applying what came before it), then the server.
     pub fn shutdown(&mut self) {
+        self.settle();
+        self.prefs.save();
+        self.stop_local();
+    }
+
+    /// Sends what is still waiting: titles, and the open page's last changes.
+    fn settle(&mut self) {
         for (id, (title, _)) in std::mem::take(&mut self.title_saves) {
             let api = self.net.api.clone();
             let body = UpdatePage { title: Some(title), icon: None };
@@ -940,13 +1063,14 @@ impl State {
                 std::thread::sleep(Duration::from_millis(5));
             }
         }
-        self.prefs.save();
-        if let Some(local) = &mut self.local
-            && let Some(running) = local.running.take()
-        {
-            self.net.rt.block_on(running.stop());
-        }
     }
+}
+
+/// The name on a vault owner's health logs: the account's user name, capitalised.
+fn owner_name() -> String {
+    let user = std::env::var("USER").or_else(|_| std::env::var("USERNAME")).unwrap_or_default();
+    let mut chars = user.chars();
+    chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_else(|| "Me".into())
 }
 
 /// The eframe application.

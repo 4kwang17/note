@@ -35,6 +35,7 @@ uuid.workspace = true
 yrs.workspace = true
 zip = { version = "8.6", default-features = false, features = ["deflate"] }
 chrono-tz = "0.10"
+notify = "8"
 
 [dev-dependencies]
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "multipart"] }

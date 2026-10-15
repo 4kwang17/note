@@ -20,6 +20,7 @@ pub mod landing;
 pub mod pages;
 pub mod search;
 pub mod seed;
+pub mod vault;
 pub mod sharing;
 pub mod workspaces;
 pub mod ws;
@@ -43,6 +44,8 @@ pub struct Inner {
     pub config: Config,
     pub hub: Hub,
     pub docs: Docs,
+    /// The folder the workspace is kept in, when the server keeps a vault.
+    pub vault: Option<Arc<vault::Vault>>,
 }
 
 /// Shared by every request handler.
@@ -62,7 +65,8 @@ impl AppState {
         std::fs::create_dir_all(&config.data_dir)?;
         std::fs::create_dir_all(config.assets_dir())?;
         let db = Db::open(&config.db_path())?;
-        Ok(AppState(Arc::new(Inner { db, config, hub: Hub::default(), docs: Docs::default() })))
+        let vault = config.vault.clone().map(|root| Arc::new(vault::Vault::new(root)));
+        Ok(AppState(Arc::new(Inner { db, config, hub: Hub::default(), docs: Docs::default(), vault })))
     }
 }
 
@@ -108,6 +112,7 @@ pub struct Running {
     shutdown: Option<tokio::sync::oneshot::Sender<()>>,
     task: tokio::task::JoinHandle<()>,
     saver: Option<(tokio::sync::oneshot::Sender<()>, tokio::task::JoinHandle<()>)>,
+    syncer: Option<(tokio::sync::oneshot::Sender<()>, tokio::task::JoinHandle<()>)>,
 }
 
 impl Running {
@@ -124,16 +129,24 @@ impl Running {
             let _ = tx.send(());
             let _ = saver.await;
         }
+        // Then the vault gets what was saved last.
+        if let Some((tx, syncer)) = self.syncer.take() {
+            let _ = tx.send(());
+            let _ = syncer.await;
+        }
     }
 }
 
 /// Opens the data directory and starts serving on `config.bind` (port 0 picks a free one).
 pub async fn start(config: Config) -> anyhow::Result<Running> {
     let state = AppState::open(config)?;
+    vault::open(&state).await?;
     let listener = TcpListener::bind(state.config.bind).await?;
     let addr = listener.local_addr()?;
     let (stop_saver, saver_stop) = tokio::sync::oneshot::channel::<()>();
     let saver = docs::spawn_saver(state.clone(), saver_stop);
+    let (stop_syncer, syncer_stop) = tokio::sync::oneshot::channel::<()>();
+    let syncer = vault::spawn(state.clone(), syncer_stop).map(|task| (stop_syncer, task));
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
     let app = router(state.clone());
     let task = tokio::spawn(async move {
@@ -145,5 +158,5 @@ pub async fn start(config: Config) -> anyhow::Result<Running> {
         }
     });
     tracing::info!("Notes server listening on http://{addr}");
-    Ok(Running { addr, state, shutdown: Some(tx), task, saver: Some((stop_saver, saver)) })
+    Ok(Running { addr, state, shutdown: Some(tx), task, saver: Some((stop_saver, saver)), syncer })
 }

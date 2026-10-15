@@ -188,6 +188,10 @@ fn workspace_switcher(ui: &mut Ui, st: &mut State) {
 
     let workspaces: Vec<Workspace> = st.workspaces.clone();
     let me = st.me.clone();
+    if let Some(path) = st.vault_path() {
+        egui::Popup::menu(&resp).width(rect.width().max(260.0)).show(|ui| vault_menu(ui, st, &path));
+        return;
+    }
     egui::Popup::menu(&resp).width(rect.width().max(240.0)).show(|ui| {
         if let Some(me) = &me {
             ui.label(RichText::new(&me.email).size(12.0).color(p.muted));
@@ -224,6 +228,65 @@ fn workspace_switcher(ui: &mut Ui, st: &mut State) {
             ui.close();
         }
     });
+}
+
+/// The menu of a vault: where it is, other vaults, importing and closing it.
+fn vault_menu(ui: &mut Ui, st: &mut State, path: &std::path::Path) {
+    let p = st.palette;
+    ui.label(RichText::new(crate::ui::welcome::short_path(path)).size(12.0).color(p.muted));
+    ui.add_space(4.0);
+    if ui.button("Show in Finder").clicked() {
+        reveal(path);
+        ui.close();
+    }
+    let others: Vec<String> = st.prefs.recent_vaults.iter().filter(|v| std::path::Path::new(v) != path && std::path::Path::new(v).is_dir()).take(5).cloned().collect();
+    if !others.is_empty() {
+        ui.separator();
+        for other in others {
+            let name = std::path::Path::new(&other).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| other.clone());
+            if ui.button(format!("{}  {name}", ICON_FOLDER.codepoint)).on_hover_text(&other).clicked() {
+                ui.close();
+                open_vault(st, other.into());
+            }
+        }
+    }
+    ui.separator();
+    if ui.button("Open another vault…").clicked() {
+        ui.close();
+        if let Some(dir) = rfd::FileDialog::new().set_title("Open a folder as a vault").pick_folder() {
+            open_vault(st, dir);
+        }
+    }
+    if st.can_edit_workspace() && ui.button("Import…").clicked() {
+        ui.close();
+        crate::ui::import::open(st, None);
+    }
+    ui.separator();
+    if ui.button("Settings").clicked() {
+        st.navigate(Route::Settings);
+        ui.close();
+    }
+    if ui.button("Close vault").clicked() {
+        ui.close();
+        st.close_vault();
+    }
+}
+
+fn open_vault(st: &mut State, path: std::path::PathBuf) {
+    if let Err(e) = st.open_vault(path) {
+        st.error(format!("Couldn't open the vault: {e}"));
+    }
+}
+
+/// Shows a folder in Finder (or the system's file manager).
+pub fn reveal(path: &std::path::Path) {
+    #[cfg(target_os = "macos")]
+    let program = "open";
+    #[cfg(target_os = "windows")]
+    let program = "explorer";
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let program = "xdg-open";
+    let _ = std::process::Command::new(program).arg(path).spawn();
 }
 
 /// One page in the tree, with its children when expanded. Returns the row's response.

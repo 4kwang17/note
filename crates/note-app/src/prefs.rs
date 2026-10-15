@@ -19,6 +19,8 @@ pub enum ServerChoice {
     Local,
     /// A server elsewhere.
     Remote { url: String },
+    /// A folder of Markdown files (a vault), kept by a server built into the app.
+    Vault { path: String },
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -50,6 +52,8 @@ pub struct Prefs {
     pub local_network: bool,
     pub local_port: u16,
     pub zoom: f32,
+    /// Vaults opened before, the latest first.
+    pub recent_vaults: Vec<String>,
 }
 
 impl Default for Prefs {
@@ -70,6 +74,7 @@ impl Default for Prefs {
             local_network: false,
             local_port: 7878,
             zoom: 1.0,
+            recent_vaults: Vec::new(),
         }
     }
 }
@@ -85,6 +90,20 @@ pub fn home() -> PathBuf {
 /// Data of the built-in server.
 pub fn local_data_dir() -> PathBuf {
     home().join("server")
+}
+
+/// The cache of a vault: its pages indexed for search, links and live editing. It can be
+/// deleted at any time; the vault is read in again.
+pub fn vault_cache_dir(vault: &std::path::Path) -> PathBuf {
+    let key = vault.canonicalize().unwrap_or_else(|_| vault.to_path_buf());
+    home().join("vaults").join(note_core::vault::hash(key.to_string_lossy().as_bytes()))
+}
+
+/// Remembers a vault as the latest opened.
+pub fn remember_vault(prefs: &mut Prefs, path: &str) {
+    prefs.recent_vaults.retain(|p| p != path);
+    prefs.recent_vaults.insert(0, path.to_owned());
+    prefs.recent_vaults.truncate(8);
 }
 
 fn path() -> PathBuf {

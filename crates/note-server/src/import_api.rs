@@ -49,7 +49,7 @@ fn relink_pages(text: &note_core::rich::RichText, pages: &[Id]) -> note_core::ri
 }
 
 /// Replaces import placeholders with real page and asset ids.
-fn resolve_block(b: &NewBlock, pages: &[Id], assets: &HashMap<String, Id>) -> NewBlock {
+pub(crate) fn resolve_block(b: &NewBlock, pages: &[Id], assets: &HashMap<String, Id>) -> NewBlock {
     let mut out = b.clone();
     if let Some(path) = out.props.asset.strip_prefix(ASSET_REF) {
         match assets.get(path) {
@@ -140,7 +140,7 @@ async fn import(State(st): State<AppState>, user: AuthUser, Path(workspace): Pat
             ArchiveError::TooLarge(m) => AppError::too_large(m),
             ArchiveError::Unreadable(m) => AppError::bad_request(m),
         })?;
-        let plan = plan_import(&files, &PlanOptions { zone, now: chrono::Utc::now() });
+        let plan = plan_import(&files, &PlanOptions { zone, now: chrono::Utc::now(), vault: false });
         Ok((files, plan))
     })
     .await??;
@@ -178,7 +178,7 @@ async fn import(State(st): State<AppState>, user: AuthUser, Path(workspace): Pat
         }
         let id = Id::new_v4();
         let page = page_ids[*page_index];
-        let rel = format!("{workspace}/{page}/{id}-{}", safe_name(&file_name));
+        let rel = format!("{}/{id}-{}", st.config.upload_folder(workspace, page), safe_name(&file_name));
         let abs = st.config.assets_dir().join(&rel);
         if let Some(dir) = abs.parent() {
             tokio::fs::create_dir_all(dir).await?;

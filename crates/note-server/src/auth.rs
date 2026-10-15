@@ -112,7 +112,7 @@ fn new_token() -> String {
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(rand::random::<[u8; 32]>())
 }
 
-fn create_session(conn: &Connection, user: Id) -> ApiResult<String> {
+pub(crate) fn create_session(conn: &Connection, user: Id) -> ApiResult<String> {
     let token = new_token();
     let now = db::now_ts();
     conn.execute(

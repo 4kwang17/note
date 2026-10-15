@@ -4,7 +4,7 @@
 
 # Notes
 
-**Pages, a calendar and a health log in one Mac app, kept on your own computer.**
+**Your notes as Markdown files in a folder you choose, with a calendar and a health log.**
 
 🌐 **English** · [한국어](README.ko.md) · [日本語](README.ja.md)
 
@@ -14,13 +14,13 @@
 
 </div>
 
-A notes app with pages inside pages, a block editor, a calendar, a health log and a graph of linked pages. Several people can edit the same page at the same time. Everything stays on your own computer, or on a server you run yourself; there's no account with any company.
+A notes app with pages inside pages, a block editor, a calendar, a health log and a graph of linked pages. It keeps your notes as plain Markdown files in a folder of your own, a **vault**, so other apps (Obsidian included) can open them too and nothing needs an account. When you want to write together live, Notes can also connect to a server instead.
 
-It is a desktop app for the Mac, written entirely in Rust: one app, and optionally one small server.
+It is a desktop app for the Mac, written entirely in Rust.
 
 | 👤 For everyone | 🛠️ For developers |
 |---|---|
-| [Install](#install) · [First launch](#first-launch) · [Everyday use](#everyday) · [Working together](#together) · [Import](#import) · [Backup](#backup) · [Shortcuts](#shortcuts) | [Build and run](#build) · [Layout](#layout) · [How it works](#how-it-works) · [Running a server](#server) · [Tests](#tests) · [Limitations](#limitations) |
+| [Install](#install) · [First launch](#first-launch) · [Everyday use](#everyday) · [Your files](#files) · [Working together](#together) · [Import](#import) · [Backup](#backup) · [Shortcuts](#shortcuts) | [Build and run](#build) · [Layout](#layout) · [How it works](#how-it-works) · [Vaults](#vault-internals) · [Running a server](#server) · [Tests](#tests) · [Limitations](#limitations) |
 
 ---
 
@@ -31,15 +31,15 @@ It is a desktop app for the Mac, written entirely in Rust: one app, and optional
 
 ### ✨ What you can do
 
+- **Keep notes as files.** Every page is a Markdown file in your vault folder. Open them in Obsidian, VS Code or any text editor; Notes picks up the changes.
 - **Write in pages.** Type text, headings, lists, to-do lists, toggles, quotes, callouts, code, tables, equations, images and files. Type `/` for a menu of everything you can add.
-- **Organise pages in a tree.** Put pages inside other pages, drag them around in the sidebar, give them an emoji or icon, and mark favourites. Deleted pages go to the Trash first.
+- **Organise pages in a tree.** Put pages inside other pages (they become folders), drag them around in the sidebar, give them an emoji or icon, and mark favourites. Deleted pages go to the Trash first.
 - **Link pages.** Type `[[` to link another page. A page shows which pages link to it, and the **Graph** shows all links as a map.
 - **Find anything.** Press ⌘K to search page titles and text, in any language.
-- **Work together.** Invite people to a workspace, or share one page by email as a viewer or editor. You see each other's changes and cursors as you type.
 - **Keep a calendar.** Add events by month or week, link them to pages, and drag them to another day. Each day can have its own daily note.
 - **Log your health.** Record sleep, meals and workouts, and see 7- or 30-day charts. Meals use a food list in Korean and English.
-- **Bring your notes with you.** Import from Notion, Obsidian, Markdown, HTML, CSV and calendar (`.ics`) files. Export a page or a whole workspace as Markdown.
-
+- **Work together.** Sync your vault folder between computers, or use a Notes server to edit the same page at the same time and see each other's cursors.
+- **Bring your notes with you.** Import from Notion, Obsidian, Markdown, HTML, CSV and calendar (`.ics`) files. Export a page or everything as Markdown.
 
 <table>
 <tr>
@@ -56,38 +56,42 @@ It is a desktop app for the Mac, written entirely in Rust: one app, and optional
 
 ### 📥 Getting the app
 
-There's no download yet, so you build the app once on your Mac. It takes about 10 minutes, mostly waiting. You need macOS 11 or later.
+There's no download yet: the app is built once on your computer from this project's code. A launcher file does it for you, then opens Notes. The first time takes about 10 minutes, mostly waiting.
 
-1. Open **Terminal** (press ⌘Space, type *Terminal*, press Return).
-2. Install Apple's developer tools. Paste this line and press Return, then click **Install** in the window that appears:
-   ```bash
-   xcode-select --install
-   ```
-   (If it says they're already installed, go on.)
-3. Install Rust, the language Notes is written in. Paste this, press Return, and press Return again when it asks:
-   ```bash
-   curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
-   ```
-   Then close Terminal and open it again.
-4. Download and build Notes:
+**On a Mac** (macOS 11 or later)
+
+1. Open **Terminal** (press ⌘Space, type *Terminal*, press Return), paste this line and press Return:
    ```bash
    git clone https://github.com/4kwang17/note.git
-   cd note
-   scripts/bundle-macos.sh
-   open target/release/bundle
    ```
-5. A Finder window opens with **Notes.app** in it. Drag it into your **Applications** folder, and open it from there.
+   If your Mac asks to install developer tools, click **Install**, wait until it's done, and paste the line again.
+2. In Finder, open your home folder, then the **note** folder, and double-click **Start Notes (Mac).command**.
+3. The first time, it asks to install Rust (the language Notes is written in): type `y` and press Return. It then builds Notes and opens it.
 
-To update later, open Terminal and run `cd note && git pull && scripts/bundle-macos.sh`, then copy the new Notes.app over the old one.
+Next time, double-click **Start Notes (Mac).command** again; it opens Notes straight away. You can also drag **Notes.app** from `note/target/release/bundle/` into your Applications folder. To update, run `cd note && git pull` in Terminal, then double-click the launcher: it rebuilds what changed.
+
+**On Windows** (Windows 10 or 11; new, and not tested as much as the Mac version)
+
+1. On this project's GitHub page, click **Code → Download ZIP**, and unzip it (or `git clone` it if you use Git).
+2. Open the folder and double-click **Start Notes (Windows).bat**. If Windows SmartScreen warns about it, click **More info → Run anyway**.
+3. The first time, it offers to install Microsoft's C++ build tools and Rust (a few GB): type `Y`. It then builds Notes and opens it.
+
+Next time, double-click **Start Notes (Windows).bat** again. To update, download the new ZIP into the same folder (or `git pull`) and double-click the launcher.
 
 <a name="first-launch"></a>
 
 ### 🚀 First launch
 
-Notes asks where to keep your notes:
+Notes asks where your notes live:
 
-- **Use on this computer.** Choose this if you're on your own or are the one hosting for others. You create an account (name, email, password) that lives only on your Mac.
-- **Connect to a server.** Choose this if someone invited you. Paste the invite link they sent you, or the address they gave you (such as `http://192.168.0.10:7878`), then sign up or sign in.
+- **Open a folder as a vault.** Pick a folder of Markdown notes, such as an Obsidian vault, or an empty folder. Its notes appear as pages; nothing in it is rewritten until you edit a page.
+- **Create a new vault.** Give it a name (it goes in your Documents folder unless you pick another place). It starts with a short *Getting started* page.
+- **Connect to a server.** Choose this if someone invited you to their Notes server. Paste the invite link or the address they gave you (such as `http://192.168.0.10:7878`), then sign up or sign in.
+- **Host a server on this computer for others…** (the small link at the bottom). Your notes are kept in a database on this Mac, and people on your network can join with an account. See [Working with other people](#together).
+
+Vaults you opened before are listed at the top, so next time it's one click. Notes reopens the last one by itself.
+
+Used Notes before vaults existed? Open **Settings → Server & account → Move to a vault…** and pick an empty folder: your pages, files, calendar and health logs are copied into a new vault, which then opens.
 
 <a name="everyday"></a>
 
@@ -99,37 +103,63 @@ Notes asks where to keep your notes:
 - **Move a block:** drag the handle to its left, or press ⇧⌘↑ / ⇧⌘↓.
 - **Undo:** ⌘Z undoes only your own changes, even when others are editing.
 - **Daily note:** in the **Calendar**, click a day, then **Create daily note**.
-- **Text size:** ⌘+ and ⌘−, or Settings → General.
+- **Another vault:** click the vault's name at the top of the sidebar to switch to a recent one, open another or **Close vault**.
+- **Text size:** ⌘+ and ⌘−, or Settings → Appearance.
 
 All keyboard shortcuts are in [Keyboard shortcuts](#shortcuts) below.
+
+<a name="files"></a>
+
+### 📁 Your notes as files
+
+A vault is an ordinary folder. Notes writes each change to it within about a second:
+
+```
+My notes/
+├── Trip plan.md          a page
+├── Trip plan/            its sub-pages
+│   └── Packing list.md
+├── Daily notes/          daily notes, one file per day
+├── assets/               pictures and files you add in Notes
+├── Calendar.md           your calendar, month by month
+├── Health/               Sleep.md, Diet.md and Workouts.md, as tables
+├── .notes/               what Markdown can't hold (keep it with the vault)
+└── .trash/               pages in the Trash
+```
+
+- **Change files anywhere.** Edit, add, rename or delete notes in Finder, Obsidian or any editor. New files become pages, renamed files keep their place, and deleted files go to the Trash in Notes. Links written as `[[Page]]` or `[text](Page.md)` become page links.
+- **Your writing stays as you wrote it.** A file changed in another app is left exactly as it is until you edit that page in Notes; then Notes writes it in its own Markdown style.
+- **Nothing gets lost in Markdown.** Colours, underline, toggles, icons and the order of pages can't be written in Markdown, so they're kept in the hidden `.notes/` folder. When a file changes elsewhere, the paragraphs you didn't touch keep their colours and types.
+- **On several computers.** Put the vault in iCloud Drive, Dropbox, Syncthing or a git repository, and open the same folder in Notes on each computer. Avoid editing the same page on two computers at the same moment: the last change to reach the file wins.
+- **Settings → Vault** shows the folder (**Show in Finder**) and lets you open another vault or close this one.
 
 <a name="together"></a>
 
 ### 🤝 Working with other people
 
-There are two ways for people to share notes.
-
-- **From your Mac (same Wi-Fi or office network).**
-  1. In **Settings → Server**, turn on *Let other devices on your network join*, then quit and reopen Notes.
-  2. In **Settings → Invites**, create an invite link and send it to them.
-  3. They open Notes, choose **Connect to a server**, and paste the link.
+- **Share the vault folder.** Anyone who opens the same synced folder sees the same notes. This works for taking turns, not for typing in the same page at once.
+- **Write together live, from your Mac (same Wi-Fi or office network).**
+  1. On the start screen, choose **Host a server on this computer for others…** and create your account. (If a vault is open, close it first: click its name at the top of the sidebar → **Close vault**.)
+  2. In **Settings → Server**, turn on *Let other devices on your network join*, then quit and reopen Notes.
+  3. In **Settings → Invites**, create an invite link and send it to them.
+  4. They open Notes, choose **Connect to a server**, and paste the link.
 
   Your Mac has to be on and running Notes for them to reach it.
 
-  **Shortcut:** if you built Notes yourself, step 1 is one command. In Terminal, in the `note` folder, run:
+  **Shortcut:** if you built Notes yourself, step 2 is one command. In Terminal, in the `note` folder, run:
   ```bash
   scripts/wifi.sh
   ```
   It starts Notes with sharing turned on and prints the address the others use (such as `http://192.168.0.10:7878`). Turn sharing off again in **Settings → Server**.
 - **On a server that's always on.** Someone technical sets it up (see [Running a server](#server)), and everyone connects to its address.
 
-To share just one page, open it, click **Share**, and enter the person's email. When they sign in to the same server with that email, the page appears under *Shared with me*. Sharing a page also shares the pages inside it.
+On a server, you can also share just one page: open it, click **Share**, and enter the person's email. When they sign in to the same server with that email, the page appears under *Shared with me*. Sharing a page also shares the pages inside it.
 
 <a name="import"></a>
 
 ### 📦 Moving your notes in
 
-Open **Import…** from the workspace menu (top of the sidebar) or from **Settings → General**, or drop files or a folder onto the window. Notes shows what it found before anything is added.
+To keep using an Obsidian vault or a folder of Markdown notes, just open it as a vault (see [First launch](#first-launch)). To copy notes in from elsewhere, open **Import…** from the menu at the top of the sidebar or from **Settings → General**, or drop files or a folder onto the window. Notes shows what it found before anything is added.
 
 | From | What to choose |
 |---|---|
@@ -151,8 +181,9 @@ To put the imported pages inside an existing page, use **Import into this page�
 
 ### 💾 Keeping a backup
 
-- **Export:** Settings → General → **Export workspace** saves every page, file, event and health log in one `.zip`. You can import that file again later, here or on another computer.
-- **The data folder:** with *Use on this computer*, everything lives in `~/Library/Application Support/app.Notes.Notes/`. Quit Notes and copy that folder to back it up.
+- **A vault:** copy the folder, or keep it in a git repository or a synced folder. That's everything; include the hidden `.notes/` folder.
+- **Export:** Settings → General → **Export workspace** saves every page, file, event and health log in one `.zip`, which you can import again later.
+- **A server on this Mac:** its database is in `~/Library/Application Support/app.Notes.Notes/server/`. Quit Notes and copy that folder.
 
 <a name="shortcuts"></a>
 
@@ -186,7 +217,7 @@ To put the imported pages inside an existing page, use **Import into this page�
 
 ### 💡 Good to know
 
-- Accounts use an email and a password. There's no "Sign in with Google" and no email codes.
+- A vault needs no account. Servers use an email and a password; there's no "Sign in with Google" and no email codes.
 - If you forget your password on someone's server, the person running it can reset it.
 - Emoji are shown in one colour, and equations as readable text (`E = mc²`) rather than typeset maths.
 - There's no phone or web version; everyone uses the Mac app.
@@ -201,7 +232,7 @@ To put the imported pages inside an existing page, use **Import into this page�
 ### 🧰 Requirements
 
 - Rust 1.88 or later (edition 2024).
-- macOS for `scripts/bundle-macos.sh`. The app is plain [eframe](https://github.com/emilk/egui), so it may build on Linux and Windows too, but only macOS is tested.
+- macOS for `scripts/bundle-macos.sh`. The app is plain [eframe](https://github.com/emilk/egui) and has a Windows launcher; macOS is what the tests run on, Windows and Linux are untested.
 
 <a name="build"></a>
 
@@ -211,10 +242,12 @@ To put the imported pages inside an existing page, use **Import into this page�
 cargo run --release -p note-app        # the desktop app (binary: notes)
 cargo run --release -p note-server     # the standalone server
 scripts/bundle-macos.sh                # target/release/bundle/Notes.app and note-server
-scripts/wifi.sh                        # the app with sharing on the local network turned on (notes --wifi)
+scripts/wifi.sh                        # the app hosting its server on the local network (notes --wifi)
 ```
 
-Set `NOTES_HOME=/some/dir` to keep the app's preferences and built-in server data somewhere else, for example to try a build without touching your real notes. By default they're in the platform data directory (`~/Library/Application Support/app.Notes.Notes/` on macOS): `prefs.json`, `server/notes.sqlite3` and `server/assets/`.
+The launchers at the root, `Start Notes (Mac).command` and `Start Notes (Windows).bat`, check for the build tools and Rust (offering to install them), run `cargo build --release`, pack Notes.app on macOS when the build is newer, and open the app. A release build on Windows has no console window (`windows_subsystem`).
+
+Set `NOTES_HOME=/some/dir` to keep the app's own files somewhere else, for example to try a build without touching your real notes. By default they're in the platform data directory (`~/Library/Application Support/app.Notes.Notes/` on macOS): `prefs.json`, `vaults/<hash>/` (each vault's cache) and `server/` (the hosted server's database and uploads).
 
 <a name="layout"></a>
 
@@ -224,24 +257,39 @@ Set `NOTES_HOME=/some/dir` to keep the app's preferences and built-in server dat
 crates/
   note-core/    shared model: page bodies as Yjs documents of blocks (doc/), rich text and
                 marks, Markdown in and out, fractional ordering keys, access rules (tree.rs),
-                export, import (import/), calendar/health/graph rules, API types (api.rs)
+                export, import (import/), vault layout and sidecars (vault.rs),
+                calendar/health/graph rules, API types (api.rs)
   note-server/  Axum + SQLite: accounts, workspaces, pages, sharing, live sync over a
-                WebSocket, search (FTS5 trigram), files, export/import, calendar, health
+                WebSocket, search (FTS5 trigram), files, export/import, calendar, health,
+                and keeping a vault (vault/)
   note-app/     egui desktop app: networking (net.rs), state and actions (app.rs), the block
                 editor (editor/), screens (ui/)
 scripts/
   bundle-macos.sh   builds Notes.app (the icon is drawn by the app itself) and note-server
+  wifi.sh           runs the app with its hosted server open to the local network
 ```
 
 <a name="how-it-works"></a>
 
 ### ⚙️ How it works
 
-- **One app, optionally one server.** The app always talks to a note-server over HTTP and a WebSocket. With *Use on this computer* it starts one in-process on `127.0.0.1` (or on all interfaces when network sharing is on); otherwise it connects to a remote one.
+- **One app, always one server.** The app always talks to a note-server over HTTP and a WebSocket. For a vault, or when hosting, it runs one in-process (on `127.0.0.1`, or on all interfaces when hosting with network sharing on); otherwise it connects to a remote one.
 - **Page bodies** are Yjs documents ([yrs](https://github.com/y-crdt/y-crdt)). All blocks live in one map keyed by block id; each block stores its type, parent, a fractional sort key, its text (a `Y.Text` whose formatting attributes are the marks) and its properties. Moving a block only rewrites its parent and key, so a concurrent move and edit both survive.
 - **Live sync.** One WebSocket per session. Subscribing to a page exchanges state vectors, so each side sends exactly what the other lacks; edits are then relayed as Yjs updates. The server keeps open pages in memory, saves them every second, and derives search text and `[[link]]` rows from them. Change notices ("pages changed", "calendar changed"…) on the same socket keep sidebars and views fresh. Offline edits are kept and sent when the connection returns.
 - **Access.** The access rules (who may view, edit or share which page) live in `note_core::tree`. The server applies them on every request and subscription, and re-checks open pages as soon as a share changes.
-- **Import** (`note_core::import`) turns the uploaded files into a plan — pages, assets, events, health rows and warnings — without touching the database. The server (`import_api.rs`) then writes the plan in one transaction, skipping events and health rows that already exist. Notion, Obsidian, Markdown, HTML, CSV/TSV, `.ics` (with RRULE expansion and time zones) and our own export are supported.
+- **Import** (`note_core::import`) turns the uploaded files into a plan — pages, assets, events, health rows and warnings — without touching the database. The server (`import_api.rs`) then writes the plan in one transaction, skipping events and health rows that already exist.
+
+<a name="vault-internals"></a>
+
+### 📁 Vaults
+
+A server started with `Config::for_vault(folder, cache)` keeps its one workspace in that folder (`note-server/src/vault/`, layout and sidecar types in `note_core::vault`):
+
+- **The database is a cache.** It lives in the app's `vaults/<hash>/` and can be deleted; the vault is read in again. There is one user and one workspace, made on first use; the app gets a session from `vault::local_token` and never shows a sign-in.
+- **Reading** (`ingest.rs`): the vault's Markdown files go through `plan_import` in vault mode (only `.md` files are pages, named by their file; folders are pages; `Name/Name.md` is its folder's note). Pages are matched to their ids by path, or by content after a rename. A file whose hash matches its sidecar is in step with the cache; a changed one is merged with `vault::merge`, which keeps every top-level block whose Markdown didn't change, exactly (colours, toggles, ids). Files that disappeared send their page to the trash. `Calendar.md` and `Health/*.md` are paired row by row with the events and entries they came from, so colours and ids survive.
+- **Writing** (`write.rs`): after each change notice and body save, pages are laid out (`vault::layout`: a page keeps its file while its name fits its title), rendered with the export's link rewriting, and written only when the rendering differs from the one recorded at the last read or write. That's what leaves text written in other apps alone. Moves are file renames, the trash is `.trash/`, and writes go through a temporary file and a rename.
+- **Sidecars** in `.notes/` hold each page's exact blocks, icon, position and file hash (`pages/<id>.json`), plus the calendar, health logs, foods and workspace settings. A fresh cache is rebuilt from them exactly; sidecars written by another computer are applied.
+- **Watching:** a `notify` watcher (FSEvents on macOS) plus a 30-second poll trigger a read; the vault's own writes are recognised by their recorded state.
 
 <a name="server"></a>
 
@@ -276,23 +324,26 @@ note-server reset-password someone@example.com 'new password' --data /var/lib/no
 ```bash
 cargo test --workspace                     # everything: core rules, server API, app flows
 cargo clippy --workspace --all-targets     # kept at zero warnings
+cargo test -p note-server --test vault     # a vault: files written, changed elsewhere, rebuilt
 cargo test -p note-app --test screens      # headless walkthroughs that also save screenshots
-NOTES_SCREENS=/tmp/shots cargo test -p note-app --test import_screens   # …into a folder you choose
+NOTES_SCREENS=/tmp/shots cargo test -p note-app --test vault_screens    # …into a folder you choose
 cargo test -p note-app --release --test perf -- --nocapture             # frame time of a 1,500-block page
 ```
 
-- **note-core:** unit tests next to the code (Markdown round trips, ordering keys, access rules, import parsers).
-- **note-server** (`tests/`): the HTTP and WebSocket API against a real server on a temporary database.
-- **note-app** (`tests/`): drives the real app headlessly with [egui_kittest](https://crates.io/crates/egui_kittest), including two users editing one page, going offline, and a server restart in the middle of editing. The `*_screens` tests save PNGs under `target/tmp/`.
+- **note-core:** unit tests next to the code (Markdown round trips, ordering keys, access rules, import parsers, vault layout and merging).
+- **note-server** (`tests/`): the HTTP and WebSocket API against a real server on a temporary database or vault.
+- **note-app** (`tests/`): drives the real app headlessly with [egui_kittest](https://crates.io/crates/egui_kittest), including two users editing one page, going offline, a server restart in the middle of editing, and a vault created, changed by another app and reopened. The `*_screens` tests save PNGs under `target/tmp/`.
 
 <a name="limitations"></a>
 
 ### ⚠️ Known limitations
 
-- Sessions don't expire.
-- Accounts are email and password only (no OAuth, passkeys or one-time codes).
+- A page changed in another app and in Notes at the same moment keeps the other app's version of the blocks that changed.
+- Every change to the vault's notes re-reads all its Markdown files, which gets slower in vaults with many thousands of notes.
+- In a vault, only `.md` files are pages; other files are attachments. Obsidian's own data (canvases, plugin settings) is left alone and not shown.
+- Sessions on a server don't expire. Accounts are email and password only (no OAuth, passkeys or one-time codes).
 - Equations are rendered as Unicode, not KaTeX. Emoji use the monochrome [Noto Emoji](https://fonts.google.com/noto/specimen/Noto+Emoji) font (SIL Open Font License, in `crates/note-app/assets/fonts/`), because egui can't draw colour emoji.
-- Profile pictures can be viewed by any signed-in user.
+- Profile pictures on a server can be viewed by any signed-in user.
 - Moving a page under a page the server doesn't know returns 403 rather than 404.
 - Dragging a calendar event changes only its day, not its time.
 - Re-importing the same pages creates duplicates.

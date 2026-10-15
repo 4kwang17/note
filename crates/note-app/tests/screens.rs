@@ -43,11 +43,11 @@ fn walkthrough() {
     let mut h = Harness::builder().with_size([1280.0, 820.0]).with_theme(egui::Theme::Light).build_eframe(|cc| NotesApp::new(cc));
     shot(&mut h, "01-welcome");
 
-    // "Use on this computer" starts the built-in server and asks for an account.
+    // Hosting a server here starts the built-in one and asks for an account.
     h.state_mut().state.prefs.local_port = 0;
     {
         use egui_kittest::kittest::Queryable;
-        h.get_by_role_and_label(egui::accesskit::Role::Button, "Use on this computer").click();
+        h.get_by_label("Host a server on this computer for others…").click();
     }
     wait(&mut h, "the account form", |st| matches!(&st.phase, note_app::app::Phase::Welcome(_)) && st.local.is_some());
     std::thread::sleep(Duration::from_millis(200));

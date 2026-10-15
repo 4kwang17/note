@@ -1,4 +1,5 @@
-//! First run and signing in: pick where notes live, then sign in or create an account.
+//! First run: open or create a vault (a folder of Markdown files, no account), or pick a
+//! server and sign in or create an account there.
 
 use egui::{Align, CornerRadius, Frame, Key, Layout, Margin, RichText, Sense, Stroke, TextEdit, Ui};
 use egui_material_icons::icons::*;
@@ -12,6 +13,8 @@ use crate::ui::widgets::primary_button;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Step {
     Choose,
+    /// Naming a new vault and where it goes.
+    NewVault,
     Server,
     Account,
 }
@@ -30,6 +33,9 @@ pub struct Welcome {
     error: Option<String>,
     /// An invite token to accept once signed in.
     invite: Option<String>,
+    /// A new vault's name, and the folder it goes in.
+    vault_name: String,
+    vault_parent: std::path::PathBuf,
 }
 
 impl Welcome {
@@ -46,11 +52,18 @@ impl Welcome {
             busy: false,
             error: None,
             invite: None,
+            vault_name: "Notes".into(),
+            vault_parent: directories::UserDirs::new().and_then(|d| d.document_dir().map(|p| p.to_path_buf())).unwrap_or_else(|| std::path::PathBuf::from(".")),
         }
     }
 
     pub fn start() -> Welcome {
         Welcome::new(Step::Choose)
+    }
+
+    /// The form for a new vault, made inside `parent`.
+    pub fn new_vault_in(parent: std::path::PathBuf) -> Welcome {
+        Welcome { vault_parent: parent, ..Welcome::new(Step::NewVault) }
     }
 
     /// The sign-in form for the server already chosen.
@@ -92,14 +105,18 @@ pub fn show(ui: &mut Ui, st: &mut State) {
             ui.add_space(6.0);
             ui.label(RichText::new("Notes").font(bold(28.0)));
             ui.add_space(4.0);
-            ui.label(RichText::new("Pages, a calendar, a graph and a health log — written together, in real time.").color(p.muted));
+            ui.label(RichText::new("Pages, a calendar, a graph and a health log, kept as Markdown files in a folder you choose.").color(p.muted));
             ui.add_space(24.0);
             match welcome(st).step {
                 Step::Choose => choose(ui, st),
+                Step::NewVault => new_vault(ui, st),
                 Step::Server => server(ui, st),
                 Step::Account => account(ui, st),
             }
-            if let Some(err) = welcome(st).error.clone() {
+            // Opening a vault moves on from this screen.
+            if let Phase::Welcome(w) = &st.phase
+                && let Some(err) = w.error.clone()
+            {
                 ui.add_space(10.0);
                 ui.label(RichText::new(err).color(p.danger));
             }
@@ -134,7 +151,41 @@ fn choice_card(ui: &mut Ui, st: &State, icon: egui_material_icons::MaterialIcon,
 }
 
 fn choose(ui: &mut Ui, st: &mut State) {
-    if choice_card(ui, st, ICON_LAPTOP_MAC, "Use on this computer", "Notes stay on this computer. You can let others on your network join later.") {
+    let p = st.palette;
+    let recent: Vec<String> = st.prefs.recent_vaults.iter().filter(|v| std::path::Path::new(v).is_dir()).cloned().collect();
+    if !recent.is_empty() {
+        ui.with_layout(Layout::top_down(Align::Min), |ui| {
+            ui.label(RichText::new("Recent vaults").size(12.5).color(p.muted));
+            for path in recent.iter().take(4) {
+                let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.clone());
+                let resp = ui.add(egui::Button::new(RichText::new(format!("{}  {name}", ICON_FOLDER.codepoint)).size(14.5)).frame(false)).on_hover_text(short_path(std::path::Path::new(path)));
+                if resp.clicked() {
+                    open(st, path.into());
+                }
+            }
+        });
+        ui.add_space(14.0);
+    }
+    if choice_card(ui, st, ICON_FOLDER_OPEN, "Open a folder as a vault", "Your notes as Markdown files, also an Obsidian vault. No account needed.")
+        && let Some(path) = rfd::FileDialog::new().set_title("Open a folder as a vault").pick_folder()
+    {
+        open(st, path);
+    }
+    ui.add_space(10.0);
+    if choice_card(ui, st, ICON_CREATE_NEW_FOLDER, "Create a new vault", "A new folder for your notes. Sync it with iCloud Drive, Dropbox or git to use it elsewhere.") {
+        let w = welcome(st);
+        w.step = Step::NewVault;
+        w.error = None;
+    }
+    ui.add_space(10.0);
+    if choice_card(ui, st, ICON_CLOUD, "Connect to a server", "Sign in to a Notes server that you or your team runs, to write together live.") {
+        let w = welcome(st);
+        w.step = Step::Server;
+        w.error = None;
+    }
+    ui.add_space(14.0);
+    let host = ui.link(RichText::new("Host a server on this computer for others…").size(12.5).color(p.muted));
+    if host.on_hover_text("Notes kept in a database on this computer, which people on your network can join with an account").clicked() {
         match st.start_local() {
             Ok(()) => {
                 let w = welcome(st);
@@ -146,12 +197,59 @@ fn choose(ui: &mut Ui, st: &mut State) {
             Err(e) => welcome(st).error = Some(format!("Couldn't start the built-in server: {e}")),
         }
     }
-    ui.add_space(10.0);
-    if choice_card(ui, st, ICON_CLOUD, "Connect to a server", "Sign in to a Notes server that you or your team runs.") {
-        let w = welcome(st);
-        w.step = Step::Server;
-        w.error = None;
+}
+
+/// A path with the home folder as `~`.
+pub fn short_path(path: &std::path::Path) -> String {
+    let home = directories::UserDirs::new().map(|d| d.home_dir().to_path_buf());
+    match home.and_then(|h| path.strip_prefix(&h).ok().map(|rest| format!("~/{}", rest.display()))) {
+        Some(short) => short,
+        None => path.display().to_string(),
     }
+}
+
+fn open(st: &mut State, path: std::path::PathBuf) {
+    if let Err(e) = st.open_vault(path) {
+        st.phase = Phase::Welcome(Box::new(Welcome { error: Some(format!("Couldn't open the vault: {e}")), ..Welcome::start() }));
+    }
+}
+
+/// Where a new vault goes: its name, and the folder it's made in.
+fn new_vault(ui: &mut Ui, st: &mut State) {
+    let p = st.palette;
+    ui.with_layout(Layout::top_down(Align::Min), |ui| {
+        ui.label(RichText::new("Create a new vault").font(bold(16.0)));
+        ui.add_space(12.0);
+        ui.label(RichText::new("Name").size(12.5).color(p.muted));
+        let name = ui.add(TextEdit::singleline(&mut welcome(st).vault_name).hint_text("Notes").desired_width(f32::INFINITY).margin(Margin::symmetric(10, 8)));
+        ui.add_space(8.0);
+        ui.label(RichText::new("Location").size(12.5).color(p.muted));
+        let parent = welcome(st).vault_parent.clone();
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(short_path(&parent)).size(13.0));
+            if ui.button("Change…").clicked()
+                && let Some(dir) = rfd::FileDialog::new().set_title("Where to create the vault").set_directory(&parent).pick_folder()
+            {
+                welcome(st).vault_parent = dir;
+            }
+        });
+        ui.add_space(14.0);
+        let typed = note_core::export::safe_name(welcome(st).vault_name.trim());
+        let ready = !welcome(st).vault_name.trim().is_empty();
+        let target = parent.join(&typed);
+        if ready {
+            ui.label(RichText::new(format!("Your notes will be in {}", short_path(&target))).size(12.0).color(p.faint));
+            ui.add_space(8.0);
+        }
+        let go = primary_button(ui, "Create vault", &p, ready).clicked() || (ready && name.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)));
+        if go {
+            open(st, target);
+        }
+        ui.add_space(8.0);
+        if ui.link("← Back").clicked() {
+            *welcome(st) = Welcome::start();
+        }
+    });
 }
 
 fn server(ui: &mut Ui, st: &mut State) {

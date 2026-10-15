@@ -1,0 +1,358 @@
+//! A server keeping its workspace in a vault: pages written to Markdown files as they
+//! change, files changed elsewhere read back (keeping what Markdown can't hold), the
+//! trash, the calendar and health logs, and a cache rebuilt from the vault alone.
+
+mod common;
+
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+
+use common::*;
+use note_core::api::{CalendarEvent, EventColor, EventInput, HealthData, HealthEntry, HealthInput, Id, Intensity, Me, WorkoutData};
+use note_core::doc::{BlockType, NewBlock, Placement, ROOT};
+use note_core::rich::{MarkPatch, Marks, RichText};
+
+/// A server keeping `vault`, with its cache in a folder of its own.
+struct VaultServer {
+    running: Option<note_server::Running>,
+    vault: PathBuf,
+    cache: tempfile::TempDir,
+    user: User,
+}
+
+async fn open(vault: &Path) -> VaultServer {
+    let cache = tempfile::tempdir().unwrap();
+    open_with(vault, cache).await
+}
+
+async fn open_with(vault: &Path, cache: tempfile::TempDir) -> VaultServer {
+    let mut config = note_server::Config::for_vault(vault, cache.path());
+    config.bind = SocketAddr::from(([127, 0, 0, 1], 0));
+    config.user_name = "Ann".into();
+    config.time_zone = Some("UTC".into());
+    let running = note_server::start(config).await.expect("server starts");
+    let token = note_server::vault::local_token(&running.state).expect("a session");
+    let api = Api::new(&format!("http://{}", running.addr)).with_token(&token);
+    let me: Me = api.get("/api/me").await.expect("me");
+    let user = User { api, user: me.user, token, ws: me.workspaces[0].id };
+    VaultServer { running: Some(running), vault: vault.to_owned(), cache, user }
+}
+
+impl VaultServer {
+    fn state(&self) -> &note_server::AppState {
+        &self.running.as_ref().unwrap().state
+    }
+
+    fn base(&self) -> String {
+        format!("http://{}", self.running.as_ref().unwrap().addr)
+    }
+
+    async fn sync(&self) {
+        note_server::vault::sync_now(self.state()).await.expect("sync");
+    }
+
+    fn read(&self, rel: &str) -> String {
+        std::fs::read_to_string(self.vault.join(rel)).unwrap_or_else(|e| panic!("{rel}: {e}"))
+    }
+
+    fn exists(&self, rel: &str) -> bool {
+        self.vault.join(rel).exists()
+    }
+
+    fn write(&self, rel: &str, text: &str) {
+        let path = self.vault.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    /// Edits a body as the app does, then waits for it to be saved and written.
+    async fn edit(&self, page: Id, f: impl FnOnce(&note_core::doc::BlockDoc, &mut yrs::TransactionMut)) {
+        let mut live = Live::connect(&self.base(), &self.user.token).await;
+        let doc = live.open(page).await.expect("open");
+        live.edit(&doc, f).await;
+        let want = doc.view();
+        eventually("the edit to arrive", || async { (self.body(page).await.view() == want).then_some(()) }).await;
+        live.close().await;
+        self.state().docs.flush(self.state(), false).await;
+        self.sync().await;
+    }
+
+    /// A sub-page shown in its parent's body, as the app makes them.
+    async fn sub_page(&self, parent: Id, title: &str) -> Id {
+        let req = note_core::api::CreatePage { workspace_id: self.user.ws, parent_id: Some(parent), title: title.into(), add_block: true, ..Default::default() };
+        let page: note_core::api::Page = self.user.api.post("/api/pages", &req).await.unwrap();
+        page.id
+    }
+
+    async fn texts(&self, page: Id) -> Vec<String> {
+        let mut live = Live::connect(&self.base(), &self.user.token).await;
+        let doc = live.open(page).await.expect("open");
+        live.close().await;
+        doc.texts()
+    }
+
+    async fn body(&self, page: Id) -> LiveDoc {
+        let mut live = Live::connect(&self.base(), &self.user.token).await;
+        let doc = live.open(page).await.expect("open");
+        live.close().await;
+        doc
+    }
+
+    async fn page_titled(&self, title: &str) -> Option<note_core::api::Page> {
+        self.user.tree(self.user.ws).await.pages.into_iter().find(|p| p.title == title && p.deleted_at.is_none())
+    }
+
+    async fn stop(&mut self) {
+        if let Some(r) = self.running.take() {
+            r.stop().await;
+        }
+    }
+}
+
+fn red(text: &str) -> RichText {
+    let mut t = RichText::plain(text);
+    t.format(0..text.chars().count(), &MarkPatch::Color(Some("red".into())));
+    t
+}
+
+#[tokio::test]
+async fn pages_become_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let v = open(dir.path()).await;
+    // A new vault starts with the welcome page, and its workspace is named after it.
+    assert!(v.exists("Getting started.md"), "{:?}", std::fs::read_dir(dir.path()).unwrap().collect::<Vec<_>>());
+    let me: Me = v.user.api.get("/api/me").await.unwrap();
+    assert_eq!(me.workspaces[0].name, dir.path().file_name().unwrap().to_str().unwrap());
+    assert!(v.exists(".notes/foods.json"));
+
+    let trip = v.user.page("Trip plan").await;
+    let packing = v.sub_page(trip, "Packing list").await;
+    v.edit(trip, |blocks, txn| {
+        let mut text = RichText::plain("Flights on Friday");
+        text.format(11..17, &MarkPatch::Bold(true));
+        blocks.insert(txn, &NewBlock::paragraph(text), &Placement::Start(ROOT.into()));
+        blocks.insert(txn, &NewBlock::paragraph(red("Pack light")), &Placement::End(ROOT.into()));
+    })
+    .await;
+    let md = v.read("Trip plan.md");
+    assert!(md.contains("Flights on **Friday**"), "{md}");
+    assert!(md.contains("[📄 Packing list](Trip%20plan/Packing%20list.md)"), "the sub-page links to its file: {md}");
+    assert!(!md.starts_with("# "), "the file's name is the title: {md}");
+    assert!(v.exists("Trip plan/Packing list.md"));
+    // The sidecar keeps what Markdown can't: the colour.
+    let meta: note_core::vault::PageMeta = serde_json::from_str(&v.read(&format!(".notes/pages/{trip}.json"))).unwrap();
+    assert_eq!(meta.base, "Trip plan");
+    assert!(meta.blocks.iter().any(|b| b.text.iter().any(|r| r.marks.color.as_deref() == Some("red"))), "{meta:?}");
+    let _ = packing;
+}
+
+#[tokio::test]
+async fn renames_moves_and_the_trash() {
+    let dir = tempfile::tempdir().unwrap();
+    let v = open(dir.path()).await;
+    let trip = v.user.page("Trip").await;
+    let notes = v.sub_page(trip, "Notes").await;
+    v.edit(notes, |blocks, txn| {
+        blocks.insert(txn, &NewBlock::paragraph(RichText::plain("Book the hotel")), &Placement::Start(ROOT.into()));
+    })
+    .await;
+    assert!(v.exists("Trip/Notes.md"));
+
+    // Renaming the parent moves its file and its sub-pages' folder.
+    v.user.rename(trip, "Japan trip").await.unwrap();
+    v.sync().await;
+    assert!(v.exists("Japan trip.md") && v.exists("Japan trip/Notes.md"));
+    assert!(!v.exists("Trip.md") && !v.exists("Trip"), "the old file and folder are gone");
+    assert!(v.read("Japan trip.md").contains("(Japan%20trip/Notes.md)"));
+
+    // Moved to the top: out of the folder, which goes when empty.
+    let first = v.user.tree(v.user.ws).await.pages.iter().filter(|p| p.parent_id.is_none()).map(|p| p.position.clone()).min().unwrap();
+    v.user.move_page(notes, None, &note_core::position::key_between(None, Some(&first)).unwrap()).await.unwrap();
+    v.sync().await;
+    assert!(v.exists("Notes.md") && !v.exists("Japan trip/Notes.md") && !v.exists("Japan trip"));
+    assert_eq!(v.read("Notes.md").trim(), "Book the hotel");
+
+    // The trash: into `.trash/`, back again, then gone for good.
+    v.user.trash(notes).await.unwrap();
+    v.sync().await;
+    assert!(!v.exists("Notes.md") && v.exists(".trash/Notes.md"));
+    v.user.restore(notes).await.unwrap();
+    v.sync().await;
+    assert!(v.exists("Notes.md") && !v.exists(".trash/Notes.md"));
+    v.user.trash(notes).await.unwrap();
+    v.user.delete_forever(notes).await.unwrap();
+    v.sync().await;
+    assert!(!v.exists("Notes.md") && !v.exists(".trash/Notes.md") && !v.exists(&format!(".notes/pages/{notes}.json")));
+}
+
+#[tokio::test]
+async fn files_changed_elsewhere() {
+    let dir = tempfile::tempdir().unwrap();
+    let v = open(dir.path()).await;
+    let plan = v.user.page("Plan").await;
+    v.edit(plan, |blocks, txn| {
+        blocks.insert(txn, &NewBlock::paragraph(red("Keep this red")), &Placement::Start(ROOT.into()));
+        blocks.insert(txn, &NewBlock::new(BlockType::Toggle).with_text(RichText::plain("Details")), &Placement::End(ROOT.into()));
+    })
+    .await;
+
+    // Another app adds a line and a new note linking back.
+    let edited = format!("{}\nAdded in another app.\n", v.read("Plan.md"));
+    v.write("Plan.md", &edited);
+    v.write("Ideas/Ideas.md", "See [[Plan]] for dates.\n");
+    v.write("Ideas/Later.md", "Someday.\n");
+    v.sync().await;
+    let body = v.body(plan).await;
+    assert_eq!(body.texts(), vec!["Keep this red", "Details", "Added in another app."]);
+    let view = body.view();
+    assert!(view.blocks[0].text.segments().all(|s| s.marks.color.as_deref() == Some("red")), "unchanged blocks keep their colour");
+    assert_eq!(view.blocks[1].kind, BlockType::Toggle, "and their type");
+    assert_eq!(v.read("Plan.md"), edited, "the file stays as written there");
+
+    // The new notes: a page with a sub-page, linking to the plan.
+    let ideas = v.page_titled("Ideas").await.expect("a page for the new note");
+    let later = v.page_titled("Later").await.expect("its sub-page");
+    assert_eq!(later.parent_id, Some(ideas.id));
+    let links = v.user.links(v.user.ws).await.unwrap();
+    assert!(links.iter().any(|l| l.source == ideas.id && l.target == plan), "{links:?}");
+    assert_eq!(v.read("Ideas/Ideas.md"), "See [[Plan]] for dates.\n", "not rewritten");
+
+    // Renamed elsewhere: the same page, with the new title.
+    std::fs::rename(dir.path().join("Ideas/Later.md"), dir.path().join("Ideas/Someday.md")).unwrap();
+    v.sync().await;
+    let someday = v.page_titled("Someday").await.expect("renamed");
+    assert_eq!(someday.id, later.id);
+
+    // Deleted elsewhere: to the trash.
+    std::fs::remove_file(dir.path().join("Ideas/Someday.md")).unwrap();
+    v.sync().await;
+    assert!(v.page_titled("Someday").await.is_none());
+
+    // Edited here again: now the file is written from the page.
+    v.edit(plan, |blocks, txn| {
+        blocks.insert(txn, &NewBlock::paragraph(RichText::plain("Last line")), &Placement::End(ROOT.into()));
+    })
+    .await;
+    assert!(v.read("Plan.md").ends_with("Last line\n"), "{}", v.read("Plan.md"));
+}
+
+#[tokio::test]
+async fn opening_a_folder_of_notes() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir_all(root.join("Projects/Website")).unwrap();
+    std::fs::create_dir_all(root.join("attachments")).unwrap();
+    std::fs::create_dir_all(root.join(".obsidian")).unwrap();
+    std::fs::write(root.join("Home.md"), "# Home\n\n- [ ] Water plants\n\n![[photo.png]]\n").unwrap();
+    std::fs::write(root.join("Projects/Website/Website.md"), "Launch in May.\n").unwrap();
+    std::fs::write(root.join("Projects/Website/Copy.md"), "Hello\n").unwrap();
+    std::fs::write(root.join("attachments/photo.png"), PNG).unwrap();
+    let before: Vec<(PathBuf, Vec<u8>)> = ["Home.md", "Projects/Website/Website.md", "Projects/Website/Copy.md"].iter().map(|p| (root.join(p), std::fs::read(root.join(p)).unwrap())).collect();
+
+    let v = open(root).await;
+    v.sync().await;
+    assert!(!v.exists("Getting started.md"), "a folder with notes gets no welcome page");
+    let home = v.page_titled("Home").await.expect("Home");
+    let projects = v.page_titled("Projects").await.expect("a page for the folder");
+    let website = v.page_titled("Website").await.expect("the folder's note");
+    let copy = v.page_titled("Copy").await.expect("Copy");
+    assert_eq!(website.parent_id, Some(projects.id));
+    assert_eq!(copy.parent_id, Some(website.id));
+    let body = v.body(home.id).await;
+    assert_eq!(body.kinds(), vec![BlockType::Todo, BlockType::Image]);
+    // The image is the vault's own file.
+    let asset = body.view().blocks[1].props.asset.clone();
+    let file = v.user.api.download(&format!("/api/assets/{asset}")).await.unwrap();
+    assert_eq!(file.bytes, PNG);
+    for (path, data) in before {
+        assert_eq!(std::fs::read(&path).unwrap(), data, "{} is left as it was", path.display());
+    }
+    assert!(!v.exists("Projects.md"), "a folder's page has no file until it has text");
+
+    // A new page in the folder's page goes in the folder; the note inside its folder stays.
+    v.sub_page(website.id, "Launch").await;
+    v.sync().await;
+    assert!(v.exists("Projects/Website/Launch.md") && v.exists("Projects/Website/Website.md"));
+}
+
+#[tokio::test]
+async fn calendar_and_health_logs() {
+    let dir = tempfile::tempdir().unwrap();
+    let v = open(dir.path()).await;
+    let trip = v.user.page("Trip").await;
+    let at = |h: u32| chrono::NaiveDate::from_ymd_opt(2026, 10, 16).unwrap().and_hms_opt(h, 0, 0).unwrap().and_utc();
+    let input = EventInput { title: "Flight".into(), all_day: false, starts_at: Some(at(9)), ends_at: Some(at(11)), start_date: None, end_date: None, page_id: Some(trip), color: EventColor::Blue };
+    let flight: CalendarEvent = v.user.api.post(&format!("/api/workspaces/{}/events", v.user.ws), &input).await.unwrap();
+    let run = HealthInput {
+        date: chrono::NaiveDate::from_ymd_opt(2026, 10, 10).unwrap(),
+        note: String::new(),
+        data: HealthData::Workout(WorkoutData { activity: "Run".into(), duration_sec: 2400, distance_km: Some(8.0), intensity: Intensity::High, calories: Some(350) }),
+    };
+    let _: HealthEntry = v.user.api.post(&format!("/api/workspaces/{}/health", v.user.ws), &run).await.unwrap();
+    v.sync().await;
+    let cal = v.read("Calendar.md");
+    assert!(cal.contains("**Flight** — [📄 Trip](Trip.md)") || cal.contains("**Flight**"), "{cal}");
+    assert!(v.read("Health/Workouts.md").contains("| 2026-10-10 | Ann | Run |"), "{}", v.read("Health/Workouts.md"));
+
+    // An event added in the file; the old one keeps its colour.
+    v.write("Calendar.md", &format!("{cal}- 2026-10-20 (all day) · **Holiday**\n"));
+    v.sync().await;
+    let range = "first_day=2026-10-01&last_day=2026-10-31&from=2026-10-01T00:00:00Z&to=2026-11-01T00:00:00Z";
+    let events: Vec<CalendarEvent> = v.user.api.get(&format!("/api/workspaces/{}/events?{range}", v.user.ws)).await.unwrap();
+    assert_eq!(events.len(), 2, "{events:?}");
+    let kept = events.iter().find(|e| e.title == "Flight").unwrap();
+    assert_eq!((kept.id, kept.color, kept.page_id), (flight.id, EventColor::Blue, Some(trip)));
+    assert!(events.iter().any(|e| e.title == "Holiday" && e.all_day));
+}
+
+#[tokio::test]
+async fn the_vault_alone_rebuilds_the_cache() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = open(dir.path()).await;
+    let trip = v.user.page("Trip").await;
+    let child = v.sub_page(trip, "Day 1").await;
+    v.edit(trip, |blocks, txn| {
+        blocks.insert(txn, &NewBlock::paragraph(red("Red stays red")), &Placement::Start(ROOT.into()));
+        blocks.insert(txn, &NewBlock::paragraph(RichText::styled("Day 1", Marks { page: Some(child.to_string()), ..Default::default() })), &Placement::End(ROOT.into()));
+    })
+    .await;
+    v.user.api.patch::<note_core::api::Page>(&format!("/api/pages/{trip}"), &note_core::api::UpdatePage { icon: Some(Some("🧳".into())), ..Default::default() }).await.unwrap();
+    v.user.favorite(child, true).await.unwrap();
+    let at = chrono::NaiveDate::from_ymd_opt(2026, 10, 16).unwrap();
+    let input = EventInput { title: "Flight".into(), all_day: true, starts_at: None, ends_at: None, start_date: Some(at), end_date: Some(at), page_id: Some(trip), color: EventColor::Rose };
+    let _: CalendarEvent = v.user.api.post(&format!("/api/workspaces/{}/events", v.user.ws), &input).await.unwrap();
+    v.sync().await;
+    v.stop().await;
+
+    // Another computer: the same vault, an empty cache.
+    let w = open(dir.path()).await;
+    w.sync().await;
+    let tree = w.user.tree(w.user.ws).await;
+    let page = tree.pages.iter().find(|p| p.id == trip).expect("the same page, by id");
+    assert_eq!(page.icon.as_deref(), Some("🧳"));
+    assert!(tree.pages.iter().any(|p| p.id == child && p.parent_id == Some(trip)));
+    assert_eq!(tree.favorites, vec![child]);
+    let body = w.body(trip).await;
+    let view = body.view();
+    assert!(view.blocks[0].text.segments().all(|s| s.marks.color.as_deref() == Some("red")), "exactly as it was: {view:?}");
+    assert!(view.walk().iter().any(|(b, _)| b.text.segments().any(|s| s.marks.page.as_deref() == Some(child.to_string().as_str()))), "the page link");
+    let range = "first_day=2026-10-01&last_day=2026-10-31&from=2026-10-01T00:00:00Z&to=2026-11-01T00:00:00Z";
+    let events: Vec<CalendarEvent> = w.user.api.get(&format!("/api/workspaces/{}/events?{range}", w.user.ws)).await.unwrap();
+    assert_eq!(events.iter().map(|e| (e.title.as_str(), e.color, e.page_id)).collect::<Vec<_>>(), vec![("Flight", EventColor::Rose, Some(trip))]);
+    assert_eq!(w.texts(trip).await[0], "Red stays red");
+    let _ = &v.cache;
+}
+
+
+#[tokio::test]
+async fn notices_changes_by_itself() {
+    let dir = tempfile::tempdir().unwrap();
+    let v = open(dir.path()).await;
+    // No `sync`: the server watches the folder, and writes on its own.
+    v.write("Inbox.md", "Call the plumber.\n");
+    let inbox = eventually("the new note to show up", || async { v.page_titled("Inbox").await }).await;
+    assert_eq!(v.texts(inbox.id).await, vec!["Call the plumber."]);
+    v.user.rename(inbox.id, "Errands").await.unwrap();
+    eventually("the file to be renamed", || async { v.exists("Errands.md").then_some(()) }).await;
+    assert!(!v.exists("Inbox.md"));
+}

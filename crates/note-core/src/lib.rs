@@ -13,3 +13,4 @@ pub mod math;
 pub mod position;
 pub mod rich;
 pub mod tree;
+pub mod vault;

@@ -286,8 +286,8 @@ fn header(ui: &mut Ui, st: &mut State, id: Id) {
             if resp.on_hover_text(if fav { "Remove from favorites" } else { "Add to favorites" }).clicked() {
                 st.set_favorite(id, !fav);
             }
-            // Share.
-            if ui.button(RichText::new("Share").font(font(13.5))).clicked() {
+            // Share (a vault is one person's).
+            if !st.is_vault() && ui.button(RichText::new("Share").font(font(13.5))).clicked() {
                 st.ui.share = Some(crate::ui::share::ShareDialog::new(st, id));
             }
             widgets::connection_dot(ui, st);

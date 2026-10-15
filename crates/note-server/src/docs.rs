@@ -372,7 +372,13 @@ impl Docs {
                 let state = room.state();
                 let derived = derive(&room.doc);
                 let page = room.page;
-                match st.db.run(move |c| save_body(c, page, &state, &derived)).await {
+                let saved = st.db.run(move |c| save_body(c, page, &state, &derived)).await;
+                if saved.is_ok()
+                    && let Some(vault) = &st.vault
+                {
+                    vault.page_saved(page);
+                }
+                match saved {
                     Ok(Some(ws)) => {
                         if let Ok(users) = st.db.run(move |c| access::audience(c, ws)).await {
                             st.hub.notify(users, Topic::Links { workspace: ws });

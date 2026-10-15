@@ -169,6 +169,13 @@ async fn workout_days(State(st): State<AppState>, user: AuthUser, Path(workspace
     Ok(Json(days))
 }
 
+/// Every food of a workspace.
+pub fn all_foods(conn: &Connection, workspace: Id) -> ApiResult<Vec<Food>> {
+    let mut stmt = conn.prepare(&format!("SELECT {FOOD_COLS} FROM health_foods WHERE workspace_id = ? ORDER BY name, id"))?;
+    let rows = stmt.query_map([id_str(workspace)], food_from_row)?.collect::<Result<_, _>>()?;
+    Ok(rows)
+}
+
 fn food_from_row(r: &rusqlite::Row) -> rusqlite::Result<Food> {
     let unit: String = r.get("unit")?;
     let nutrients: String = r.get("nutrients")?;

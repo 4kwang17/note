@@ -14,7 +14,15 @@ use crate::pages::insert_page;
 pub fn seed_workspace(tx: &Transaction, workspace: Id, user: Id, personal: bool) -> ApiResult<()> {
     seed_foods(tx, workspace)?;
     if personal {
-        let body = welcome_body();
+        welcome_page(tx, workspace, user, false)?;
+    }
+    Ok(())
+}
+
+/// The "Getting started" page; a vault's says where its files are instead of how to share.
+pub fn welcome_page(tx: &Transaction, workspace: Id, user: Id, vault: bool) -> ApiResult<()> {
+    {
+        let body = welcome_body(vault);
         let id = Id::new_v4();
         insert_page(tx, id, workspace, None, "Getting started", Some("👋"), "a0", user, Some(&body))?;
         // Searchable from the start, as a saved body is.
@@ -74,7 +82,7 @@ fn with_code(s: &str, code: &[&str]) -> RichText {
 }
 
 /// The getting-started page body.
-pub fn welcome_body() -> Vec<u8> {
+pub fn welcome_body(vault: bool) -> Vec<u8> {
     let doc = Doc::new();
     let blocks = BlockDoc::new(&doc);
     let list = |kind: BlockType, items: &[RichText]| items.iter().map(|t| NewBlock::new(kind).with_text(t.clone())).collect::<Vec<_>>();
@@ -111,15 +119,20 @@ pub fn welcome_body() -> Vec<u8> {
                 &[text("⌘K  search pages"), text("⌘\\  show or hide the sidebar"), text("⌘Z / ⇧⌘Z  undo and redo"), text("⌘N  new page")],
             )),
     );
-    content.push(
-        NewBlock::new(BlockType::Callout)
-            .with_props(BlockProps { emoji: "🔒".into(), ..Default::default() })
-            .with_text(RichText::from_segments([
-                ("Pages are private until you share them. ", Marks::default()),
-                ("Share", Marks::bold()),
-                (" invites people by email, as viewers or editors.", Marks::default()),
-            ])),
-    );
+    let note = if vault {
+        NewBlock::new(BlockType::Callout).with_props(BlockProps { emoji: "📁".into(), ..Default::default() }).with_text(RichText::from_segments([
+            ("Every page is a Markdown file in this vault's folder. ", Marks::default()),
+            ("Other apps can open and change them too", Marks::bold()),
+            ("; Notes picks up the changes.", Marks::default()),
+        ]))
+    } else {
+        NewBlock::new(BlockType::Callout).with_props(BlockProps { emoji: "🔒".into(), ..Default::default() }).with_text(RichText::from_segments([
+            ("Pages are private until you share them. ", Marks::default()),
+            ("Share", Marks::bold()),
+            (" invites people by email, as viewers or editors.", Marks::default()),
+        ]))
+    };
+    content.push(note);
     {
         let mut txn = doc.transact_mut();
         blocks.insert_many(&mut txn, &content, &Placement::End(ROOT.into()));

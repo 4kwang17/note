@@ -4,7 +4,7 @@
 
 # Notes
 
-**페이지, 캘린더, 건강 기록을 하나의 Mac 앱에서. 데이터는 내 컴퓨터에.**
+**내가 고른 폴더에 Markdown 파일로 쌓이는 노트. 캘린더와 건강 기록도 함께.**
 
 🌐 [English](README.en.md) · **한국어** · [日本語](README.ja.md)
 
@@ -14,13 +14,13 @@
 
 </div>
 
-페이지 안에 페이지를 만들 수 있는 노트 앱입니다. 블록 단위로 글을 쓰고, 캘린더와 건강 기록, 페이지 연결 그래프를 쓸 수 있습니다. 여러 사람이 같은 페이지를 동시에 편집할 수 있습니다. 모든 데이터는 내 컴퓨터나 내가 직접 운영하는 서버에만 저장되며, 어떤 회사의 계정도 필요하지 않습니다.
+페이지 안에 페이지를 만들고, 블록 단위로 글을 쓰고, 캘린더와 건강 기록, 페이지 연결 그래프를 쓸 수 있는 노트 앱입니다. 노트를 내 폴더(**볼트**, vault)에 평범한 Markdown 파일로 저장하므로, Obsidian 같은 다른 앱으로도 열 수 있고 계정도 필요 없습니다. 여러 사람이 실시간으로 함께 쓰고 싶을 때는 서버에 연결해서 쓸 수도 있습니다.
 
-Rust로만 만든 Mac용 데스크톱 앱이며, 앱 하나와 필요하면 작은 서버 하나로 동작합니다.
+Rust로만 만든 Mac용 데스크톱 앱입니다.
 
 | 👤 사용자 | 🛠️ 개발자 |
 |---|---|
-| [설치](#install) · [처음 실행](#first-launch) · [기본 사용법](#everyday) · [함께 쓰기](#together) · [가져오기](#import) · [백업](#backup) · [단축키](#shortcuts) | [빌드와 실행](#build) · [구조](#layout) · [동작 방식](#how-it-works) · [서버 운영](#server) · [테스트](#tests) · [알려진 제약](#limitations) |
+| [설치](#install) · [처음 실행](#first-launch) · [기본 사용법](#everyday) · [노트 파일](#files) · [함께 쓰기](#together) · [가져오기](#import) · [백업](#backup) · [단축키](#shortcuts) | [빌드와 실행](#build) · [구조](#layout) · [동작 방식](#how-it-works) · [볼트](#vault-internals) · [서버 운영](#server) · [테스트](#tests) · [알려진 제약](#limitations) |
 
 > 앱 화면의 메뉴와 버튼은 영어로 표시됩니다. 이 문서에서는 화면에 보이는 영어 이름을 **굵게** 쓰고 필요하면 뜻을 괄호에 적었습니다.
 
@@ -33,15 +33,15 @@ Rust로만 만든 Mac용 데스크톱 앱이며, 앱 하나와 필요하면 작�
 
 ### ✨ 할 수 있는 일
 
+- **노트를 파일로 보관.** 모든 페이지는 볼트 폴더 안의 Markdown 파일입니다. Obsidian, VS Code 같은 다른 편집기로 열어 고쳐도 Notes가 바로 반영합니다.
 - **페이지에 글쓰기.** 본문, 제목, 목록, 할 일 목록, 토글, 인용, 콜아웃, 코드, 표, 수식, 이미지, 파일을 넣을 수 있습니다. `/`를 입력하면 추가할 수 있는 모든 블록이 메뉴로 나옵니다. 메뉴는 한국어로도 검색됩니다(제목, 할일, 표…).
-- **페이지를 트리로 정리.** 페이지 안에 페이지를 넣고, 사이드바에서 끌어 옮기고, 이모지나 아이콘을 달고, 즐겨찾기에 추가할 수 있습니다. 삭제한 페이지는 먼저 휴지통(**Trash**)으로 갑니다.
+- **페이지를 트리로 정리.** 페이지 안에 페이지를 넣고(폴더가 됩니다), 사이드바에서 끌어 옮기고, 이모지나 아이콘을 달고, 즐겨찾기에 추가할 수 있습니다. 삭제한 페이지는 먼저 휴지통(**Trash**)으로 갑니다.
 - **페이지 연결.** `[[`를 입력하면 다른 페이지를 링크할 수 있습니다. 각 페이지에는 그 페이지를 링크한 페이지 목록이 나오고, **Graph**(그래프)에서는 모든 연결을 지도처럼 볼 수 있습니다.
 - **검색.** ⌘K를 누르면 페이지 제목과 본문을 검색합니다. 한국어도 일부 글자만으로 찾을 수 있습니다.
-- **함께 작업.** 워크스페이스에 사람을 초대하거나, 페이지 하나만 이메일로 보기 또는 편집 권한으로 공유할 수 있습니다. 입력하는 동안 서로의 변경 내용과 커서가 바로 보입니다.
 - **캘린더.** 월간·주간 보기에서 일정을 추가하고, 페이지와 연결하고, 다른 날로 끌어 옮길 수 있습니다. 날마다 데일리 노트를 쓸 수 있습니다.
 - **건강 기록.** 수면, 식사, 운동을 기록하고 7일·30일 그래프로 볼 수 있습니다. 식사는 한국어와 영어로 검색되는 음식 목록에서 고릅니다.
-- **노트 가져오기와 내보내기.** Notion, Obsidian, Markdown, HTML, CSV, 캘린더(`.ics`) 파일을 가져올 수 있습니다. 페이지나 워크스페이스 전체를 Markdown으로 내보낼 수 있습니다.
-
+- **함께 작업.** 볼트 폴더를 여러 컴퓨터에 동기화하거나, Notes 서버를 써서 같은 페이지를 동시에 편집하고 서로의 커서를 볼 수 있습니다.
+- **노트 가져오기와 내보내기.** Notion, Obsidian, Markdown, HTML, CSV, 캘린더(`.ics`) 파일을 가져올 수 있습니다. 페이지나 전체를 Markdown으로 내보낼 수 있습니다.
 
 <table>
 <tr>
@@ -58,29 +58,27 @@ Rust로만 만든 Mac용 데스크톱 앱이며, 앱 하나와 필요하면 작�
 
 ### 📥 앱 설치하기
 
-아직 내려받을 수 있는 설치 파일이 없어서, Mac에서 한 번 직접 빌드해야 합니다. 약 10분이 걸리며 대부분은 기다리는 시간입니다. macOS 11 이상이 필요합니다.
+아직 내려받을 수 있는 설치 파일이 없어서, 이 프로젝트의 코드로 내 컴퓨터에서 한 번 앱을 빌드합니다. 실행 파일(런처)이 대신 해 주고 Notes를 엽니다. 처음에는 약 10분이 걸리며 대부분은 기다리는 시간입니다.
 
-1. **터미널**을 엽니다(⌘Space를 누르고 *터미널* 또는 *Terminal*을 입력한 뒤 Return).
-2. Apple 개발자 도구를 설치합니다. 아래 줄을 붙여넣고 Return을 누른 다음, 나타나는 창에서 **설치**를 누릅니다.
-   ```bash
-   xcode-select --install
-   ```
-   (이미 설치되어 있다고 나오면 다음 단계로 넘어갑니다.)
-3. Notes를 만든 언어인 Rust를 설치합니다. 아래 줄을 붙여넣고 Return을 누르고, 질문이 나오면 Return을 한 번 더 누릅니다.
-   ```bash
-   curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
-   ```
-   설치가 끝나면 터미널을 닫았다가 다시 엽니다.
-4. Notes를 내려받아 빌드합니다.
+**Mac에서**(macOS 11 이상)
+
+1. **터미널**을 열고(⌘Space를 누르고 *터미널* 또는 *Terminal*을 입력한 뒤 Return), 아래 줄을 붙여넣고 Return을 누릅니다.
    ```bash
    git clone https://github.com/4kwang17/note.git
-   cd note
-   scripts/bundle-macos.sh
-   open target/release/bundle
    ```
-5. Finder 창에 **Notes.app**이 보입니다. 이것을 **응용 프로그램**(Applications) 폴더로 끌어 놓고 그곳에서 엽니다.
+   개발자 도구를 설치하라는 창이 나오면 **설치**를 누르고, 끝난 뒤 같은 줄을 다시 붙여넣습니다.
+2. Finder에서 홈 폴더 → **note** 폴더를 열고 **Start Notes (Mac).command**를 더블클릭합니다.
+3. 처음에는 Rust(Notes를 만든 언어)를 설치할지 묻습니다. `y`를 입력하고 Return을 누르면 Notes를 빌드한 뒤 엽니다.
 
-나중에 업데이트하려면 터미널에서 `cd note && git pull && scripts/bundle-macos.sh`를 실행한 뒤, 새 Notes.app을 기존 앱 위에 덮어씁니다.
+다음부터는 **Start Notes (Mac).command**를 더블클릭하면 바로 열립니다. `note/target/release/bundle/`의 **Notes.app**을 응용 프로그램 폴더로 끌어 놓아도 됩니다. 업데이트하려면 터미널에서 `cd note && git pull`을 실행하고 런처를 더블클릭하세요. 바뀐 부분만 다시 빌드합니다.
+
+**Windows에서**(Windows 10 또는 11. 새로 추가되어 Mac 버전만큼 테스트되지는 않았습니다)
+
+1. 이 프로젝트의 GitHub 페이지에서 **Code → Download ZIP**을 눌러 내려받고 압축을 풉니다(Git을 쓴다면 `git clone`).
+2. 폴더를 열고 **Start Notes (Windows).bat**을 더블클릭합니다. Windows SmartScreen 경고가 나오면 **추가 정보 → 실행**을 누릅니다.
+3. 처음에는 Microsoft C++ 빌드 도구와 Rust(수 GB)를 설치할지 묻습니다. `Y`를 입력하면 Notes를 빌드한 뒤 엽니다.
+
+다음부터는 **Start Notes (Windows).bat**을 다시 더블클릭하면 됩니다. 업데이트하려면 새 ZIP을 같은 폴더에 풀거나 `git pull`을 한 뒤 런처를 더블클릭하세요.
 
 <a name="first-launch"></a>
 
@@ -88,8 +86,14 @@ Rust로만 만든 Mac용 데스크톱 앱이며, 앱 하나와 필요하면 작�
 
 Notes는 노트를 어디에 둘지 묻습니다.
 
-- **Use on this computer**(이 컴퓨터에서 사용): 혼자 쓰거나, 다른 사람들을 위해 내 Mac을 서버로 쓸 때 고릅니다. 이 Mac에만 저장되는 계정(이름, 이메일, 비밀번호)을 만듭니다.
-- **Connect to a server**(서버에 연결): 누군가에게 초대받았을 때 고릅니다. 받은 초대 링크나 주소(예: `http://192.168.0.10:7878`)를 붙여넣고 가입하거나 로그인합니다.
+- **Open a folder as a vault**(폴더를 볼트로 열기): Obsidian 볼트 같은 Markdown 노트 폴더나 빈 폴더를 고릅니다. 안의 노트가 페이지로 나타나며, 페이지를 고치기 전까지는 파일을 다시 쓰지 않습니다.
+- **Create a new vault**(새 볼트 만들기): 이름을 정합니다(다른 곳을 고르지 않으면 문서 폴더에 만들어집니다). 짧은 *Getting started* 페이지로 시작합니다.
+- **Connect to a server**(서버에 연결): 누군가의 Notes 서버에 초대받았을 때 고릅니다. 받은 초대 링크나 주소(예: `http://192.168.0.10:7878`)를 붙여넣고 가입하거나 로그인합니다.
+- **Host a server on this computer for others…**(이 컴퓨터에서 다른 사람을 위한 서버 열기, 맨 아래 작은 링크): 노트가 이 Mac의 데이터베이스에 저장되고, 같은 네트워크의 사람들이 계정을 만들어 참여할 수 있습니다. [다른 사람과 함께 쓰기](#together)를 참고하세요.
+
+전에 열었던 볼트는 맨 위에 목록으로 나와서 다음부터는 한 번만 누르면 됩니다. Notes는 마지막에 쓴 볼트를 알아서 다시 엽니다.
+
+볼트가 생기기 전부터 Notes를 썼다면 **Settings → Server & account → Move to a vault…**(볼트로 옮기기)를 열고 빈 폴더를 고르세요. 페이지, 파일, 캘린더, 건강 기록이 새 볼트로 복사되고 그 볼트가 열립니다.
 
 <a name="everyday"></a>
 
@@ -101,37 +105,63 @@ Notes는 노트를 어디에 둘지 묻습니다.
 - **블록 옮기기:** 블록 왼쪽 손잡이를 끌거나 ⇧⌘↑ / ⇧⌘↓를 누릅니다.
 - **실행 취소:** ⌘Z는 다른 사람이 함께 편집하고 있어도 내가 한 변경만 되돌립니다.
 - **데일리 노트:** **Calendar**(캘린더)에서 날짜를 누르고 **Create daily note**를 누릅니다.
-- **글자 크기:** ⌘+ / ⌘−, 또는 Settings(설정) → General.
+- **다른 볼트:** 사이드바 맨 위의 볼트 이름을 누르면 최근 볼트로 바꾸거나, 다른 볼트를 열거나, **Close vault**(볼트 닫기)를 할 수 있습니다.
+- **글자 크기:** ⌘+ / ⌘−, 또는 Settings(설정) → Appearance.
 
 모든 단축키는 아래 [단축키](#shortcuts)에 있습니다.
+
+<a name="files"></a>
+
+### 📁 노트는 파일입니다
+
+볼트는 평범한 폴더입니다. Notes는 바뀐 내용을 1초 안팎으로 파일에 씁니다.
+
+```
+내 노트/
+├── 여행 계획.md          페이지
+├── 여행 계획/            그 하위 페이지
+│   └── 짐 목록.md
+├── Daily notes/          데일리 노트(하루에 파일 하나)
+├── assets/               Notes에서 넣은 사진과 파일
+├── Calendar.md           캘린더(월별)
+├── Health/               Sleep.md, Diet.md, Workouts.md(표)
+├── .notes/               Markdown에 담을 수 없는 정보(볼트와 함께 두세요)
+└── .trash/               휴지통에 있는 페이지
+```
+
+- **어디서든 파일을 고치세요.** Finder, Obsidian 등 어떤 편집기로든 노트를 고치고, 추가하고, 이름을 바꾸고, 지울 수 있습니다. 새 파일은 페이지가 되고, 이름을 바꾼 파일은 제자리를 지키며, 지운 파일은 Notes의 휴지통으로 갑니다. `[[페이지]]`나 `[글자](페이지.md)` 형식의 링크는 페이지 링크가 됩니다.
+- **쓴 그대로 남습니다.** 다른 앱에서 고친 파일은 Notes에서 그 페이지를 고치기 전까지 그대로 둡니다. 고치면 그때 Notes의 Markdown 형식으로 다시 씁니다.
+- **Markdown에서 사라지는 것은 없습니다.** 글자 색, 밑줄, 토글, 아이콘, 페이지 순서는 Markdown으로 쓸 수 없어서 숨김 폴더 `.notes/`에 따로 보관합니다. 다른 곳에서 파일을 고쳐도, 건드리지 않은 문단은 색과 종류를 그대로 유지합니다.
+- **여러 컴퓨터에서.** 볼트를 iCloud Drive, Dropbox, Syncthing, git 저장소에 두고 각 컴퓨터의 Notes에서 같은 폴더를 여세요. 같은 페이지를 두 컴퓨터에서 동시에 고치는 것은 피하세요. 파일에 마지막으로 도착한 변경이 남습니다.
+- **Settings → Vault**(볼트)에서 폴더를 보고(**Show in Finder**), 다른 볼트를 열거나 이 볼트를 닫을 수 있습니다.
 
 <a name="together"></a>
 
 ### 🤝 다른 사람과 함께 쓰기
 
-방법은 두 가지입니다.
-
-- **내 Mac으로(같은 Wi-Fi나 사무실 네트워크).**
-  1. **Settings → Server**에서 *Let other devices on your network join*(네트워크의 다른 기기 참여 허용)을 켜고, Notes를 종료했다가 다시 엽니다.
-  2. **Settings → Invites**에서 초대 링크를 만들어 보냅니다.
-  3. 상대방은 Notes를 열고 **Connect to a server**를 고른 뒤 링크를 붙여넣습니다.
+- **볼트 폴더를 함께 쓰기.** 같은 동기화 폴더를 여는 사람은 모두 같은 노트를 봅니다. 번갈아 쓰기에는 좋지만 한 페이지를 동시에 입력하는 용도는 아닙니다.
+- **내 Mac으로 실시간 함께 쓰기(같은 Wi-Fi나 사무실 네트워크).**
+  1. 시작 화면에서 **Host a server on this computer for others…**를 고르고 계정을 만듭니다. (볼트가 열려 있다면 먼저 닫으세요. 사이드바 맨 위의 이름 → **Close vault**.)
+  2. **Settings → Server**에서 *Let other devices on your network join*(네트워크의 다른 기기 참여 허용)을 켜고, Notes를 종료했다가 다시 엽니다.
+  3. **Settings → Invites**에서 초대 링크를 만들어 보냅니다.
+  4. 상대방은 Notes를 열고 **Connect to a server**를 고른 뒤 링크를 붙여넣습니다.
 
   다른 사람이 접속하려면 내 Mac이 켜져 있고 Notes가 실행 중이어야 합니다.
 
-  **바로 실행:** Notes를 직접 빌드했다면 1단계를 명령 하나로 할 수 있습니다. 터미널의 `note` 폴더에서 다음을 실행합니다.
+  **바로 실행:** Notes를 직접 빌드했다면 2단계를 명령 하나로 할 수 있습니다. 터미널의 `note` 폴더에서 다음을 실행합니다.
   ```bash
   scripts/wifi.sh
   ```
   네트워크 공유를 켠 채로 Notes를 열고, 다른 사람이 입력할 주소(예: `http://192.168.0.10:7878`)를 보여 줍니다. 공유는 **Settings → Server**에서 다시 끌 수 있습니다.
 - **항상 켜져 있는 서버로.** 개발 경험이 있는 사람이 서버를 설치하고([서버 운영하기](#server) 참고), 모두 그 주소로 접속합니다.
 
-페이지 하나만 공유하려면 그 페이지를 열고 **Share**(공유)를 누른 뒤 상대의 이메일을 입력합니다. 상대가 같은 서버에 그 이메일로 로그인하면 *Shared with me*(나와 공유됨)에 페이지가 나타납니다. 페이지를 공유하면 그 안의 하위 페이지도 함께 공유됩니다.
+서버에서는 페이지 하나만 공유할 수도 있습니다. 그 페이지를 열고 **Share**(공유)를 누른 뒤 상대의 이메일을 입력합니다. 상대가 같은 서버에 그 이메일로 로그인하면 *Shared with me*(나와 공유됨)에 페이지가 나타납니다. 페이지를 공유하면 그 안의 하위 페이지도 함께 공유됩니다.
 
 <a name="import"></a>
 
 ### 📦 노트 가져오기
 
-워크스페이스 메뉴(사이드바 맨 위)나 **Settings → General**에서 **Import…**(가져오기)를 열거나, 파일이나 폴더를 창에 끌어다 놓습니다. 실제로 추가하기 전에 무엇을 찾았는지 먼저 보여 줍니다.
+Obsidian 볼트나 Markdown 노트 폴더를 계속 쓰려면 그냥 볼트로 여세요([처음 실행할 때](#first-launch) 참고). 다른 곳의 노트를 복사해 오려면 사이드바 맨 위 메뉴나 **Settings → General**에서 **Import…**(가져오기)를 열거나, 파일이나 폴더를 창에 끌어다 놓습니다. 실제로 추가하기 전에 무엇을 찾았는지 먼저 보여 줍니다.
 
 | 가져올 곳 | 고를 것 |
 |---|---|
@@ -153,8 +183,9 @@ Notes는 노트를 어디에 둘지 묻습니다.
 
 ### 💾 백업하기
 
-- **내보내기:** Settings → General → **Export workspace**를 누르면 모든 페이지, 파일, 일정, 건강 기록이 `.zip` 하나로 저장됩니다. 이 파일은 나중에 이 Mac이나 다른 컴퓨터에서 다시 가져올 수 있습니다.
-- **데이터 폴더:** *Use on this computer*를 쓰면 모든 데이터가 `~/Library/Application Support/app.Notes.Notes/`에 있습니다. Notes를 종료하고 이 폴더를 복사하면 백업이 됩니다.
+- **볼트:** 폴더를 복사하거나 git 저장소나 동기화 폴더에 두면 됩니다. 그게 전부입니다. 숨김 폴더 `.notes/`도 함께 두세요.
+- **내보내기:** Settings → General → **Export workspace**를 누르면 모든 페이지, 파일, 일정, 건강 기록이 `.zip` 하나로 저장되며, 나중에 다시 가져올 수 있습니다.
+- **이 Mac에서 연 서버:** 데이터베이스는 `~/Library/Application Support/app.Notes.Notes/server/`에 있습니다. Notes를 종료하고 이 폴더를 복사하세요.
 
 <a name="shortcuts"></a>
 
@@ -188,7 +219,7 @@ Notes는 노트를 어디에 둘지 묻습니다.
 
 ### 💡 알아 두면 좋은 점
 
-- 계정은 이메일과 비밀번호로 만듭니다. Google 로그인이나 이메일 인증 코드는 없습니다.
+- 볼트에는 계정이 필요 없습니다. 서버는 이메일과 비밀번호를 쓰며, Google 로그인이나 이메일 인증 코드는 없습니다.
 - 다른 사람의 서버에서 비밀번호를 잊었다면 서버를 운영하는 사람이 재설정해 줄 수 있습니다.
 - 이모지는 한 가지 색으로 보이고, 수식은 조판된 수식 대신 읽기 쉬운 글자(`E = mc²`)로 보입니다.
 - 휴대폰이나 웹 버전은 없으며, 모두 Mac 앱을 씁니다.
@@ -203,7 +234,7 @@ Notes는 노트를 어디에 둘지 묻습니다.
 ### 🧰 요구 사항
 
 - Rust 1.88 이상(edition 2024).
-- `scripts/bundle-macos.sh`는 macOS 전용입니다. 앱은 순수한 [eframe](https://github.com/emilk/egui)이라 Linux와 Windows에서도 빌드될 수 있지만, 테스트한 환경은 macOS뿐입니다.
+- `scripts/bundle-macos.sh`는 macOS 전용입니다. 앱은 순수한 [eframe](https://github.com/emilk/egui)이고 Windows용 런처도 있지만, 테스트를 돌리는 환경은 macOS이며 Windows와 Linux는 테스트하지 않았습니다.
 
 <a name="build"></a>
 
@@ -213,10 +244,12 @@ Notes는 노트를 어디에 둘지 묻습니다.
 cargo run --release -p note-app        # 데스크톱 앱(실행 파일 이름: notes)
 cargo run --release -p note-server     # 단독 서버
 scripts/bundle-macos.sh                # target/release/bundle/Notes.app 과 note-server
-scripts/wifi.sh                        # 로컬 네트워크 공유를 켜고 앱 실행(notes --wifi)
+scripts/wifi.sh                        # 앱이 연 서버를 로컬 네트워크에 공개해 실행(notes --wifi)
 ```
 
-`NOTES_HOME=/some/dir`를 설정하면 앱의 환경설정과 내장 서버 데이터를 다른 곳에 둡니다. 실제 노트를 건드리지 않고 빌드를 시험할 때 유용합니다. 기본 위치는 플랫폼 데이터 디렉터리(macOS에서는 `~/Library/Application Support/app.Notes.Notes/`)이며, `prefs.json`, `server/notes.sqlite3`, `server/assets/`가 들어 있습니다.
+루트의 런처 `Start Notes (Mac).command`와 `Start Notes (Windows).bat`은 빌드 도구와 Rust가 있는지 확인하고(없으면 설치를 제안), `cargo build --release`를 실행한 뒤, macOS에서는 빌드가 더 새로우면 Notes.app을 다시 묶고 앱을 엽니다. Windows의 릴리스 빌드는 콘솔 창 없이 실행됩니다(`windows_subsystem`).
+
+`NOTES_HOME=/some/dir`를 설정하면 앱 자체의 파일을 다른 곳에 둡니다. 실제 노트를 건드리지 않고 빌드를 시험할 때 유용합니다. 기본 위치는 플랫폼 데이터 디렉터리(macOS에서는 `~/Library/Application Support/app.Notes.Notes/`)이며, `prefs.json`, `vaults/<hash>/`(볼트마다의 캐시), `server/`(직접 연 서버의 데이터베이스와 업로드 파일)가 들어 있습니다.
 
 <a name="layout"></a>
 
@@ -226,24 +259,38 @@ scripts/wifi.sh                        # 로컬 네트워크 공유를 켜고 �
 crates/
   note-core/    공유 모델: 블록으로 이루어진 Yjs 문서인 페이지 본문(doc/), 서식 있는 텍스트,
                 Markdown 입출력, 분수 정렬 키, 접근 규칙(tree.rs), 내보내기,
-                가져오기(import/), 캘린더·건강·그래프 규칙, API 타입(api.rs)
+                가져오기(import/), 볼트 배치와 사이드카(vault.rs),
+                캘린더·건강·그래프 규칙, API 타입(api.rs)
   note-server/  Axum + SQLite: 계정, 워크스페이스, 페이지, 공유, WebSocket 실시간 동기화,
-                검색(FTS5 trigram), 파일, 내보내기·가져오기, 캘린더, 건강
+                검색(FTS5 trigram), 파일, 내보내기·가져오기, 캘린더, 건강, 볼트 관리(vault/)
   note-app/     egui 데스크톱 앱: 네트워크(net.rs), 상태와 동작(app.rs), 블록 에디터(editor/),
                 화면(ui/)
 scripts/
   bundle-macos.sh   Notes.app(아이콘은 앱이 직접 그림)과 note-server 빌드
+  wifi.sh           앱이 연 서버를 로컬 네트워크에 공개해 실행
 ```
 
 <a name="how-it-works"></a>
 
 ### ⚙️ 동작 방식
 
-- **앱 하나, 필요하면 서버 하나.** 앱은 항상 HTTP와 WebSocket으로 note-server와 통신합니다. *Use on this computer*를 고르면 앱 프로세스 안에서 `127.0.0.1`(네트워크 공유를 켜면 모든 인터페이스)에 서버를 띄우고, 아니면 원격 서버에 연결합니다.
+- **앱 하나, 언제나 서버 하나.** 앱은 항상 HTTP와 WebSocket으로 note-server와 통신합니다. 볼트를 쓰거나 서버를 직접 열 때는 앱 프로세스 안에서 서버를 띄우고(`127.0.0.1`, 네트워크 공유를 켜면 모든 인터페이스), 그 밖에는 원격 서버에 연결합니다.
 - **페이지 본문**은 Yjs 문서([yrs](https://github.com/y-crdt/y-crdt))입니다. 모든 블록은 블록 id를 키로 하는 맵 하나에 들어 있고, 각 블록은 종류, 부모, 분수 정렬 키, 텍스트(서식 속성이 곧 마크인 `Y.Text`), 속성을 가집니다. 블록을 옮기면 부모와 키만 바뀌므로 동시에 일어난 이동과 편집이 모두 살아남습니다.
 - **실시간 동기화.** 세션마다 WebSocket 하나를 씁니다. 페이지를 구독할 때 상태 벡터를 교환해 서로 없는 부분만 보내고, 이후 편집은 Yjs 업데이트로 전달됩니다. 서버는 열린 페이지를 메모리에 두고 1초마다 저장하며, 검색용 텍스트와 `[[링크]]` 행을 여기서 만듭니다. 같은 소켓으로 오는 변경 알림("pages changed", "calendar changed"…)이 사이드바와 화면을 최신으로 유지합니다. 오프라인에서 한 편집은 연결이 돌아오면 전송됩니다.
 - **접근 권한.** 누가 어떤 페이지를 보고, 편집하고, 공유할 수 있는지에 대한 규칙은 `note_core::tree`에 있습니다. 서버는 모든 요청과 구독에 이 규칙을 적용하고, 공유가 바뀌면 열린 페이지를 즉시 다시 검사합니다.
-- **가져오기**(`note_core::import`)는 올라온 파일을 데이터베이스에 손대지 않고 계획(페이지, 첨부 파일, 일정, 건강 기록, 경고)으로 바꿉니다. 그다음 서버(`import_api.rs`)가 이 계획을 트랜잭션 하나로 기록하며, 이미 있는 일정과 건강 기록은 건너뜁니다. Notion, Obsidian, Markdown, HTML, CSV/TSV, `.ics`(RRULE 반복과 시간대 포함), 자체 내보내기 형식을 지원합니다.
+- **가져오기**(`note_core::import`)는 올라온 파일을 데이터베이스에 손대지 않고 계획(페이지, 첨부 파일, 일정, 건강 기록, 경고)으로 바꿉니다. 그다음 서버(`import_api.rs`)가 이 계획을 트랜잭션 하나로 기록하며, 이미 있는 일정과 건강 기록은 건너뜁니다.
+
+<a name="vault-internals"></a>
+
+### 📁 볼트
+
+`Config::for_vault(폴더, 캐시)`로 시작한 서버는 하나뿐인 워크스페이스를 그 폴더에 둡니다(`note-server/src/vault/`, 배치와 사이드카 타입은 `note_core::vault`).
+
+- **데이터베이스는 캐시입니다.** 앱의 `vaults/<hash>/`에 있으며 지워도 됩니다. 볼트를 다시 읽어 들입니다. 사용자와 워크스페이스는 하나씩이며 처음 쓸 때 만들어집니다. 앱은 `vault::local_token`으로 세션을 받으므로 로그인 화면이 없습니다.
+- **읽기**(`ingest.rs`): 볼트의 Markdown 파일을 볼트 모드의 `plan_import`로 읽습니다(`.md` 파일만 페이지이며 파일 이름이 제목, 폴더도 페이지, `이름/이름.md`는 그 폴더의 노트). 페이지는 경로로, 이름이 바뀐 경우 내용으로 id를 찾습니다. 해시가 사이드카와 같은 파일은 캐시와 맞는 상태이고, 바뀐 파일은 `vault::merge`로 합칩니다. Markdown이 바뀌지 않은 최상위 블록은 색, 토글, id까지 그대로 유지됩니다. 사라진 파일의 페이지는 휴지통으로 갑니다. `Calendar.md`와 `Health/*.md`는 원래의 일정·기록과 한 줄씩 짝지어 색과 id를 지킵니다.
+- **쓰기**(`write.rs`): 변경 알림과 본문 저장이 있을 때마다 페이지를 배치하고(`vault::layout`: 파일 이름이 제목과 맞는 한 그 파일을 유지), 내보내기의 링크 변환으로 렌더링한 뒤, 마지막으로 읽거나 쓸 때 기록한 렌더링과 다를 때만 씁니다. 그래서 다른 앱에서 쓴 글은 그대로 남습니다. 이동은 파일 이름 바꾸기, 휴지통은 `.trash/`이며, 쓰기는 임시 파일을 거쳐 이름 바꾸기로 이루어집니다.
+- **사이드카**(`.notes/`)에는 페이지마다 정확한 블록, 아이콘, 위치, 파일 해시(`pages/<id>.json`)와 캘린더, 건강 기록, 음식, 워크스페이스 설정이 있습니다. 새 캐시는 여기서 정확히 다시 만들어지며, 다른 컴퓨터가 쓴 사이드카도 반영됩니다.
+- **감시:** `notify` 감시자(macOS의 FSEvents)와 30초 주기의 확인이 읽기를 시작합니다. 볼트가 직접 쓴 파일은 기록된 상태로 알아봅니다.
 
 <a name="server"></a>
 
@@ -278,23 +325,26 @@ note-server reset-password someone@example.com 'new password' --data /var/lib/no
 ```bash
 cargo test --workspace                     # 전부: 코어 규칙, 서버 API, 앱 흐름
 cargo clippy --workspace --all-targets     # 경고 0개 유지
+cargo test -p note-server --test vault     # 볼트: 파일 쓰기, 다른 곳에서의 변경, 캐시 재구성
 cargo test -p note-app --test screens      # 스크린샷도 저장하는 헤드리스 시나리오
-NOTES_SCREENS=/tmp/shots cargo test -p note-app --test import_screens   # …원하는 폴더에 저장
+NOTES_SCREENS=/tmp/shots cargo test -p note-app --test vault_screens    # …원하는 폴더에 저장
 cargo test -p note-app --release --test perf -- --nocapture             # 1,500블록 페이지의 프레임 시간
 ```
 
-- **note-core:** 코드 옆의 단위 테스트(Markdown 왕복 변환, 정렬 키, 접근 규칙, 가져오기 파서).
-- **note-server**(`tests/`): 임시 데이터베이스로 띄운 실제 서버를 대상으로 HTTP·WebSocket API를 테스트합니다.
-- **note-app**(`tests/`): [egui_kittest](https://crates.io/crates/egui_kittest)로 실제 앱을 화면 없이 구동합니다. 두 사용자가 한 페이지를 편집하는 경우, 오프라인 전환, 편집 도중 서버 재시작도 포함합니다. `*_screens` 테스트는 `target/tmp/` 아래에 PNG를 저장합니다.
+- **note-core:** 코드 옆의 단위 테스트(Markdown 왕복 변환, 정렬 키, 접근 규칙, 가져오기 파서, 볼트 배치와 병합).
+- **note-server**(`tests/`): 임시 데이터베이스나 볼트로 띄운 실제 서버를 대상으로 HTTP·WebSocket API를 테스트합니다.
+- **note-app**(`tests/`): [egui_kittest](https://crates.io/crates/egui_kittest)로 실제 앱을 화면 없이 구동합니다. 두 사용자가 한 페이지를 편집하는 경우, 오프라인 전환, 편집 도중 서버 재시작, 볼트를 만들고 다른 앱이 고친 뒤 다시 여는 흐름도 포함합니다. `*_screens` 테스트는 `target/tmp/` 아래에 PNG를 저장합니다.
 
 <a name="limitations"></a>
 
 ### ⚠️ 알려진 제약
 
-- 세션이 만료되지 않습니다.
-- 계정은 이메일과 비밀번호뿐입니다(OAuth, 패스키, 일회용 코드 없음).
+- 다른 앱과 Notes에서 같은 페이지를 동시에 고치면, 바뀐 블록은 다른 앱의 내용이 남습니다.
+- 볼트의 노트가 바뀔 때마다 모든 Markdown 파일을 다시 읽으므로, 노트가 수천 개를 넘는 볼트에서는 느려집니다.
+- 볼트에서는 `.md` 파일만 페이지이고 나머지 파일은 첨부 파일입니다. Obsidian 자체의 데이터(캔버스, 플러그인 설정)는 그대로 두고 보여 주지 않습니다.
+- 서버의 세션은 만료되지 않습니다. 계정은 이메일과 비밀번호뿐입니다(OAuth, 패스키, 일회용 코드 없음).
 - 수식은 KaTeX가 아니라 유니코드로 표시됩니다. egui가 컬러 이모지를 그리지 못해 이모지는 단색 [Noto Emoji](https://fonts.google.com/noto/specimen/Noto+Emoji) 글꼴(SIL Open Font License, `crates/note-app/assets/fonts/`)을 씁니다.
-- 프로필 사진은 로그인한 모든 사용자가 볼 수 있습니다.
+- 서버의 프로필 사진은 로그인한 모든 사용자가 볼 수 있습니다.
 - 서버가 모르는 페이지 아래로 페이지를 옮기면 404가 아니라 403을 돌려줍니다.
 - 캘린더 일정을 끌면 날짜만 바뀌고 시각은 바뀌지 않습니다.
 - 같은 페이지를 다시 가져오면 중복이 생깁니다.

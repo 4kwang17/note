@@ -64,9 +64,18 @@ impl Section {
         }
     }
 
-    /// The label on a tab, where room is short.
-    fn short_label(self) -> &'static str {
+    /// The label with the notes in a vault, where the server section is about the vault.
+    pub fn label_in(self, vault: bool) -> &'static str {
         match self {
+            Section::Server if vault => "Vault",
+            other => other.label(),
+        }
+    }
+
+    /// The label on a tab, where room is short.
+    fn short_label(self, vault: bool) -> &'static str {
+        match self {
+            Section::Server if vault => "Vault",
             Section::Server => "Server",
             other => other.label(),
         }
@@ -129,8 +138,10 @@ fn role_phrase(role: Role) -> &'static str {
 /// Whether a section applies to the current workspace and role.
 fn available(st: &State, section: Section) -> bool {
     match section {
-        Section::General | Section::Members => st.workspace.is_some(),
-        Section::Invites => st.role() == Some(Role::Owner),
+        Section::General => st.workspace.is_some(),
+        // A vault is one person's.
+        Section::Members => st.workspace.is_some() && !st.is_vault(),
+        Section::Invites => st.role() == Some(Role::Owner) && !st.is_vault(),
         Section::Profile | Section::Appearance | Section::Server => true,
     }
 }
@@ -146,11 +157,12 @@ pub fn show(ui: &mut Ui, st: &mut State) {
     let section = current(st);
     st.ui.settings.section = section;
     let p = st.palette;
+    let label = section.label_in(st.is_vault());
     widgets::top_bar(ui, st, |ui, _| {
         ui.spacing_mut().item_spacing.x = 0.0;
         ui.label(RichText::new("Settings").font(font(13.5)).color(p.muted));
         ui.label(RichText::new("  /  ").font(font(13.5)).color(p.faint));
-        ui.label(RichText::new(section.label()).font(font(13.5)).color(p.text));
+        ui.label(RichText::new(label).font(font(13.5)).color(p.text));
     });
     let area = ui.available_rect_before_wrap();
     ui.allocate_rect(area, Sense::hover());
@@ -230,7 +242,7 @@ fn narrow(ui: &mut Ui, st: &mut State, area: Rect, section: Section) -> Option<S
     tabs.spacing_mut().item_spacing = vec2(2.0, 0.0);
     let mut picked = None;
     for s in Section::WORKSPACE.into_iter().chain(Section::ACCOUNT).filter(|s| available(st, *s)) {
-        if tab(&mut tabs, &p, s, s == section).clicked() {
+        if tab(&mut tabs, &p, s, s == section, st.is_vault()).clicked() {
             picked = Some(s);
         }
     }
@@ -251,15 +263,15 @@ fn nav(ui: &mut Ui, st: &mut State, section: Section) -> Option<Section> {
         let name = crate::editor::view::truncate(&ws.name, 24);
         nav_heading(ui, &p, &name);
         for s in Section::WORKSPACE.into_iter().filter(|s| available(st, *s)) {
-            if nav_row(ui, &p, s, s == section).clicked() {
+            if nav_row(ui, &p, s, s == section, false).clicked() {
                 picked = Some(s);
             }
         }
         ui.add_space(16.0);
     }
-    nav_heading(ui, &p, "Account");
+    nav_heading(ui, &p, if st.is_vault() { "You" } else { "Account" });
     for s in Section::ACCOUNT {
-        if nav_row(ui, &p, s, s == section).clicked() {
+        if nav_row(ui, &p, s, s == section, st.is_vault()).clicked() {
             picked = Some(s);
         }
     }
@@ -272,9 +284,10 @@ fn nav_heading(ui: &mut Ui, p: &Palette, text: &str) {
 }
 
 /// A section in the list, like the sidebar's rows.
-fn nav_row(ui: &mut Ui, p: &Palette, s: Section, active: bool) -> egui::Response {
+fn nav_row(ui: &mut Ui, p: &Palette, s: Section, active: bool, vault: bool) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
-    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, active, s.label()));
+    let label = s.label_in(vault);
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, active, label));
     if active {
         ui.painter().rect_filled(rect, CornerRadius::same(6), p.selected);
     } else if resp.hovered() {
@@ -285,7 +298,7 @@ fn nav_row(ui: &mut Ui, p: &Palette, s: Section, active: bool) -> egui::Response
     ui.painter().text(
         pos2(rect.left() + 36.0, rect.center().y),
         Align2::LEFT_CENTER,
-        s.label(),
+        label,
         font(14.0),
         if active { p.text } else { p.text.gamma_multiply(0.9) },
     );
@@ -293,10 +306,10 @@ fn nav_row(ui: &mut Ui, p: &Palette, s: Section, active: bool) -> egui::Response
 }
 
 /// A section as a text tab, underlined when it's the one on show.
-fn tab(ui: &mut Ui, p: &Palette, s: Section, active: bool) -> egui::Response {
-    let g = ui.painter().layout_no_wrap(s.short_label().to_owned(), font(13.5), Color32::PLACEHOLDER);
+fn tab(ui: &mut Ui, p: &Palette, s: Section, active: bool, vault: bool) -> egui::Response {
+    let g = ui.painter().layout_no_wrap(s.short_label(vault).to_owned(), font(13.5), Color32::PLACEHOLDER);
     let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + 20.0, 38.0), Sense::click());
-    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, active, s.label()));
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, active, s.label_in(vault)));
     let color = if active || resp.hovered() { p.text } else { p.muted };
     ui.painter().galley(pos2(rect.left() + 10.0, rect.center().y - g.size().y / 2.0), g, color);
     if active {

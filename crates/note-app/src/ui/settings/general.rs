@@ -21,7 +21,8 @@ pub fn show(ui: &mut Ui, st: &mut State) {
     let p = st.palette;
     let Some(ws) = st.current_workspace().cloned() else { return };
     let owner = ws.role == Role::Owner;
-    parts::title(ui, &p, "General", "This workspace's name and icon, and what you can do with it.");
+    let about = if st.is_vault() { "This vault's name and icon, and what you can do with it." } else { "This workspace's name and icon, and what you can do with it." };
+    parts::title(ui, &p, "General", about);
     identity(ui, st, &ws);
 
     parts::group(ui, &p, "Import and export");
@@ -41,6 +42,10 @@ pub fn show(ui: &mut Ui, st: &mut State) {
         crate::ui::page::export(st, None, ExportScope::Workspace);
     }
 
+    if st.is_vault() {
+        // A vault is closed, not left or deleted; its folder is the user's own.
+        return;
+    }
     parts::group(ui, &p, "Danger zone");
     let owners = st.members.iter().filter(|m| m.role == Role::Owner).count();
     let (mut leave, mut delete) = (false, false);

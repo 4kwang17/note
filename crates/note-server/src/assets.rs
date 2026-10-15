@@ -92,8 +92,8 @@ async fn store(st: &AppState, user: Id, workspace: Option<Id>, page: Option<Id>,
     let mime = sniff_image(&up.data).unwrap_or("application/octet-stream").to_owned();
     let id = Id::new_v4();
     let folder = match (workspace, page) {
-        (Some(ws), Some(p)) => format!("{ws}/{p}"),
-        _ => format!("users/{user}"),
+        (Some(ws), Some(p)) => st.config.upload_folder(ws, p),
+        _ => st.config.avatar_folder(user),
     };
     let rel = format!("{folder}/{id}-{}", safe_name(&up.name));
     let path = st.config.assets_dir().join(&rel);
@@ -198,7 +198,7 @@ pub async fn remove_files(st: &AppState, paths: Vec<String>) {
     let root = st.config.assets_dir();
     for rel in paths {
         // Stored names never hold a `/`, but `..` inside one (`v1..2.txt`) is just a name.
-        if rel.split('/').any(|part| part == "..") {
+        if rel.split('/').any(|part| part == "..") || !st.config.owns_file(&rel) {
             continue;
         }
         if let Err(e) = tokio::fs::remove_file(root.join(&rel)).await

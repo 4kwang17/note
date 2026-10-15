@@ -149,6 +149,9 @@ pub struct PlanOptions {
     /// The importer's time zone (floating calendar times, sleep times of an export).
     pub zone: Option<chrono_tz::Tz>,
     pub now: DateTime<Utc>,
+    /// The files are a vault this app keeps (see `crate::vault`): only Markdown files are
+    /// pages, named by their file, and every folder is a page.
+    pub vault: bool,
 }
 
 /// A time zone by its IANA name (`Asia/Seoul`).
@@ -158,7 +161,7 @@ pub fn zone(name: &str) -> Option<chrono_tz::Tz> {
 
 impl Default for PlanOptions {
     fn default() -> Self {
-        PlanOptions { zone: None, now: Utc::now() }
+        PlanOptions { zone: None, now: Utc::now(), vault: false }
     }
 }
 
@@ -399,9 +402,9 @@ fn strip_ext_any(name: &str) -> &str {
 
 /// Reads files into an import plan (see the module docs).
 pub fn plan_import(files: &[ImportFile], opts: &PlanOptions) -> ImportPlan {
-    let obsidian_folder = files.iter().any(|f| f.path.split('/').any(|s| s == ".obsidian"));
+    let obsidian_folder = opts.vault || files.iter().any(|f| f.path.split('/').any(|s| s == ".obsidian"));
     let files: Vec<&ImportFile> = files.iter().filter(|f| !archive::is_ignored(&f.path)).collect();
-    let shape = shape(&files, obsidian_folder);
+    let shape = if opts.vault { Shape { notes: false, notion: false, obsidian: true, vault: true, data_root: None } } else { shape(&files, obsidian_folder) };
     let mut plan = ImportPlan::default();
     let mut warnings: Vec<String> = Vec::new();
 
@@ -449,6 +452,7 @@ pub fn plan_import(files: &[ImportFile], opts: &PlanOptions) -> ImportPlan {
         .enumerate()
         .filter(|(_, f)| !data_paths.contains(&f.path) && name_of(&f.path) != crate::export::ERRORS_FILE)
         .filter_map(|(i, f)| kind_of(&f.path).map(|k| (i, *f, k)))
+        .filter(|(_, _, k)| !opts.vault || *k == Kind::Markdown)
         .filter(|(_, f, k)| {
             !(*k == Kind::Csv && shape.notion && !f.path.ends_with("_all.csv") && all_paths.contains(format!("{}_all.csv", f.path.strip_suffix(".csv").unwrap_or(&f.path)).as_str()))
         })

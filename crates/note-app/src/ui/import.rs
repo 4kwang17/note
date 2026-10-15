@@ -127,7 +127,7 @@ pub fn collect(paths: &[PathBuf]) -> Result<Vec<(String, Vec<u8>)>, String> {
 pub fn summarize(uploads: &[(String, Vec<u8>)], zone: Option<&str>) -> Result<Summary, String> {
     let files = unpack(uploads.to_vec()).map_err(|e| e.to_string())?;
     let zone = zone.and_then(note_core::import::zone);
-    let plan = plan_import(&files, &PlanOptions { zone, now: chrono::Utc::now() });
+    let plan = plan_import(&files, &PlanOptions { zone, now: chrono::Utc::now(), vault: false });
     if plan.is_empty() {
         return Err("Nothing to import was found: no notes, tables or calendar events.".into());
     }

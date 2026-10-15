@@ -6,6 +6,16 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+# A vault is shared by syncing its folder, not over the network.
+prefs="${NOTES_HOME:-$HOME/Library/Application Support/app.Notes.Notes}/prefs.json"
+if [ -f "$prefs" ] && grep -Eq '"kind": *"vault"' "$prefs"; then
+  echo "Notes is set to a vault, a folder of Markdown files: share it by syncing the folder"
+  echo "(iCloud Drive, Dropbox, git). To write together live over Wi-Fi instead, close the"
+  echo "vault (workspace menu → Close vault), choose \"Host a server on this computer for"
+  echo "others…\" on the start screen, then run this again."
+  exit 1
+fi
+
 ip=""
 for dev in en0 en1 en2; do
   ip=$(ipconfig getifaddr "$dev" 2>/dev/null || true)

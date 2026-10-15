@@ -79,7 +79,7 @@ fn http_client() -> reqwest::Client {
 }
 
 fn config(dir: &std::path::Path, bind: SocketAddr, open_signup: bool) -> note_server::Config {
-    note_server::Config { bind, data_dir: dir.to_path_buf(), open_signup, name: "Test Notes".into() }
+    note_server::Config { bind, open_signup, name: "Test Notes".into(), ..note_server::Config::new(dir) }
 }
 
 // ---------------------------------------------------------------------------
@@ -218,6 +218,11 @@ pub struct Download {
 }
 
 impl Api {
+    /// A client of the server at `base` (`http://127.0.0.1:1234`).
+    pub fn new(base: &str) -> Api {
+        Api { base: base.to_owned(), token: None, http: http_client() }
+    }
+
     pub fn with_token(&self, token: &str) -> Api {
         Api { token: Some(token.to_owned()), ..self.clone() }
     }
