@@ -1,0 +1,142 @@
+//! Formatted text to an egui galley: marks become fonts, colours, underlines and
+//! backgrounds; block types set the base size and style.
+
+use std::sync::Arc;
+
+use egui::text::{LayoutJob, TextFormat};
+use egui::{Color32, FontFamily, FontId, Galley, Stroke, Ui};
+use note_core::doc::BlockType;
+use note_core::rich::{Marks, RichText};
+
+use crate::theme::{BOLD, Palette};
+
+/// How a block's text looks before marks.
+#[derive(Clone, Copy, Debug)]
+pub struct TextStyle {
+    pub size: f32,
+    pub bold: bool,
+    pub mono: bool,
+    pub color: Color32,
+    /// Checked to-dos are struck through and dimmed.
+    pub strike: bool,
+    pub line_height: f32,
+}
+
+impl TextStyle {
+    pub fn for_block(kind: BlockType, level: u8, checked: bool, p: &Palette) -> TextStyle {
+        let body = TextStyle { size: 15.5, bold: false, mono: false, color: p.text, strike: false, line_height: 1.55 };
+        match kind {
+            BlockType::Heading => {
+                let size = match level {
+                    1 => 28.0,
+                    2 => 22.0,
+                    _ => 18.0,
+                };
+                TextStyle { size, bold: true, line_height: 1.3, ..body }
+            }
+            BlockType::Code | BlockType::Equation => TextStyle { size: 13.5, mono: true, line_height: 1.5, ..body },
+            BlockType::Todo if checked => TextStyle { strike: true, color: p.muted, ..body },
+            BlockType::Quote => TextStyle { size: 16.0, ..body },
+            _ => body,
+        }
+    }
+
+    pub fn font_id(&self) -> FontId {
+        FontId::new(self.size, family(self.bold, self.mono))
+    }
+
+    /// Height of one line of this text as laid out (prose uses the font's own line
+    /// height so underlines and backgrounds hug the glyphs).
+    pub fn row_height(&self, ui: &Ui) -> f32 {
+        if self.mono {
+            self.size * self.line_height
+        } else {
+            ui.fonts_mut(|f| f.row_height(&self.font_id()))
+        }
+    }
+}
+
+fn family(bold: bool, mono: bool) -> FontFamily {
+    if mono {
+        FontFamily::Monospace
+    } else if bold {
+        FontFamily::Name(BOLD.into())
+    } else {
+        FontFamily::Proportional
+    }
+}
+
+/// The text format of a run.
+pub fn format(marks: &Marks, style: &TextStyle, p: &Palette) -> TextFormat {
+    let code = marks.code || marks.math;
+    let size = if code && !style.mono { style.size * 0.88 } else { style.size };
+    // epaint puts glyphs at the top of a taller line box (extra height goes below), which
+    // would drop underlines and backgrounds under the text: prose keeps the font's own line
+    // height, code blocks (no decorations) get the airier one.
+    let mut f = TextFormat {
+        font_id: FontId::new(size, family(style.bold || marks.bold, style.mono || code)),
+        color: style.color,
+        italics: marks.italic,
+        line_height: if style.mono { Some(style.size * style.line_height) } else { None },
+        valign: egui::Align::Center,
+        ..Default::default()
+    };
+    if code {
+        f.expand_bg = 1.0;
+    }
+    if code {
+        f.color = if marks.math { p.text } else { p.code_text };
+        f.background = p.code_bg;
+    }
+    if let Some(c) = &marks.color {
+        f.color = p.text_color(c);
+    }
+    if let Some(h) = &marks.highlight {
+        f.background = p.highlight_color(h);
+    }
+    if marks.link.is_some() {
+        f.color = p.link;
+        f.underline = Stroke::new(1.0, p.link.gamma_multiply(0.6));
+    }
+    if marks.page.is_some() {
+        f.underline = Stroke::new(1.0, p.muted.gamma_multiply(0.7));
+        f.font_id.family = family(true, false);
+    }
+    if marks.underline {
+        f.underline = Stroke::new(1.0, f.color);
+    }
+    if marks.strike || style.strike {
+        f.strikethrough = Stroke::new(1.0, f.color);
+    }
+    f
+}
+
+/// Lays out formatted text for a `TextEdit`.
+pub fn layout(ui: &Ui, rich: &RichText, style: &TextStyle, p: &Palette, wrap_width: f32) -> Arc<Galley> {
+    let mut job = LayoutJob::default();
+    job.wrap.max_width = wrap_width;
+    job.keep_trailing_whitespace = true;
+    if rich.is_empty() {
+        job.append("", 0.0, format(&Marks::default(), style, p));
+    }
+    for seg in rich.segments() {
+        job.append(seg.text, 0.0, format(seg.marks, style, p));
+    }
+    ui.fonts_mut(|f| f.layout_job(job))
+}
+
+/// Lays out code with syntax highlighting (plain text, no marks).
+pub fn layout_code(ui: &Ui, code: &str, language: &str, style: &TextStyle, wrap_width: f32) -> Arc<Galley> {
+    let theme = egui_extras::syntax_highlighting::CodeTheme::from_style(ui.style());
+    let lang = if language.is_empty() { "txt" } else { language };
+    let mut job = egui_extras::syntax_highlighting::highlight(ui.ctx(), ui.style(), &theme, code, lang);
+    job.wrap.max_width = wrap_width;
+    for section in &mut job.sections {
+        section.format.font_id = FontId::new(style.size, FontFamily::Monospace);
+        section.format.line_height = Some(style.size * style.line_height);
+    }
+    if job.sections.is_empty() {
+        job.append("", 0.0, TextFormat { font_id: FontId::new(style.size, FontFamily::Monospace), color: style.color, ..Default::default() });
+    }
+    ui.fonts_mut(|f| f.layout_job(job))
+}

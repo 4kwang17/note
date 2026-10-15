@@ -1,0 +1,11 @@
+//! Notes desktop app: an egui client for the Notes server (or the one built in).
+
+pub mod app;
+pub mod editor;
+pub mod icon;
+pub mod net;
+pub mod prefs;
+pub mod theme;
+pub mod ui;
+
+pub use app::NotesApp;

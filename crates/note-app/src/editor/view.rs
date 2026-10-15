@@ -1,0 +1,2087 @@
+//! Drawing the editor and turning input into edits.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use egui::text::{CCursor, CCursorRange};
+use egui::text_edit::TextEditState;
+use egui::{Align2, Color32, CornerRadius, EventFilter, Frame, Id as EguiId, Key, KeyboardShortcut, Margin, Modifiers, Pos2, Rect, Response, Sense, Stroke, TextEdit, Ui, pos2, vec2};
+use egui_material_icons::icons::*;
+use note_core::api::{Id, Page};
+use note_core::doc::{BlockProps, BlockType, NewBlock, Placement, TextTarget, parse};
+use note_core::rich::{MarkPatch, Marks, RichText, TEXT_COLORS};
+
+use super::buffer::RichBuffer;
+use super::layout::{TextStyle, layout, layout_code};
+use super::{Cmd, CursorReq, Drag, DropAt, LinkPicker, PageEditor, Slash};
+use crate::theme::{Palette, bold, font};
+use crate::ui::images::{ImageCache, ImageState};
+
+/// Width of the text column.
+pub const COLUMN: f32 = 720.0;
+const GUTTER: f32 = 52.0;
+const INDENT: f32 = 26.0;
+const MARKER: f32 = 26.0;
+
+/// What the editor needs from the app.
+pub struct EditorCtx<'a> {
+    pub palette: &'a Palette,
+    pub pages: &'a HashMap<Id, Page>,
+    pub images: &'a mut ImageCache,
+    /// The open page's workspace allows creating pages here.
+    pub can_create_pages: bool,
+}
+
+/// Things only the app can do, asked for by the editor.
+#[derive(Debug)]
+pub enum EditorEvent {
+    OpenPage(Id),
+    /// A `/page` block was inserted for this new page id.
+    CreateSubpage(Id),
+    /// `[[` → "Create page": make a page next to this one and link it.
+    CreateLinkedPage { id: Id, title: String },
+    /// A sub-page block was deleted: its page goes to the trash.
+    TrashPage(Id),
+    /// Pick a file for an image or file block.
+    PickFile { block: String, image: bool },
+    /// Files dropped on the page.
+    UploadFiles { after: Option<String>, files: Vec<(String, Vec<u8>)> },
+    SaveAsset { asset: String, name: String },
+    OpenUrl(String),
+}
+
+struct SlashItem {
+    title: &'static str,
+    hint: &'static str,
+    keys: &'static [&'static str],
+    icon: egui_material_icons::MaterialIcon,
+    action: SlashAction,
+}
+
+#[derive(Clone)]
+enum SlashAction {
+    Block(BlockType, u8),
+    Subpage,
+    PageLink,
+    InlineEquation,
+}
+
+fn slash_items() -> Vec<SlashItem> {
+    use BlockType::*;
+    vec![
+        SlashItem { title: "Text", hint: "Plain text", keys: &["text", "paragraph", "plain", "본문", "텍스트"], icon: ICON_TEXT_FIELDS, action: SlashAction::Block(Paragraph, 0) },
+        SlashItem { title: "Heading 1", hint: "Big section heading", keys: &["h1", "heading", "title", "제목"], icon: ICON_FORMAT_H1, action: SlashAction::Block(Heading, 1) },
+        SlashItem { title: "Heading 2", hint: "Medium section heading", keys: &["h2", "heading", "subtitle", "제목"], icon: ICON_FORMAT_H2, action: SlashAction::Block(Heading, 2) },
+        SlashItem { title: "Heading 3", hint: "Small section heading", keys: &["h3", "heading", "제목"], icon: ICON_FORMAT_H3, action: SlashAction::Block(Heading, 3) },
+        SlashItem { title: "Bulleted list", hint: "A simple bulleted list", keys: &["bullet", "ul", "list", "-", "목록"], icon: ICON_FORMAT_LIST_BULLETED, action: SlashAction::Block(Bullet, 0) },
+        SlashItem { title: "Numbered list", hint: "A list with numbering", keys: &["numbered", "ol", "1.", "list", "번호"], icon: ICON_FORMAT_LIST_NUMBERED, action: SlashAction::Block(Numbered, 0) },
+        SlashItem { title: "To-do list", hint: "Track tasks with a checklist", keys: &["todo", "task", "checkbox", "[]", "할일", "체크"], icon: ICON_CHECK_BOX, action: SlashAction::Block(Todo, 0) },
+        SlashItem { title: "Toggle list", hint: "Hide and show content inside", keys: &["toggle", "collapse", "토글"], icon: ICON_ARROW_RIGHT, action: SlashAction::Block(Toggle, 0) },
+        SlashItem { title: "Quote", hint: "Capture a quote", keys: &["quote", "blockquote", "인용"], icon: ICON_FORMAT_QUOTE, action: SlashAction::Block(Quote, 0) },
+        SlashItem { title: "Callout", hint: "Make writing stand out", keys: &["callout", "note", "tip", "콜아웃"], icon: ICON_LIGHTBULB, action: SlashAction::Block(Callout, 0) },
+        SlashItem { title: "Code", hint: "Capture a code snippet", keys: &["code", "snippet", "```", "코드"], icon: ICON_CODE, action: SlashAction::Block(Code, 0) },
+        SlashItem { title: "Divider", hint: "Visually divide blocks", keys: &["divider", "hr", "line", "---", "구분선"], icon: ICON_HORIZONTAL_RULE, action: SlashAction::Block(Divider, 0) },
+        SlashItem { title: "Table", hint: "Rows and columns", keys: &["table", "grid", "표"], icon: ICON_TABLE, action: SlashAction::Block(Table, 0) },
+        SlashItem { title: "Image", hint: "Upload an image", keys: &["image", "picture", "photo", "이미지", "사진"], icon: ICON_IMAGE, action: SlashAction::Block(Image, 0) },
+        SlashItem { title: "File", hint: "Upload a file", keys: &["file", "upload", "attachment", "파일"], icon: ICON_ATTACH_FILE, action: SlashAction::Block(File, 0) },
+        SlashItem { title: "Equation", hint: "A LaTeX block equation", keys: &["equation", "math", "latex", "formula", "수식"], icon: ICON_FUNCTIONS, action: SlashAction::Block(Equation, 0) },
+        SlashItem { title: "Inline equation", hint: "LaTeX inside text", keys: &["ieq", "inline", "math", "latex", "$"], icon: ICON_SQUARE_FOOT, action: SlashAction::InlineEquation },
+        SlashItem { title: "Page", hint: "A sub-page inside this page", keys: &["page", "subpage", "new", "페이지"], icon: ICON_DESCRIPTION, action: SlashAction::Subpage },
+        SlashItem { title: "Link to page", hint: "Link another page", keys: &["link", "mention", "[[", "링크"], icon: ICON_LINK, action: SlashAction::PageLink },
+    ]
+}
+
+fn slash_matches(query: &str) -> Vec<SlashItem> {
+    let q = query.trim().to_lowercase();
+    slash_items()
+        .into_iter()
+        .filter(|it| q.is_empty() || it.title.to_lowercase().contains(&q) || it.keys.iter().any(|k| k.starts_with(&q)))
+        .collect()
+}
+
+/// Pages for the `[[` picker, best matches first.
+fn page_matches<'a>(pages: &'a HashMap<Id, Page>, query: &str, exclude: Id) -> Vec<&'a Page> {
+    let q = query.trim().to_lowercase();
+    let mut list: Vec<(usize, &Page)> = pages
+        .values()
+        .filter(|p| p.is_live() && p.id != exclude)
+        .filter_map(|p| {
+            let t = p.display_title().to_lowercase();
+            if q.is_empty() {
+                Some((2, p))
+            } else if t.starts_with(&q) {
+                Some((0, p))
+            } else if t.contains(&q) {
+                Some((1, p))
+            } else {
+                None
+            }
+        })
+        .collect();
+    list.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.updated_at.cmp(&a.1.updated_at)));
+    list.into_iter().take(8).map(|(_, p)| p).collect()
+}
+
+/// Shows a page icon (emoji or Material Symbol) at the given size.
+pub fn icon_text(icon: Option<&str>, size: f32) -> egui::RichText {
+    match icon {
+        Some(i) if i.starts_with("ms:") => {
+            let glyph = crate::ui::icons::symbol(&i[3..]).unwrap_or(ICON_DESCRIPTION.codepoint);
+            egui::RichText::new(glyph).family(ICON_DESCRIPTION.font_family()).size(size)
+        }
+        Some(e) => egui::RichText::new(e).size(size),
+        None => egui::RichText::new(ICON_DESCRIPTION.codepoint).family(ICON_DESCRIPTION.font_family()).size(size),
+    }
+}
+
+fn icon(i: egui_material_icons::MaterialIcon, size: f32) -> egui::RichText {
+    i.rich_text().size(size)
+}
+
+/// A small frameless icon button.
+fn icon_button(ui: &mut Ui, i: egui_material_icons::MaterialIcon, size: f32, color: Color32, tip: &str) -> Response {
+    ui.add(egui::Button::new(icon(i, size).color(color)).frame(false).min_size(vec2(size + 6.0, size + 6.0))).on_hover_text(tip)
+}
+
+impl PageEditor {
+    fn text_id(&self, target: &TextTarget) -> EguiId {
+        EguiId::new(("block-text", self.page_id, target))
+    }
+
+    /// Draws the page body; returns what the app should do.
+    pub fn ui(&mut self, ui: &mut Ui, cx: &mut EditorCtx) -> Vec<EditorEvent> {
+        let mut events = Vec::new();
+        self.rebuild();
+        let editable = self.can_edit();
+        if !self.synced {
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(egui::RichText::new("Loading…").color(cx.palette.muted));
+            });
+            return events;
+        }
+
+        self.handle_global_keys(ui, editable, &mut events);
+
+        let pointer = ui.ctx().pointer_hover_pos();
+        let hovered_row = pointer.and_then(|p| {
+            self.row_rects.iter().find(|(_, r)| p.y >= r.top() && p.y < r.bottom() && p.x >= r.left() - GUTTER && p.x <= r.right() + 40.0).map(|(id, _)| id.clone())
+        });
+        let mut rects: Vec<(String, Rect)> = Vec::with_capacity(self.rows.len());
+        let mut galleys = HashMap::new();
+        let left = ui.cursor().left();
+
+        let mut i = 0;
+        while i < self.rows.len() {
+            let top_space = match (self.rows[i].block.kind, self.rows[i].block.props.level) {
+                (BlockType::Heading, 1) => 18.0,
+                (BlockType::Heading, 2) => 12.0,
+                (BlockType::Heading, _) => 8.0,
+                _ => 3.0,
+            };
+            ui.add_space(top_space);
+            let row_top = ui.cursor().top();
+            let depth = self.rows[i].depth;
+            let indent = depth as f32 * INDENT;
+            let id = self.rows[i].block.id.clone();
+            let selected = self.selected.contains(&id);
+
+            let resp = ui.horizontal_top(|ui| {
+                ui.add_space(indent);
+                self.row_ui(ui, i, editable, cx, &mut galleys, &mut events);
+            });
+            let rect = Rect::from_min_max(pos2(left, row_top), pos2(left + ui.available_width().max(resp.response.rect.width()), resp.response.rect.bottom()));
+            if selected {
+                ui.painter().rect_filled(rect.expand2(vec2(4.0, 1.0)), CornerRadius::same(4), cx.palette.block_selection);
+            }
+            rects.push((id.clone(), rect));
+            if self.scroll_to.as_deref() == Some(id.as_str()) {
+                self.scroll_to = None;
+                ui.scroll_to_rect(rect.expand2(vec2(0.0, 24.0)), Some(egui::Align::TOP));
+            }
+
+            // The hover gutter: ＋ adds a block below, ⋮⋮ opens the menu or drags.
+            let show_gutter = editable && (hovered_row.as_deref() == Some(id.as_str()) || self.menu_for.as_deref() == Some(id.as_str()));
+            if show_gutter && self.drag.is_none() {
+                self.gutter_ui(ui, i, rect, indent, cx, &mut events);
+            }
+            i += 1;
+        }
+        self.row_rects = rects;
+        self.galleys = galleys;
+
+        // Click below the last block: keep typing at the end.
+        let rest = ui.available_rect_before_wrap();
+        let below = Rect::from_min_size(rest.min, vec2(rest.width(), rest.height().max(120.0)));
+        let below_resp = ui.interact(below, EguiId::new(("below", self.page_id)), Sense::click());
+        if below_resp.clicked() && editable {
+            match self.rows.last() {
+                Some(last) if last.block.kind == BlockType::Paragraph && last.block.text.is_empty() && last.depth == 0 => {
+                    let id = last.block.id.clone();
+                    self.focus(&id, CursorReq::Start);
+                }
+                _ => self.cmds.push(Cmd::InsertAfter { after: None, blocks: vec![NewBlock::new(BlockType::Paragraph)], focus: true }),
+            }
+        } else if below_resp.clicked() {
+            self.selected.clear();
+        }
+        ui.allocate_rect(below, Sense::hover());
+
+        self.drag_ui(ui, cx);
+        self.remote_cursors_ui(ui, cx);
+        if editable {
+            self.slash_ui(ui, cx, &mut events);
+            self.picker_ui(ui, cx, &mut events);
+            self.toolbar_ui(ui, cx);
+            self.drop_files(ui, &mut events);
+            self.paste_image(ui, &mut events);
+        }
+        if self.apply_cmds() {
+            ui.ctx().request_repaint();
+        }
+        if let Some((block, image)) = self.ui_pick_after.take() {
+            events.push(EditorEvent::PickFile { block, image });
+        }
+        events
+    }
+
+    /// Keys that act on the page rather than on one text: undo, block selection.
+    fn handle_global_keys(&mut self, ui: &mut Ui, editable: bool, events: &mut Vec<EditorEvent>) {
+        if !editable {
+            return;
+        }
+        let cmd = Modifiers::COMMAND;
+        let (undo, redo) = ui.input_mut(|i| {
+            let redo = i.consume_key(cmd | Modifiers::SHIFT, Key::Z) || i.consume_key(cmd, Key::Y);
+            let undo = i.consume_key(cmd, Key::Z);
+            (undo, redo)
+        });
+        if undo {
+            self.cmds.push(Cmd::Undo);
+        }
+        if redo {
+            self.cmds.push(Cmd::Redo);
+        }
+        if self.selected.is_empty() || ui.ctx().memory(|m| m.focused().is_some()) {
+            return;
+        }
+        // Block selection mode.
+        let roots = self.selection_roots();
+        let (del, esc, enter, up, down, sup, sdown, tab, stab, dup, copy, cut, mup, mdown) = ui.input_mut(|i| {
+            (
+                i.consume_key(Modifiers::NONE, Key::Backspace) || i.consume_key(Modifiers::NONE, Key::Delete),
+                i.consume_key(Modifiers::NONE, Key::Escape),
+                i.consume_key(Modifiers::NONE, Key::Enter),
+                i.consume_key(Modifiers::NONE, Key::ArrowUp),
+                i.consume_key(Modifiers::NONE, Key::ArrowDown),
+                i.consume_key(Modifiers::SHIFT, Key::ArrowUp),
+                i.consume_key(Modifiers::SHIFT, Key::ArrowDown),
+                i.consume_key(Modifiers::NONE, Key::Tab),
+                i.consume_key(Modifiers::SHIFT, Key::Tab),
+                i.consume_key(cmd, Key::D),
+                i.events.iter().any(|e| matches!(e, egui::Event::Copy)),
+                i.events.iter().any(|e| matches!(e, egui::Event::Cut)),
+                i.consume_key(cmd | Modifiers::SHIFT, Key::ArrowUp),
+                i.consume_key(cmd | Modifiers::SHIFT, Key::ArrowDown),
+            )
+        });
+        if copy || cut {
+            ui.ctx().copy_text(self.selection_markdown());
+        }
+        if del || cut {
+            for id in &roots {
+                if let Some(row) = self.row(id)
+                    && row.block.kind == BlockType::Subpage
+                    && let Ok(page) = row.block.props.page.parse::<Id>()
+                {
+                    events.push(EditorEvent::TrashPage(page));
+                }
+            }
+            self.cmds.push(Cmd::Delete(roots));
+            return;
+        }
+        if esc {
+            self.selected.clear();
+            return;
+        }
+        if enter && let Some(first) = roots.first().cloned() {
+            if self.row(&first).is_some_and(|r| r.block.kind.has_text()) {
+                self.focus(&first, CursorReq::End);
+            } else if let Some(row) = self.row(&first)
+                && row.block.kind == BlockType::Subpage
+                && let Ok(page) = row.block.props.page.parse::<Id>()
+            {
+                events.push(EditorEvent::OpenPage(page));
+            }
+            return;
+        }
+        if tab {
+            self.cmds.push(Cmd::Indent(roots));
+            return;
+        }
+        if stab {
+            self.cmds.push(Cmd::Outdent(roots));
+            return;
+        }
+        if dup {
+            self.cmds.push(Cmd::Duplicate(roots));
+            return;
+        }
+        if mup {
+            self.cmds.push(Cmd::MoveUp(roots));
+            return;
+        }
+        if mdown {
+            self.cmds.push(Cmd::MoveDown(roots));
+            return;
+        }
+        let ids: Vec<String> = self.rows.iter().map(|r| r.block.id.clone()).collect();
+        let first = ids.iter().position(|id| self.selected.contains(id));
+        let last = ids.iter().rposition(|id| self.selected.contains(id));
+        if let (Some(f), Some(l)) = (first, last) {
+            if up && f > 0 {
+                self.selected = vec![ids[f - 1].clone()];
+                self.select_anchor = Some(ids[f - 1].clone());
+            } else if down && l + 1 < ids.len() {
+                self.selected = vec![ids[l + 1].clone()];
+                self.select_anchor = Some(ids[l + 1].clone());
+            } else if sup || sdown {
+                let anchor = self.select_anchor.as_ref().and_then(|a| ids.iter().position(|x| x == a)).unwrap_or(f);
+                let head = if sup { if l > anchor { l - 1 } else { f.saturating_sub(1) } } else if f < anchor { f + 1 } else { (l + 1).min(ids.len() - 1) };
+                let (a, b) = (anchor.min(head), anchor.max(head));
+                self.selected = ids[a..=b].to_vec();
+            }
+        }
+    }
+
+    /// One block: marker and content.
+    fn row_ui(&mut self, ui: &mut Ui, i: usize, editable: bool, cx: &mut EditorCtx, galleys: &mut HashMap<TextTarget, (Arc<egui::Galley>, Pos2)>, events: &mut Vec<EditorEvent>) {
+        let p = *cx.palette;
+        let kind = self.rows[i].block.kind;
+        let id = self.rows[i].block.id.clone();
+        let props = self.rows[i].block.props.clone();
+        let style = TextStyle::for_block(kind, props.level, props.checked, &p);
+        let row_h = style.row_height(ui);
+        let content_width = (COLUMN - self.rows[i].depth as f32 * INDENT).max(200.0);
+
+        match kind {
+            BlockType::Bullet | BlockType::Numbered | BlockType::Todo | BlockType::Toggle => {
+                let (rect, resp) = ui.allocate_exact_size(vec2(MARKER, row_h), Sense::click());
+                let c = rect.center();
+                match kind {
+                    BlockType::Bullet => {
+                        let r = 2.8;
+                        match self.rows[i].depth % 3 {
+                            0 => ui.painter().circle_filled(c, r, p.text),
+                            1 => ui.painter().circle_stroke(c, r, Stroke::new(1.2, p.text)),
+                            _ => ui.painter().rect_filled(Rect::from_center_size(c, vec2(r * 1.8, r * 1.8)), 0.0, p.text),
+                        };
+                    }
+                    BlockType::Numbered => {
+                        let n = self.rows[i].number.max(1);
+                        let label = match self.rows[i].depth % 3 {
+                            1 => format!("{}.", alpha(n)),
+                            2 => format!("{}.", roman(n)),
+                            _ => format!("{n}."),
+                        };
+                        ui.painter().text(pos2(rect.right() - 4.0, c.y), Align2::RIGHT_CENTER, label, font(style.size), p.text);
+                    }
+                    BlockType::Todo => {
+                        let b = Rect::from_center_size(c, vec2(15.0, 15.0));
+                        if props.checked {
+                            ui.painter().rect_filled(b, CornerRadius::same(3), p.selection.gamma_multiply(3.5));
+                            ui.painter().text(b.center(), Align2::CENTER_CENTER, ICON_CHECK.codepoint, egui::FontId::new(13.0, ICON_CHECK.font_family()), Color32::WHITE);
+                        } else {
+                            let stroke = if resp.hovered() { p.text } else { p.muted };
+                            ui.painter().rect_stroke(b, CornerRadius::same(3), Stroke::new(1.4, stroke), egui::StrokeKind::Inside);
+                        }
+                        if resp.clicked() && editable {
+                            self.cmds.push(Cmd::SetChecked { id: id.clone(), checked: !props.checked });
+                        }
+                    }
+                    _ => {
+                        let open = self.open_toggles.contains(&id);
+                        let glyph = if open { ICON_ARROW_DROP_DOWN } else { ICON_ARROW_RIGHT };
+                        let color = if resp.hovered() { p.text } else { p.muted };
+                        ui.painter().text(c, Align2::CENTER_CENTER, glyph.codepoint, egui::FontId::new(22.0, glyph.font_family()), color);
+                        if resp.clicked() {
+                            if open {
+                                self.open_toggles.remove(&id);
+                            } else {
+                                self.open_toggles.insert(id.clone());
+                            }
+                            self.mark_dirty();
+                        }
+                    }
+                }
+                if matches!(kind, BlockType::Todo | BlockType::Toggle) {
+                    resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                }
+                let hint = if kind == BlockType::Toggle { "Toggle" } else if kind == BlockType::Todo { "To-do" } else { "List" };
+                let toggle_empty = kind == BlockType::Toggle && self.open_toggles.contains(&id) && !self.rows[i].has_children;
+                if toggle_empty {
+                    // Nothing inside an open toggle yet: a hint to start one.
+                    ui.vertical(|ui| {
+                        self.text_ui(ui, i, TextTarget::block(&id), style, content_width - MARKER, hint, editable, &p, galleys, events);
+                        let label = egui::RichText::new(if editable { "Empty toggle. Click to add a block inside." } else { "Empty toggle." }).size(13.5).color(p.faint);
+                        if ui.add(egui::Label::new(label).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::Text).clicked() && editable {
+                            self.cmds.push(Cmd::InsertChild { parent: id.clone(), block: NewBlock::new(BlockType::Paragraph) });
+                        }
+                    });
+                } else {
+                    self.text_ui(ui, i, TextTarget::block(&id), style, content_width - MARKER, hint, editable, &p, galleys, events);
+                }
+            }
+            BlockType::Quote => {
+                let start = ui.cursor().min;
+                ui.add_space(14.0);
+                let out_rect = self.text_ui(ui, i, TextTarget::block(&id), style, content_width - 14.0, "Quote", editable, &p, galleys, events);
+                if let Some(r) = out_rect {
+                    ui.painter().vline(start.x + 2.0, r.y_range().expand(2.0), Stroke::new(3.0, p.text));
+                }
+            }
+            BlockType::Callout => {
+                let fill = if p.dark { Color32::from_white_alpha(10) } else { Color32::from_black_alpha(9) };
+                Frame::new().fill(fill).corner_radius(CornerRadius::same(6)).inner_margin(Margin::symmetric(12, 10)).show(ui, |ui| {
+                    ui.set_width(content_width - 24.0);
+                    ui.horizontal_top(|ui| {
+                        let emoji = if props.emoji.is_empty() { "💡".to_owned() } else { props.emoji.clone() };
+                        let btn = ui.add(egui::Button::new(egui::RichText::new(&emoji).size(18.0)).frame(false));
+                        if editable {
+                            let picked = crate::ui::emoji::picker_popup(&btn);
+                            if let Some(e) = picked {
+                                self.cmds.push(Cmd::SetStr { id: id.clone(), prop: "emoji", value: e });
+                            }
+                        }
+                        self.text_ui(ui, i, TextTarget::block(&id), style, content_width - 70.0, "Type something…", editable, &p, galleys, events);
+                    });
+                });
+            }
+            BlockType::Code => self.code_ui(ui, i, style, content_width, editable, &p, galleys, events),
+            BlockType::Equation => self.equation_ui(ui, i, style, content_width, editable, &p, galleys, events),
+            BlockType::Divider => {
+                let (rect, _) = ui.allocate_exact_size(vec2(content_width, 22.0), Sense::click());
+                ui.painter().hline(rect.x_range(), rect.center().y, Stroke::new(1.0, p.border));
+            }
+            BlockType::Subpage => {
+                let page = props.page.parse::<Id>().ok();
+                let found = page.and_then(|pid| cx.pages.get(&pid));
+                let (text, icon_rt, color, strike) = match found {
+                    Some(pg) if pg.is_live() => (pg.display_title().to_owned(), icon_text(pg.icon.as_deref(), 17.0), p.text, false),
+                    Some(pg) => (format!("{} (in trash)", pg.display_title()), icon_text(pg.icon.as_deref(), 17.0), p.muted, true),
+                    None => ("No access".into(), icon(ICON_LOCK, 17.0), p.muted, false),
+                };
+                let resp = ui
+                    .horizontal(|ui| {
+                        ui.set_min_height(row_h + 4.0);
+                        let r = ui.add(egui::Button::new(icon_rt).frame(false));
+                        let mut t = egui::RichText::new(text).font(bold(15.5)).color(color).underline();
+                        if strike {
+                            t = t.strikethrough();
+                        }
+                        r | ui.add(egui::Label::new(t).sense(Sense::click()))
+                    })
+                    .inner
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                if resp.clicked()
+                    && let Some(pid) = page
+                    && found.is_some()
+                {
+                    events.push(EditorEvent::OpenPage(pid));
+                }
+            }
+            BlockType::Image => self.image_ui(ui, i, content_width, editable, cx, events),
+            BlockType::File => self.file_ui(ui, i, content_width, editable, &p, events),
+            BlockType::Table => self.table_ui(ui, i, content_width, editable, &p, galleys, events),
+            BlockType::Heading | BlockType::Paragraph => {
+                let hint = match (kind, props.level) {
+                    (BlockType::Heading, 1) => "Heading 1",
+                    (BlockType::Heading, 2) => "Heading 2",
+                    (BlockType::Heading, _) => "Heading 3",
+                    _ if self.rows.len() == 1 => "Write something, or press '/' for commands…",
+                    _ => "Press '/' for commands…",
+                };
+                self.text_ui(ui, i, TextTarget::block(&id), style, content_width, hint, editable, &p, galleys, events);
+            }
+        }
+    }
+
+    /// Editable formatted text of a block or table cell. Returns where the text is.
+    #[allow(clippy::too_many_arguments)]
+    fn text_ui(
+        &mut self,
+        ui: &mut Ui,
+        row: usize,
+        target: TextTarget,
+        style: TextStyle,
+        width: f32,
+        hint: &str,
+        editable: bool,
+        p: &Palette,
+        galleys: &mut HashMap<TextTarget, (Arc<egui::Galley>, Pos2)>,
+        events: &mut Vec<EditorEvent>,
+    ) -> Option<Rect> {
+        let egui_id = self.text_id(&target);
+        let kind = self.rows[row].block.kind;
+        let plain = kind.is_plain_text();
+        self.focus_requests(ui, &target, egui_id);
+        let focused_before = ui.memory(|m| m.has_focus(egui_id));
+        let before = TextEditState::load(ui.ctx(), egui_id).and_then(|s| s.cursor.char_range());
+
+        if focused_before && editable && self.keys_before(ui, row, &target, before, events) {
+            // The key was handled as a structural edit.
+        }
+
+        let show_hint = focused_before || (self.rows.len() == 1 && target.cell.is_none());
+        let mut ops = Vec::new();
+        let text_ref: &mut RichText = match target.cell {
+            None => &mut self.rows[row].block.text,
+            Some((r, c)) => self.rows[row].block.rows.get_mut(r).and_then(|cells| cells.get_mut(c))?,
+        };
+        let before_text_len = text_ref.char_len();
+        let pal = *p;
+        let mut layouter = move |ui: &Ui, buf: &dyn egui::TextBuffer, wrap: f32| {
+            let rich = RichBuffer::downcast(buf).cloned().unwrap_or_else(|| RichText::plain(buf.as_str()));
+            layout(ui, &rich, &style, &pal, wrap)
+        };
+        let return_key = if kind == BlockType::Code { Some(KeyboardShortcut::new(Modifiers::NONE, Key::Enter)) } else { Some(KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter)) };
+        let output = {
+            let mut buf = RichBuffer { text: text_ref, ops: &mut ops, editable, plain, pending: &mut self.pending_marks };
+            let mut te = TextEdit::multiline(&mut buf)
+                .id(egui_id)
+                .frame(Frame::NONE)
+                .margin(Margin::ZERO)
+                .desired_width(width)
+                .desired_rows(1)
+                .layouter(&mut layouter)
+                .return_key(return_key)
+                // Keep Esc: the editor closes menus or selects the block with it.
+                .event_filter(EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true })
+                .interactive(true);
+            if show_hint && editable {
+                te = te.hint_text(egui::RichText::new(hint).color(pal.faint).size(style.size));
+            }
+            te.show(ui)
+        };
+        let galley_rect = Rect::from_min_size(output.galley_pos, output.galley.size());
+        galleys.insert(target.clone(), (output.galley.clone(), output.galley_pos));
+
+        if !ops.is_empty() && editable {
+            let blocks = self.session.blocks.clone();
+            let mut txn = self.session.txn();
+            blocks.apply_text_ops(&mut txn, &target, &ops);
+        }
+
+        let focused = output.response.response.has_focus();
+        // ＋ in the gutter made a `/` block: open the menu on it.
+        if focused && self.ui_open_slash_on_new && self.rows[row].block.text.as_str() == "/" && target.cell.is_none() {
+            self.ui_open_slash_on_new = false;
+            let caret = output.galley.pos_from_cursor(CCursor::new(1)).translate(output.galley_pos.to_vec2());
+            self.slash = Some(Slash { target: target.clone(), at: 0, query: String::new(), selected: 0, anchor: caret.left_bottom() });
+        }
+        if focused {
+            if let Some(range) = output.cursor_range {
+                let [a, b] = range.sorted_cursors();
+                self.caret = Some((target.clone(), range.primary.index.0, range.secondary.index.0));
+                let _ = (a, b);
+            }
+            self.selected.clear();
+            self.track_ime(ui);
+        } else if self.caret.as_ref().is_some_and(|(t, _, _)| *t == target) && !ui.memory(|m| m.focused().is_some()) {
+            self.caret = None;
+        }
+
+        if focused && editable {
+            let changed = !ops.is_empty();
+            self.keys_after(ui, row, &target, &output, changed, before_text_len);
+        }
+
+        // Links: a click opens page links; ⌘-click opens web links.
+        let resp = &output.response.response;
+        if resp.clicked()
+            && let Some(pos) = ui.ctx().pointer_interact_pos()
+        {
+            let cursor = output.galley.cursor_from_pos(pos - output.galley_pos);
+            let rich = match target.cell {
+                None => &self.rows[row].block.text,
+                Some((r, c)) => &self.rows[row].block.rows[r][c],
+            };
+            let idx = cursor.index.0;
+            let marks = rich.marks_of_char(idx).or_else(|| idx.checked_sub(1).and_then(|j| rich.marks_of_char(j))).cloned();
+            if let Some(m) = marks {
+                if let Some(pid) = m.page.as_ref().and_then(|s| s.parse::<Id>().ok()) {
+                    events.push(EditorEvent::OpenPage(pid));
+                } else if let Some(url) = &m.link
+                    && (ui.input(|i| i.modifiers.command) || !editable)
+                {
+                    events.push(EditorEvent::OpenUrl(url.clone()));
+                }
+            }
+        }
+        if resp.hovered()
+            && let Some(pos) = ui.ctx().pointer_hover_pos()
+        {
+            let cursor = output.galley.cursor_from_pos(pos - output.galley_pos);
+            let rich = match target.cell {
+                None => &self.rows[row].block.text,
+                Some((r, c)) => &self.rows[row].block.rows[r][c],
+            };
+            if let Some(m) = rich.marks_of_char(cursor.index.0) {
+                if let Some(url) = &m.link {
+                    resp.clone().on_hover_text_at_pointer(format!("{url}\n⌘-click to open"));
+                }
+                if m.page.is_some() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+            }
+        }
+
+        // Dragging a text selection into another block switches to block selection.
+        if resp.drag_started() {
+            self.text_drag_from = Some(target.block.clone());
+        }
+        if resp.dragged()
+            && let Some(from) = self.text_drag_from.clone()
+            && let Some(pos) = ui.ctx().pointer_interact_pos()
+            && let Some((over, _)) = self.row_rects.iter().find(|(_, r)| pos.y >= r.top() && pos.y < r.bottom())
+            && *over != from
+        {
+            let ids: Vec<String> = self.rows.iter().map(|r| r.block.id.clone()).collect();
+            if let (Some(a), Some(b)) = (ids.iter().position(|x| *x == from), ids.iter().position(|x| x == over)) {
+                let (lo, hi) = (a.min(b), a.max(b));
+                self.selected = ids[lo..=hi].to_vec();
+                self.select_anchor = Some(from);
+                ui.memory_mut(|m| m.surrender_focus(egui_id));
+                self.caret = None;
+            }
+        }
+        if !ui.input(|i| i.pointer.primary_down()) {
+            self.text_drag_from = None;
+        }
+        Some(galley_rect)
+    }
+
+    /// Applies a pending focus or caret restore to a text before it is drawn.
+    fn focus_requests(&mut self, ui: &mut Ui, target: &TextTarget, egui_id: EguiId) {
+        if let Some((t, req)) = self.pending_focus.clone()
+            && t == *target
+        {
+            self.pending_focus = None;
+            ui.memory_mut(|m| m.request_focus(egui_id));
+            let len = match target.cell {
+                None => self.row(&target.block).map_or(0, |r| r.block.text.char_len()),
+                Some((r, c)) => self.row(&target.block).and_then(|row| row.block.rows.get(r).and_then(|x| x.get(c))).map_or(0, RichText::char_len),
+            };
+            let range = match req {
+                CursorReq::At(i) => CCursorRange::one(CCursor::new(i.min(len))),
+                CursorReq::Start => CCursorRange::one(CCursor::new(0)),
+                CursorReq::End => CCursorRange::one(CCursor::new(len)),
+                CursorReq::Range(a, b) => CCursorRange::two(CCursor::new(a.min(len)), CCursor::new(b.min(len))),
+                CursorReq::Above(x) | CursorReq::Below(x) => {
+                    let pos = self.galleys.get(target).map(|(g, gpos)| {
+                        let y = if matches!(req, CursorReq::Above(_)) { g.size().y - 2.0 } else { 2.0 };
+                        g.cursor_from_pos(vec2(x - gpos.x, y))
+                    });
+                    CCursorRange::one(pos.unwrap_or(CCursor::new(if matches!(req, CursorReq::Above(_)) { len } else { 0 })))
+                }
+            };
+            let mut state = TextEditState::load(ui.ctx(), egui_id).unwrap_or_default();
+            state.cursor.set_char_range(Some(range));
+            state.store(ui.ctx(), egui_id);
+            self.caret = Some((target.clone(), range.primary.index.0, range.secondary.index.0));
+        }
+        if let Some((t, a, b)) = self.caret_fix.clone()
+            && t == *target
+        {
+            self.caret_fix = None;
+            if let Some(mut state) = TextEditState::load(ui.ctx(), egui_id) {
+                state.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(b), CCursor::new(a))));
+                state.store(ui.ctx(), egui_id);
+            }
+        }
+    }
+
+    fn track_ime(&mut self, ui: &Ui) {
+        ui.input(|i| {
+            for e in &i.events {
+                if let egui::Event::Ime(ime) = e {
+                    match ime {
+                        egui::ImeEvent::Preedit { text, .. } => self.composing = !text.is_empty(),
+                        egui::ImeEvent::Commit(_) => self.composing = false,
+                        _ => {}
+                    }
+                }
+            }
+        });
+    }
+
+    /// Structural keys, taken before the text field sees them. Returns true if one was.
+    fn keys_before(&mut self, ui: &mut Ui, row: usize, target: &TextTarget, before: Option<CCursorRange>, events: &mut Vec<EditorEvent>) -> bool {
+        let cmd = Modifiers::COMMAND;
+        let id = target.block.clone();
+        let kind = self.rows[row].block.kind;
+        let len = match target.cell {
+            None => self.rows[row].block.text.char_len(),
+            Some((r, c)) => self.rows[row].block.rows.get(r).and_then(|x| x.get(c)).map_or(0, RichText::char_len),
+        };
+        let (cur, sel) = match before {
+            Some(r) => {
+                let [a, b] = r.sorted_cursors();
+                (r.primary.index.0, (a.index.0, b.index.0))
+            }
+            None => (0, (0, 0)),
+        };
+        let collapsed = sel.0 == sel.1;
+
+        // Menus take the arrow keys while open.
+        if let Some(s) = &mut self.slash
+            && s.target == *target
+        {
+            let n = slash_matches(&s.query).len();
+            let (up, down, choose, esc) = ui.input_mut(|i| {
+                (
+                    i.consume_key(Modifiers::NONE, Key::ArrowUp),
+                    i.consume_key(Modifiers::NONE, Key::ArrowDown),
+                    i.consume_key(Modifiers::NONE, Key::Enter) || i.consume_key(Modifiers::NONE, Key::Tab),
+                    i.consume_key(Modifiers::NONE, Key::Escape),
+                )
+            });
+            if up {
+                s.selected = (s.selected + n.max(1) - 1) % n.max(1);
+            }
+            if down {
+                s.selected = (s.selected + 1) % n.max(1);
+            }
+            if esc {
+                self.slash = None;
+            } else if choose {
+                let s = s.clone();
+                self.run_slash(&s, events);
+                return true;
+            }
+            if up || down || choose || esc {
+                return true;
+            }
+        }
+        if let Some(pk) = &mut self.picker
+            && pk.target == *target
+        {
+            let (up, down, choose, esc) = ui.input_mut(|i| {
+                (
+                    i.consume_key(Modifiers::NONE, Key::ArrowUp),
+                    i.consume_key(Modifiers::NONE, Key::ArrowDown),
+                    i.consume_key(Modifiers::NONE, Key::Enter) || i.consume_key(Modifiers::NONE, Key::Tab),
+                    i.consume_key(Modifiers::NONE, Key::Escape),
+                )
+            });
+            if up {
+                pk.selected = pk.selected.saturating_sub(1);
+            }
+            if down {
+                pk.selected += 1;
+            }
+            if esc {
+                self.picker = None;
+            } else if choose {
+                self.ui_choose_link = true;
+            }
+            if up || down || choose || esc {
+                return true;
+            }
+        }
+
+        // Inside tables: Tab moves between cells, Enter goes down.
+        if let Some((r, c)) = target.cell {
+            let rows = self.rows[row].block.rows.len();
+            let cols = self.rows[row].block.columns();
+            let (tab, stab, enter) = ui.input_mut(|i| {
+                (i.consume_key(Modifiers::NONE, Key::Tab), i.consume_key(Modifiers::SHIFT, Key::Tab), !self.composing && i.consume_key(Modifiers::NONE, Key::Enter))
+            });
+            if tab || stab || enter {
+                let (nr, nc) = if tab {
+                    if c + 1 < cols { (r, c + 1) } else { (r + 1, 0) }
+                } else if stab {
+                    if c > 0 { (r, c - 1) } else { (r.saturating_sub(1), cols.saturating_sub(1)) }
+                } else {
+                    (r + 1, c)
+                };
+                if nr >= rows {
+                    self.cmds.push(Cmd::TableRow { id: id.clone(), at: rows, insert: true });
+                }
+                self.pending_focus = Some((TextTarget::cell(&id, nr, nc), CursorReq::End));
+                return true;
+            }
+        }
+
+        let (tab, stab, esc) = ui.input_mut(|i| (i.consume_key(Modifiers::NONE, Key::Tab), i.consume_key(Modifiers::SHIFT, Key::Tab), i.consume_key(Modifiers::NONE, Key::Escape)));
+        if target.cell.is_none() {
+            if tab {
+                self.cmds.push(Cmd::Indent(vec![id.clone()]));
+                self.pending_focus = Some((target.clone(), CursorReq::At(cur)));
+                return true;
+            }
+            if stab {
+                self.cmds.push(Cmd::Outdent(vec![id.clone()]));
+                self.pending_focus = Some((target.clone(), CursorReq::At(cur)));
+                return true;
+            }
+        }
+        if esc {
+            self.selected = vec![id.clone()];
+            self.select_anchor = Some(id);
+            ui.memory_mut(|m| m.surrender_focus(self.text_id(target)));
+            self.caret = None;
+            return true;
+        }
+
+        // ⌘A on an already fully selected (or empty) text selects every block.
+        if target.cell.is_none() && (len == 0 || (sel.0 == 0 && sel.1 == len)) && ui.input_mut(|i| i.consume_key(cmd, Key::A)) {
+            self.selected = self.rows.iter().map(|r| r.block.id.clone()).collect();
+            self.select_anchor = self.selected.first().cloned();
+            ui.memory_mut(|m| m.surrender_focus(self.text_id(target)));
+            self.caret = None;
+            return true;
+        }
+        // ⌘⌥0–8 turn the block into another type (Notion's shortcuts).
+        if target.cell.is_none() {
+            let turn = [
+                (Key::Num0, BlockType::Paragraph, 0),
+                (Key::Num1, BlockType::Heading, 1),
+                (Key::Num2, BlockType::Heading, 2),
+                (Key::Num3, BlockType::Heading, 3),
+                (Key::Num4, BlockType::Todo, 0),
+                (Key::Num5, BlockType::Bullet, 0),
+                (Key::Num6, BlockType::Numbered, 0),
+                (Key::Num7, BlockType::Toggle, 0),
+                (Key::Num8, BlockType::Code, 0),
+            ];
+            for (k, kind_to, level) in turn {
+                if ui.input_mut(|i| i.consume_key(cmd | Modifiers::ALT, k)) {
+                    let props = if kind_to == BlockType::Heading { BlockProps::heading(level) } else { BlockProps::default() };
+                    self.cmds.push(Cmd::SetType { id: id.clone(), kind: kind_to, props });
+                    self.pending_focus = Some((target.clone(), CursorReq::At(cur)));
+                    return true;
+                }
+            }
+        }
+
+        // Formatting shortcuts.
+        let patches: [(Modifiers, Key, MarkPatch); 5] = [
+            (cmd, Key::B, MarkPatch::Bold(true)),
+            (cmd, Key::I, MarkPatch::Italic(true)),
+            (cmd, Key::U, MarkPatch::Underline(true)),
+            (cmd | Modifiers::SHIFT, Key::S, MarkPatch::Strike(true)),
+            (cmd, Key::E, MarkPatch::Code(true)),
+        ];
+        if !kind.is_plain_text() {
+            for (m, k, patch) in patches {
+                if ui.input_mut(|i| i.consume_key(m, k)) {
+                    self.toggle_mark(target, sel, patch);
+                    return true;
+                }
+            }
+            if ui.input_mut(|i| i.consume_key(cmd, Key::K)) && !collapsed {
+                self.ui_link_edit = Some((target.clone(), sel.0..sel.1, String::new()));
+                return true;
+            }
+        }
+
+        // Structural keys at the edges of the text.
+        if self.composing {
+            return false;
+        }
+        if target.cell.is_none() {
+            let (bs, del, cmd_d, up_move, down_move) = ui.input_mut(|i| {
+                (
+                    collapsed && cur == 0 && i.consume_key(Modifiers::NONE, Key::Backspace),
+                    collapsed && cur == len && i.consume_key(Modifiers::NONE, Key::Delete),
+                    i.consume_key(cmd, Key::D),
+                    i.consume_key(cmd | Modifiers::SHIFT, Key::ArrowUp),
+                    i.consume_key(cmd | Modifiers::SHIFT, Key::ArrowDown),
+                )
+            });
+            if bs {
+                self.cmds.push(Cmd::MergeBackward { id });
+                return true;
+            }
+            if del {
+                self.cmds.push(Cmd::MergeForward { id });
+                return true;
+            }
+            if cmd_d {
+                self.cmds.push(Cmd::Duplicate(vec![id]));
+                return true;
+            }
+            if up_move {
+                self.cmds.push(Cmd::MoveUp(vec![id]));
+                self.pending_focus = Some((target.clone(), CursorReq::At(cur)));
+                return true;
+            }
+            if down_move {
+                self.cmds.push(Cmd::MoveDown(vec![id]));
+                self.pending_focus = Some((target.clone(), CursorReq::At(cur)));
+                return true;
+            }
+            if kind == BlockType::Code && ui.input_mut(|i| i.consume_key(cmd, Key::Enter) || i.consume_key(Modifiers::SHIFT, Key::Enter)) {
+                self.cmds.push(Cmd::ExitBlock { id });
+                return true;
+            }
+        }
+
+        // ↑/↓ on the first/last line and ←/→ at the ends move to the neighbouring block.
+        let galley = self.galleys.get(target).map(|(g, _)| g.clone());
+        if let Some(g) = galley
+            && collapsed
+        {
+            let cursor = CCursor::new(cur);
+            let rect = g.pos_from_cursor(cursor);
+            let x = self.galleys.get(target).map_or(0.0, |(_, pos)| pos.x) + rect.left();
+            let first_line = rect.top() < 1.0;
+            let last_line = rect.bottom() >= g.size().y - 1.0;
+            let (up, down, left, right) = ui.input_mut(|i| {
+                (
+                    first_line && i.consume_key(Modifiers::NONE, Key::ArrowUp),
+                    last_line && i.consume_key(Modifiers::NONE, Key::ArrowDown),
+                    cur == 0 && i.consume_key(Modifiers::NONE, Key::ArrowLeft),
+                    cur == len && i.consume_key(Modifiers::NONE, Key::ArrowRight),
+                )
+            });
+            if let Some((r, c)) = target.cell {
+                let rows = self.rows[row].block.rows.len();
+                let cols = self.rows[row].block.columns();
+                let next = if up && r > 0 {
+                    Some((r - 1, c, CursorReq::Above(x)))
+                } else if down && r + 1 < rows {
+                    Some((r + 1, c, CursorReq::Below(x)))
+                } else if left && c > 0 {
+                    Some((r, c - 1, CursorReq::End))
+                } else if right && c + 1 < cols {
+                    Some((r, c + 1, CursorReq::Start))
+                } else {
+                    None
+                };
+                if let Some((nr, nc, req)) = next {
+                    self.pending_focus = Some((TextTarget::cell(&id, nr, nc), req));
+                    return true;
+                }
+                if up || left {
+                    return self.focus_neighbour(&id, false, CursorReq::End);
+                }
+                if down || right {
+                    return self.focus_neighbour(&id, true, CursorReq::Start);
+                }
+                return false;
+            }
+            if up {
+                return self.focus_neighbour(&id, false, CursorReq::Above(x));
+            }
+            if down {
+                return self.focus_neighbour(&id, true, CursorReq::Below(x));
+            }
+            if left {
+                return self.focus_neighbour(&id, false, CursorReq::End);
+            }
+            if right {
+                return self.focus_neighbour(&id, true, CursorReq::Start);
+            }
+        }
+
+        // Pasting several lines makes blocks.
+        let paste = ui.input_mut(|i| {
+            let pos = i.events.iter().position(|e| matches!(e, egui::Event::Paste(t) if t.contains('\n')))?;
+            match i.events.remove(pos) {
+                egui::Event::Paste(t) => Some(t),
+                _ => None,
+            }
+        });
+        if let Some(text) = paste {
+            if kind.is_plain_text() || target.cell.is_some() {
+                // Code keeps the lines; cells flatten them.
+                let flat = if target.cell.is_some() { text.replace('\n', " ") } else { text };
+                ui.input_mut(|i| i.events.push(egui::Event::Paste(flat)));
+                return false;
+            }
+            let blocks = if parse::looks_like_markdown(&text) { parse::markdown_to_blocks(&text) } else { parse::plain_to_blocks(&text) };
+            if !collapsed {
+                let target2 = target.clone();
+                self.cmds.push(Cmd::Replace { target: target2, range: sel.0..sel.1, with: RichText::new(), caret: None });
+            }
+            self.cmds.push(Cmd::PasteAt { target: target.clone(), at: sel.0, blocks });
+            return true;
+        }
+        // A URL pasted over a selection links it.
+        if !collapsed && !kind.is_plain_text() {
+            let url = ui.input_mut(|i| {
+                let pos = i.events.iter().position(|e| matches!(e, egui::Event::Paste(t) if is_url(t)))?;
+                match i.events.remove(pos) {
+                    egui::Event::Paste(t) => Some(t),
+                    _ => None,
+                }
+            });
+            if let Some(url) = url {
+                self.cmds.push(Cmd::Format { target: target.clone(), range: sel.0..sel.1, patch: MarkPatch::Link(Some(url.trim().to_owned())) });
+                return true;
+            }
+        }
+        false
+    }
+
+    /// After typing: Enter splits, `/` opens the menu, Markdown shortcuts convert.
+    #[allow(clippy::too_many_arguments)]
+    fn keys_after(&mut self, ui: &mut Ui, row: usize, target: &TextTarget, output: &egui::text_edit::TextEditOutput, changed: bool, before_len: usize) {
+        let kind = self.rows[row].block.kind;
+        let id = target.block.clone();
+        let cur = output.cursor_range.map_or(0, |r| r.primary.index.0);
+        let text = match target.cell {
+            None => self.rows[row].block.text.clone(),
+            Some((r, c)) => self.rows[row].block.rows.get(r).and_then(|x| x.get(c)).cloned().unwrap_or_default(),
+        };
+        let caret_rect = output.galley.pos_from_cursor(CCursor::new(cur)).translate(output.galley_pos.to_vec2());
+
+        if target.cell.is_none() && kind != BlockType::Code && !self.composing && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
+            self.slash = None;
+            self.picker = None;
+            self.cmds.push(Cmd::Split { id, at: cur });
+            return;
+        }
+
+        if !changed {
+            // Close menus when the caret leaves them.
+            if let Some(s) = &self.slash
+                && s.target == *target
+                && (cur <= s.at || cur > text.char_len())
+            {
+                self.slash = None;
+            }
+            return;
+        }
+        let chars: Vec<char> = text.as_str().chars().collect();
+        let typed_one = text.char_len() == before_len + 1 && cur > 0;
+        let just = if typed_one { chars.get(cur - 1).copied() } else { None };
+
+        // Slash menu: open on `/` at the start or after a space; track the query.
+        if !kind.is_plain_text() {
+            if just == Some('/') && (cur == 1 || chars.get(cur - 2).is_some_and(|c| c.is_whitespace())) {
+                self.slash = Some(Slash { target: target.clone(), at: cur - 1, query: String::new(), selected: 0, anchor: caret_rect.left_bottom() });
+                self.picker = None;
+                return;
+            }
+            if let Some(s) = &mut self.slash
+                && s.target == *target
+            {
+                if cur > s.at && chars.get(s.at) == Some(&'/') {
+                    s.query = chars[s.at + 1..cur].iter().collect();
+                    s.selected = 0;
+                    if s.query.chars().count() > 24 || s.query.ends_with("  ") || slash_matches(&s.query).is_empty() && s.query.ends_with(' ') {
+                        self.slash = None;
+                    }
+                } else {
+                    self.slash = None;
+                }
+            }
+            // `[[` opens the page picker.
+            if just == Some('[') && cur >= 2 && chars[cur - 2] == '[' {
+                self.picker = Some(LinkPicker { target: target.clone(), at: cur - 2, query: String::new(), selected: 0, anchor: caret_rect.left_bottom() });
+                self.slash = None;
+                return;
+            }
+            if let Some(pk) = &mut self.picker
+                && pk.target == *target
+            {
+                if cur >= pk.at + 2 && chars.get(pk.at) == Some(&'[') && chars.get(pk.at + 1) == Some(&'[') {
+                    pk.query = chars[pk.at + 2..cur].iter().collect();
+                    if pk.query.contains("]]") {
+                        self.picker = None;
+                    }
+                } else {
+                    self.picker = None;
+                }
+            }
+        }
+
+        if target.cell.is_some() || !typed_one {
+            return;
+        }
+        // Markdown shortcuts at the start of a block (paragraphs, list items, quotes…).
+        let shortcuts_ok = !kind.is_plain_text() && kind != BlockType::Heading;
+        if shortcuts_ok && just == Some(' ') {
+            let prefix: String = chars[..cur].iter().collect();
+            let conv = |k: BlockType, props: BlockProps| Some((k, props));
+            let found = match prefix.as_str() {
+                "# " => conv(BlockType::Heading, BlockProps::heading(1)),
+                "## " => conv(BlockType::Heading, BlockProps::heading(2)),
+                "### " => conv(BlockType::Heading, BlockProps::heading(3)),
+                "- " | "* " | "+ " => conv(BlockType::Bullet, BlockProps::default()),
+                "[] " | "[ ] " => conv(BlockType::Todo, BlockProps::default()),
+                "[x] " => conv(BlockType::Todo, BlockProps { checked: true, ..Default::default() }),
+                "> " | "\" " => conv(BlockType::Quote, BlockProps::default()),
+                ">> " => conv(BlockType::Toggle, BlockProps::default()),
+                p if p.len() >= 3 && p.ends_with(". ") && p[..p.len() - 2].chars().all(|c| c.is_ascii_digit()) => conv(BlockType::Numbered, BlockProps::default()),
+                _ => None,
+            };
+            if let Some((k, props)) = found
+                && (k != kind || k == BlockType::Heading)
+            {
+                self.slash = None;
+                self.cmds.push(Cmd::Convert { id, remove: 0..cur, kind: k, props });
+                return;
+            }
+        }
+        if kind == BlockType::Paragraph && cur == 3 && text.as_str().starts_with("```") {
+            self.cmds.push(Cmd::Convert { id, remove: 0..3, kind: BlockType::Code, props: BlockProps::default() });
+            return;
+        }
+        if kind == BlockType::Paragraph && text.as_str() == "---" {
+            self.cmds.push(Cmd::Convert { id, remove: 0..3, kind: BlockType::Divider, props: BlockProps::default() });
+            return;
+        }
+        // Inline Markdown: **bold**, *italic*, `code`, ~~strike~~, $math$.
+        if !kind.is_plain_text()
+            && let Some(c) = just
+            && let Some(cmd) = inline_markdown(&text, cur, c, target)
+        {
+            self.cmds.push(cmd);
+        }
+    }
+
+    /// Bold etc. on a selection; with a collapsed caret, the next typed text.
+    fn toggle_mark(&mut self, target: &TextTarget, sel: (usize, usize), patch: MarkPatch) {
+        let text = self.row(&target.block).map(|r| match target.cell {
+            None => r.block.text.clone(),
+            Some((a, b)) => r.block.rows.get(a).and_then(|x| x.get(b)).cloned().unwrap_or_default(),
+        });
+        let Some(text) = text else { return };
+        if sel.0 == sel.1 {
+            let mut m = self.pending_marks.clone().unwrap_or_else(|| text.marks_for_insert(sel.0));
+            let on = !patch.holds_in(&m);
+            if on { patch.apply(&mut m) } else { patch.cleared().apply(&mut m) }
+            self.pending_marks = Some(m);
+            return;
+        }
+        let all = text.all_have(sel.0..sel.1, &patch);
+        let p = if all { patch.cleared() } else { patch };
+        self.cmds.push(Cmd::Format { target: target.clone(), range: sel.0..sel.1, patch: p });
+        self.pending_focus = Some((target.clone(), CursorReq::Range(sel.0, sel.1)));
+    }
+
+    fn run_slash(&mut self, s: &Slash, events: &mut Vec<EditorEvent>) {
+        let items = slash_matches(&s.query);
+        self.slash = None;
+        let Some(item) = items.get(s.selected.min(items.len().saturating_sub(1))) else { return };
+        let end = s.at + 1 + s.query.chars().count();
+        let id = s.target.block.clone();
+        match item.action.clone() {
+            SlashAction::Block(kind, level) => {
+                let mut props = BlockProps::default();
+                if kind == BlockType::Heading {
+                    props.level = level;
+                }
+                if kind == BlockType::Callout {
+                    props = BlockProps::callout();
+                }
+                self.cmds.push(Cmd::Convert { id: id.clone(), remove: s.at..end, kind, props });
+            }
+            SlashAction::Subpage => {
+                let page = Id::new_v4();
+                self.cmds.push(Cmd::Convert { id, remove: s.at..end, kind: BlockType::Subpage, props: BlockProps::subpage(&page.to_string()) });
+                events.push(EditorEvent::CreateSubpage(page));
+            }
+            SlashAction::PageLink => {
+                self.cmds.push(Cmd::Replace { target: s.target.clone(), range: s.at..end, with: RichText::plain("[["), caret: Some(s.at + 2) });
+                self.picker = Some(LinkPicker { target: s.target.clone(), at: s.at, query: String::new(), selected: 0, anchor: s.anchor });
+            }
+            SlashAction::InlineEquation => {
+                let math = Marks { math: true, ..Default::default() };
+                self.cmds.push(Cmd::Replace { target: s.target.clone(), range: s.at..end, with: RichText::styled("x", math), caret: None });
+                self.pending_focus = Some((s.target.clone(), CursorReq::Range(s.at, s.at + 1)));
+            }
+        }
+    }
+
+    fn slash_ui(&mut self, ui: &mut Ui, cx: &mut EditorCtx, events: &mut Vec<EditorEvent>) {
+        let Some(s) = self.slash.clone() else { return };
+        let items = slash_matches(&s.query);
+        if items.is_empty() {
+            if s.query.chars().count() > 3 {
+                self.slash = None;
+            }
+            return;
+        }
+        let p = cx.palette;
+        let mut chosen = None;
+        egui::Area::new(EguiId::new(("slash", self.page_id))).order(egui::Order::Foreground).fixed_pos(s.anchor + vec2(0.0, 4.0)).show(ui.ctx(), |ui| {
+            Frame::popup(ui.style()).inner_margin(Margin::same(6)).show(ui, |ui| {
+                ui.set_width(300.0);
+                egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                    ui.label(egui::RichText::new("Basic blocks").size(11.5).color(p.muted));
+                    for (k, it) in items.iter().enumerate() {
+                        let active = k == s.selected.min(items.len() - 1);
+                        let resp = menu_row(ui, it.icon, it.title, Some(it.hint), active, p);
+                        if active {
+                            resp.scroll_to_me(None);
+                        }
+                        if resp.clicked() {
+                            chosen = Some(k);
+                        }
+                        if resp.hovered()
+                            && let Some(sl) = &mut self.slash
+                        {
+                            sl.selected = k;
+                        }
+                    }
+                });
+            });
+        });
+        if let Some(k) = chosen {
+            let mut s2 = s.clone();
+            s2.selected = k;
+            self.run_slash(&s2, events);
+        }
+    }
+
+    fn picker_ui(&mut self, ui: &mut Ui, cx: &mut EditorCtx, events: &mut Vec<EditorEvent>) {
+        let choose_now = std::mem::take(&mut self.ui_choose_link);
+        let Some(pk) = self.picker.clone() else { return };
+        let p = cx.palette;
+        let matches = page_matches(cx.pages, &pk.query, self.page_id);
+        let create = cx.can_create_pages && !pk.query.trim().is_empty();
+        let n = matches.len() + usize::from(create);
+        if n == 0 {
+            return;
+        }
+        let sel = pk.selected.min(n - 1);
+        let mut chosen: Option<usize> = choose_now.then_some(sel);
+        egui::Area::new(EguiId::new(("picker", self.page_id))).order(egui::Order::Foreground).fixed_pos(pk.anchor + vec2(0.0, 4.0)).show(ui.ctx(), |ui| {
+            Frame::popup(ui.style()).inner_margin(Margin::same(6)).show(ui, |ui| {
+                ui.set_width(320.0);
+                ui.label(egui::RichText::new("Link to page").size(11.5).color(p.muted));
+                for (k, page) in matches.iter().enumerate() {
+                    let resp = page_row(ui, page, k == sel, p);
+                    if resp.clicked() {
+                        chosen = Some(k);
+                    }
+                }
+                if create {
+                    let resp = menu_row(ui, ICON_ADD, &format!("Create \u{201c}{}\u{201d}", pk.query.trim()), Some("New page next to this one"), sel == matches.len(), p);
+                    if resp.clicked() {
+                        chosen = Some(matches.len());
+                    }
+                }
+            });
+        });
+        let Some(k) = chosen else { return };
+        self.picker = None;
+        let end = pk.at + 2 + pk.query.chars().count();
+        let (pid, title) = if k < matches.len() {
+            (matches[k].id, matches[k].display_title().to_owned())
+        } else {
+            let id = Id::new_v4();
+            let title = pk.query.trim().to_owned();
+            events.push(EditorEvent::CreateLinkedPage { id, title: title.clone() });
+            (id, title)
+        };
+        let mut link = RichText::styled(&title, Marks { page: Some(pid.to_string()), ..Default::default() });
+        link.push_str(" ", Marks::default());
+        let caret = pk.at + link.char_len();
+        self.cmds.push(Cmd::Replace { target: pk.target.clone(), range: pk.at..end, with: link, caret: Some(caret) });
+    }
+
+    /// The floating formatting toolbar over a text selection.
+    fn toolbar_ui(&mut self, ui: &mut Ui, cx: &mut EditorCtx) {
+        let p = cx.palette;
+        // Link editing popup.
+        if let Some((target, range, mut url)) = self.ui_link_edit.take() {
+            let anchor = self.galleys.get(&target).map(|(g, pos)| *pos + g.pos_from_cursor(CCursor::new(range.start)).left_bottom().to_vec2()).unwrap_or(ui.max_rect().center());
+            let mut keep = true;
+            egui::Area::new(EguiId::new(("link-edit", self.page_id))).order(egui::Order::Foreground).fixed_pos(anchor + vec2(0.0, 6.0)).show(ui.ctx(), |ui| {
+                Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        let r = ui.add(TextEdit::singleline(&mut url).hint_text("Paste a link…").desired_width(260.0));
+                        let entered = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                        // Take focus from the text once, when the popup opens.
+                        let opened = EguiId::new(("link-edit-focused", self.page_id));
+                        if !ui.ctx().data(|d| d.get_temp::<bool>(opened).unwrap_or(false)) {
+                            r.request_focus();
+                            ui.ctx().data_mut(|d| d.insert_temp(opened, true));
+                        }
+                        if entered || ui.button("Link").clicked() {
+                            let v = url.trim();
+                            let patch = MarkPatch::Link(if v.is_empty() { None } else { Some(normalize_url(v)) });
+                            self.cmds.push(Cmd::Format { target: target.clone(), range: range.clone(), patch });
+                            self.pending_focus = Some((target.clone(), CursorReq::At(range.end)));
+                            keep = false;
+                        }
+                        if ui.input(|i| i.key_pressed(Key::Escape)) {
+                            self.pending_focus = Some((target.clone(), CursorReq::Range(range.start, range.end)));
+                            keep = false;
+                        }
+                    });
+                });
+            });
+            if keep {
+                self.ui_link_edit = Some((target, range, url));
+            } else {
+                ui.ctx().data_mut(|d| d.remove_temp::<bool>(EguiId::new(("link-edit-focused", self.page_id))));
+            }
+            return;
+        }
+        let Some((target, a, b)) = self.caret.clone() else { return };
+        if a == b || self.slash.is_some() || self.picker.is_some() || ui.input(|i| i.pointer.primary_down()) {
+            return;
+        }
+        let Some(row) = self.row(&target.block) else { return };
+        if row.block.kind.is_plain_text() {
+            return;
+        }
+        let (lo, hi) = (a.min(b), a.max(b));
+        let Some((g, pos)) = self.galleys.get(&target).cloned() else { return };
+        let top = g.pos_from_cursor(CCursor::new(lo)).translate(pos.to_vec2());
+        let text = match target.cell {
+            None => row.block.text.clone(),
+            Some((r, c)) => row.block.rows.get(r).and_then(|x| x.get(c)).cloned().unwrap_or_default(),
+        };
+        let marks = text.common_marks(lo..hi);
+        let mut action: Option<MarkPatch> = None;
+        egui::Area::new(EguiId::new(("toolbar", self.page_id))).order(egui::Order::Foreground).fixed_pos(top.left_top() - vec2(0.0, 40.0)).show(ui.ctx(), |ui| {
+            Frame::popup(ui.style()).inner_margin(Margin::symmetric(4, 2)).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    let mut tb = |ui: &mut Ui, i: egui_material_icons::MaterialIcon, on: bool, tip: &str, patch: MarkPatch| {
+                        let color = if on { p.link } else { p.text };
+                        if icon_button(ui, i, 18.0, color, tip).clicked() {
+                            action = Some(if on { patch.cleared() } else { patch });
+                        }
+                    };
+                    tb(ui, ICON_FORMAT_BOLD, marks.bold, "Bold  ⌘B", MarkPatch::Bold(true));
+                    tb(ui, ICON_FORMAT_ITALIC, marks.italic, "Italic  ⌘I", MarkPatch::Italic(true));
+                    tb(ui, ICON_FORMAT_UNDERLINED, marks.underline, "Underline  ⌘U", MarkPatch::Underline(true));
+                    tb(ui, ICON_STRIKETHROUGH_S, marks.strike, "Strikethrough  ⇧⌘S", MarkPatch::Strike(true));
+                    tb(ui, ICON_CODE, marks.code, "Code  ⌘E", MarkPatch::Code(true));
+                    tb(ui, ICON_FUNCTIONS, marks.math, "Equation", MarkPatch::Math(true));
+                    if icon_button(ui, ICON_LINK, 18.0, if marks.link.is_some() { p.link } else { p.text }, "Link  ⌘K").clicked() {
+                        self.ui_link_edit = Some((target.clone(), lo..hi, marks.link.clone().unwrap_or_default()));
+                    }
+                    let color_btn = icon_button(ui, ICON_FORMAT_COLOR_TEXT, 18.0, p.text, "Color");
+                    egui::Popup::menu(&color_btn).show(|ui| {
+                        ui.label(egui::RichText::new("Text color").size(11.5).color(p.muted));
+                        if ui.button("Default").clicked() {
+                            action = Some(MarkPatch::Color(None));
+                        }
+                        for c in TEXT_COLORS {
+                            if ui.button(egui::RichText::new(capitalize(c)).color(p.text_color(c))).clicked() {
+                                action = Some(MarkPatch::Color(Some(c.into())));
+                            }
+                        }
+                        ui.separator();
+                        ui.label(egui::RichText::new("Background").size(11.5).color(p.muted));
+                        if ui.button("Default").clicked() {
+                            action = Some(MarkPatch::Highlight(None));
+                        }
+                        for c in TEXT_COLORS {
+                            if ui.button(egui::RichText::new(capitalize(c)).background_color(p.highlight_color(c))).clicked() {
+                                action = Some(MarkPatch::Highlight(Some(c.into())));
+                            }
+                        }
+                    });
+                });
+            });
+        });
+        if let Some(patch) = action {
+            self.cmds.push(Cmd::Format { target: target.clone(), range: lo..hi, patch });
+            self.pending_focus = Some((target, CursorReq::Range(lo, hi)));
+        }
+    }
+
+    /// The ＋ and ⋮⋮ beside a hovered block.
+    fn gutter_ui(&mut self, ui: &mut Ui, i: usize, rect: Rect, indent: f32, cx: &mut EditorCtx, events: &mut Vec<EditorEvent>) {
+        let p = cx.palette;
+        let id = self.rows[i].block.id.clone();
+        let kind = self.rows[i].block.kind;
+        let style = TextStyle::for_block(kind, self.rows[i].block.props.level, false, p);
+        let y = rect.top() + style.row_height(ui) / 2.0 + if kind == BlockType::Callout { 10.0 } else { 0.0 };
+        let x = rect.left() + indent - 6.0;
+        let plus = Rect::from_center_size(pos2(x - 34.0, y), vec2(22.0, 24.0));
+        let handle = Rect::from_center_size(pos2(x - 12.0, y), vec2(18.0, 24.0));
+
+        let plus_resp = ui.interact(plus, EguiId::new(("plus", &id)), Sense::click());
+        let handle_resp = ui.interact(handle, EguiId::new(("handle", &id)), Sense::click_and_drag());
+        for (r, glyph) in [(&plus_resp, ICON_ADD), (&handle_resp, ICON_DRAG_INDICATOR)] {
+            if r.hovered() {
+                ui.painter().rect_filled(r.rect, CornerRadius::same(4), p.hover);
+            }
+            ui.painter().text(r.rect.center(), Align2::CENTER_CENTER, glyph.codepoint, egui::FontId::new(18.0, glyph.font_family()), p.faint);
+        }
+        let plus_resp = plus_resp.on_hover_text("Click to add a block below");
+        let handle_resp = handle_resp.on_hover_text("Drag to move · click for options");
+        if plus_resp.clicked() {
+            // A new paragraph with the slash menu open, like Notion.
+            let new = NewBlock::paragraph(RichText::plain("/"));
+            self.cmds.push(Cmd::InsertAfter { after: Some(id.clone()), blocks: vec![new], focus: true });
+            self.ui_open_slash_on_new = true;
+        }
+        if handle_resp.drag_started() {
+            let ids = if self.selected.contains(&id) { self.selection_roots() } else { vec![id.clone()] };
+            self.drag = Some(Drag { ids, target: None });
+            self.menu_for = None;
+        }
+        if handle_resp.clicked() {
+            self.menu_for = Some(id.clone());
+            if !self.selected.contains(&id) {
+                self.selected = vec![id.clone()];
+            }
+        }
+        if self.menu_for.as_deref() == Some(id.as_str()) {
+            let mut close = false;
+            let popup = egui::Popup::new(EguiId::new(("block-menu", &id)), ui.ctx().clone(), egui::PopupAnchor::from(handle), ui.layer_id())
+                .open(true)
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+            let shown = popup.show(|ui| {
+                ui.set_min_width(220.0);
+                let roots = self.selection_roots();
+                let targets = if roots.is_empty() { vec![id.clone()] } else { roots };
+                if kind.has_text() || kind == BlockType::Paragraph {
+                    ui.menu_button(egui::RichText::new("Turn into"), |ui| {
+                        for (label, k, level) in turn_into_options() {
+                            if ui.button(label).clicked() {
+                                let mut props = if k == BlockType::Heading { BlockProps::heading(level) } else { BlockProps::default() };
+                                if k == BlockType::Callout {
+                                    props = BlockProps::callout();
+                                }
+                                for t in &targets {
+                                    self.cmds.push(Cmd::SetType { id: t.clone(), kind: k, props: props.clone() });
+                                }
+                                close = true;
+                            }
+                        }
+                    });
+                }
+                if ui.button("Duplicate   ⌘D").clicked() {
+                    self.cmds.push(Cmd::Duplicate(targets.clone()));
+                    close = true;
+                }
+                if ui.button("Move up").clicked() {
+                    self.cmds.push(Cmd::MoveUp(targets.clone()));
+                    close = true;
+                }
+                if ui.button("Move down").clicked() {
+                    self.cmds.push(Cmd::MoveDown(targets.clone()));
+                    close = true;
+                }
+                if ui.button("Copy as Markdown").clicked() {
+                    self.selected = targets.clone();
+                    ui.ctx().copy_text(self.selection_markdown());
+                    close = true;
+                }
+                ui.separator();
+                if ui.button(egui::RichText::new("Delete   ⌫").color(p.danger)).clicked() {
+                    for t in &targets {
+                        if let Some(row) = self.row(t)
+                            && row.block.kind == BlockType::Subpage
+                            && let Ok(page) = row.block.props.page.parse::<Id>()
+                        {
+                            events.push(EditorEvent::TrashPage(page));
+                        }
+                    }
+                    self.cmds.push(Cmd::Delete(targets));
+                    close = true;
+                }
+            });
+            if close || shown.is_some_and(|r| r.response.should_close()) {
+                self.menu_for = None;
+            }
+        }
+    }
+
+    /// Drop position while dragging blocks by the handle.
+    fn drag_ui(&mut self, ui: &mut Ui, cx: &mut EditorCtx) {
+        let Some(mut drag) = self.drag.take() else { return };
+        let p = cx.palette;
+        let pos = ui.ctx().pointer_interact_pos();
+        let released = ui.input(|i| i.pointer.any_released());
+        if let Some(pos) = pos {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+            let mut target = None;
+            for (id, r) in &self.row_rects {
+                if pos.y >= r.top() && pos.y < r.bottom() && !drag.ids.contains(id) {
+                    let depth = self.row(id).map_or(0, |row| row.depth) as f32;
+                    let content_left = r.left() + depth * INDENT;
+                    let at = if pos.y < r.center().y {
+                        DropAt::Before
+                    } else if pos.x > content_left + 60.0 && self.row(id).is_some_and(|row| row.block.kind.has_text()) {
+                        DropAt::Inside
+                    } else {
+                        DropAt::After
+                    };
+                    let line_x = if at == DropAt::Inside { content_left + INDENT } else { content_left };
+                    let line_y = if at == DropAt::Before { r.top() - 1.0 } else { r.bottom() + 1.0 };
+                    ui.painter().line_segment([pos2(line_x, line_y), pos2(r.right(), line_y)], Stroke::new(3.0, p.selection.gamma_multiply(2.5)));
+                    target = Some((id.clone(), at));
+                    break;
+                }
+            }
+            drag.target = target;
+            // Ghost of what is moving.
+            let label = if drag.ids.len() == 1 { self.row(&drag.ids[0]).map(|r| truncate(r.block.text.as_str(), 40)).unwrap_or_default() } else { format!("{} blocks", drag.ids.len()) };
+            egui::Area::new(EguiId::new("drag-ghost")).order(egui::Order::Tooltip).fixed_pos(pos + vec2(14.0, 6.0)).show(ui.ctx(), |ui| {
+                Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.label(if label.is_empty() { "Block".to_owned() } else { label });
+                });
+            });
+        }
+        if released || !ui.input(|i| i.pointer.primary_down()) {
+            if let Some((over, at)) = drag.target {
+                let to = match at {
+                    DropAt::Before => Placement::Before(over),
+                    DropAt::After => Placement::After(over),
+                    DropAt::Inside => {
+                        self.open_toggles.insert(over.clone());
+                        Placement::End(over)
+                    }
+                };
+                self.cmds.push(Cmd::Move { ids: drag.ids, to });
+            }
+            return;
+        }
+        self.drag = Some(drag);
+    }
+
+    fn remote_cursors_ui(&mut self, ui: &mut Ui, cx: &mut EditorCtx) {
+        let p = cx.palette;
+        for r in self.remotes.values() {
+            let Some(c) = &r.presence.cursor else { continue };
+            let target = TextTarget { block: c.block.clone(), cell: c.cell };
+            let Some((g, pos)) = self.galleys.get(&target) else { continue };
+            let color = p.person(r.presence.color);
+            let len = g.text().chars().count();
+            let head = g.pos_from_cursor(CCursor::new(c.head.min(len))).translate(pos.to_vec2());
+            if c.anchor != c.head {
+                let (lo, hi) = (c.anchor.min(c.head).min(len), c.anchor.max(c.head).min(len));
+                let a = g.pos_from_cursor(CCursor::new(lo)).translate(pos.to_vec2());
+                let b = g.pos_from_cursor(CCursor::new(hi)).translate(pos.to_vec2());
+                if (a.top() - b.top()).abs() < 1.0 {
+                    ui.painter().rect_filled(Rect::from_min_max(a.left_top(), b.right_bottom()), 2.0, color.gamma_multiply(0.25));
+                }
+            }
+            ui.painter().line_segment([head.left_top(), head.left_bottom()], Stroke::new(2.0, color));
+            let name = r.presence.name.split_whitespace().next().unwrap_or("").to_owned();
+            let galley = ui.painter().layout_no_wrap(name, font(10.5), Color32::WHITE);
+            let label = Rect::from_min_size(head.left_top() - vec2(0.0, galley.size().y + 2.0), galley.size() + vec2(6.0, 2.0));
+            ui.painter().rect_filled(label, CornerRadius::same(3), color);
+            ui.painter().galley(label.min + vec2(3.0, 1.0), galley, Color32::WHITE);
+        }
+    }
+
+    /// ⌘V with a picture on the clipboard (a screenshot): upload it as an image block.
+    /// egui only reports text pastes, so this watches for the key's release.
+    fn paste_image(&mut self, ui: &mut Ui, events: &mut Vec<EditorEvent>) {
+        let released = ui.input(|i| {
+            let text_paste = i.events.iter().any(|e| matches!(e, egui::Event::Paste(_)));
+            !text_paste && i.events.iter().any(|e| matches!(e, egui::Event::Key { key: Key::V, pressed: false, modifiers, .. } if modifiers.command))
+        });
+        if !released {
+            return;
+        }
+        let Some(image) = arboard::Clipboard::new().ok().and_then(|mut c| c.get_image().ok()) else { return };
+        let Some(rgba) = image::RgbaImage::from_raw(image.width as u32, image.height as u32, image.bytes.into_owned()) else { return };
+        let mut png = std::io::Cursor::new(Vec::new());
+        if rgba.write_to(&mut png, image::ImageFormat::Png).is_err() {
+            return;
+        }
+        let after = self.caret.as_ref().map(|(t, _, _)| t.block.clone()).or_else(|| self.selected.last().cloned()).or_else(|| self.rows.last().map(|r| r.block.id.clone()));
+        events.push(EditorEvent::UploadFiles { after, files: vec![("Pasted image.png".into(), png.into_inner())] });
+    }
+
+    fn drop_files(&mut self, ui: &mut Ui, events: &mut Vec<EditorEvent>) {
+        let dropped = ui.input(|i| i.raw.dropped_files.clone());
+        if dropped.is_empty() {
+            return;
+        }
+        let mut files = Vec::new();
+        // Notes, tables, calendars and folders go to the Import dialog instead.
+        for f in dropped.into_iter().filter(|f| !crate::ui::import::importable(f.path())) {
+            let Ok(data) = f.bytes() else { continue };
+            let name = f.path().file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
+            if !data.is_empty() {
+                files.push((name, data));
+            }
+        }
+        // Drop below the block under the pointer, else at the end.
+        let after = ui
+            .ctx()
+            .pointer_hover_pos()
+            .and_then(|pos| self.row_rects.iter().find(|(_, r)| pos.y >= r.top() && pos.y < r.bottom()).map(|(id, _)| id.clone()))
+            .or_else(|| self.rows.last().map(|r| r.block.id.clone()));
+        if !files.is_empty() {
+            events.push(EditorEvent::UploadFiles { after, files });
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn code_ui(&mut self, ui: &mut Ui, i: usize, style: TextStyle, width: f32, editable: bool, p: &Palette, galleys: &mut HashMap<TextTarget, (Arc<egui::Galley>, Pos2)>, events: &mut Vec<EditorEvent>) {
+        let id = self.rows[i].block.id.clone();
+        let lang = self.rows[i].block.props.language.clone();
+        Frame::new().fill(p.code_bg).corner_radius(CornerRadius::same(6)).inner_margin(Margin { left: 16, right: 16, top: 30, bottom: 14 }).show(ui, |ui| {
+            ui.set_width(width - 32.0);
+            let top = ui.max_rect().left_top();
+            // Language picker in the corner.
+            let lang_rect = Rect::from_min_size(top - vec2(4.0, 24.0), vec2(140.0, 20.0));
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(lang_rect));
+            let shown = if lang.is_empty() { "Plain text".to_owned() } else { lang.clone() };
+            if editable {
+                egui::ComboBox::from_id_salt(("lang", &id)).selected_text(egui::RichText::new(shown).size(11.5).color(p.muted)).width(120.0).show_ui(&mut child, |ui| {
+                    for l in CODE_LANGUAGES {
+                        if ui.selectable_label(lang == *l, if l.is_empty() { "Plain text" } else { l }).clicked() {
+                            self.cmds.push(Cmd::SetStr { id: id.clone(), prop: "language", value: (*l).to_owned() });
+                        }
+                    }
+                });
+            } else {
+                child.label(egui::RichText::new(shown).size(11.5).color(p.muted));
+            }
+            // The text itself, highlighted.
+            let target = TextTarget::block(&id);
+            let egui_id = self.text_id(&target);
+            self.focus_requests(ui, &target, egui_id);
+            let focused_before = ui.memory(|m| m.has_focus(egui_id));
+            let before = TextEditState::load(ui.ctx(), egui_id).and_then(|s| s.cursor.char_range());
+            if focused_before && editable {
+                self.keys_before(ui, i, &target, before, events);
+            }
+            let mut ops = Vec::new();
+            let lang2 = lang.clone();
+            let mut layouter = move |ui: &Ui, buf: &dyn egui::TextBuffer, wrap: f32| layout_code(ui, buf.as_str(), &lang2, &style, wrap);
+            let output = {
+                let mut buf = RichBuffer { text: &mut self.rows[i].block.text, ops: &mut ops, editable, plain: true, pending: &mut self.pending_marks };
+                TextEdit::multiline(&mut buf)
+                    .id(egui_id)
+                    .frame(Frame::NONE)
+                    .margin(Margin::ZERO)
+                    .desired_width(f32::INFINITY)
+                    .desired_rows(1)
+                    .layouter(&mut layouter)
+                    .lock_focus(true)
+                    .show(ui)
+            };
+            galleys.insert(target.clone(), (output.galley.clone(), output.galley_pos));
+            if !ops.is_empty() && editable {
+                let blocks = self.session.blocks.clone();
+                let mut txn = self.session.txn();
+                blocks.apply_text_ops(&mut txn, &target, &ops);
+            }
+            if output.response.response.has_focus()
+                && let Some(range) = output.cursor_range
+            {
+                self.caret = Some((target, range.primary.index.0, range.secondary.index.0));
+                self.selected.clear();
+            }
+            // Copy button.
+            let copy_rect = Rect::from_min_size(pos2(ui.max_rect().right() - 20.0, top.y - 24.0), vec2(22.0, 20.0));
+            let copy = ui.interact(copy_rect, EguiId::new(("copy-code", &id)), Sense::click()).on_hover_text("Copy code");
+            ui.painter().text(copy_rect.center(), Align2::CENTER_CENTER, ICON_CONTENT_COPY.codepoint, egui::FontId::new(15.0, ICON_CONTENT_COPY.font_family()), if copy.hovered() { p.text } else { p.faint });
+            if copy.clicked() {
+                ui.ctx().copy_text(self.rows[i].block.text.as_str().to_owned());
+            }
+        });
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn equation_ui(&mut self, ui: &mut Ui, i: usize, style: TextStyle, width: f32, editable: bool, p: &Palette, galleys: &mut HashMap<TextTarget, (Arc<egui::Galley>, Pos2)>, events: &mut Vec<EditorEvent>) {
+        let id = self.rows[i].block.id.clone();
+        let target = TextTarget::block(&id);
+        let editing = self.caret.as_ref().is_some_and(|(t, _, _)| *t == target) || self.pending_focus.as_ref().is_some_and(|(t, _)| *t == target);
+        let source = self.rows[i].block.text.as_str().to_owned();
+        let rendered = note_core::math::latex_to_unicode(&source);
+        let frame = Frame::new().fill(p.code_bg.gamma_multiply(0.7)).corner_radius(CornerRadius::same(6)).inner_margin(Margin::symmetric(14, 10));
+        if editing || source.trim().is_empty() {
+            // The LaTeX source, with a live preview under it.
+            frame.show(ui, |ui| {
+                ui.set_width(width - 28.0);
+                ui.horizontal_top(|ui| {
+                    ui.label(icon(ICON_FUNCTIONS, 18.0).color(p.muted)).on_hover_text("LaTeX equation");
+                    self.text_ui(ui, i, target.clone(), style, width - 70.0, "E = mc^2", editable, p, galleys, events);
+                });
+                if !rendered.is_empty() {
+                    ui.label(egui::RichText::new(&rendered).font(crate::theme::font(17.0)).color(p.muted));
+                }
+            });
+        } else {
+            // Read mode: the equation, centred; click to edit.
+            let resp = frame
+                .show(ui, |ui| {
+                    ui.set_width(width - 28.0);
+                    ui.vertical_centered(|ui| {
+                        ui.label(egui::RichText::new(&rendered).font(crate::theme::font(19.0)).color(p.text));
+                    });
+                })
+                .response;
+            let click = ui.interact(resp.rect, EguiId::new(("equation", &id)), Sense::click()).on_hover_text(&source);
+            if click.clicked() && editable {
+                self.pending_focus = Some((target, CursorReq::End));
+            }
+        }
+    }
+
+    fn image_ui(&mut self, ui: &mut Ui, i: usize, width: f32, editable: bool, cx: &mut EditorCtx, events: &mut Vec<EditorEvent>) {
+        let p = *cx.palette;
+        let id = self.rows[i].block.id.clone();
+        let props = self.rows[i].block.props.clone();
+        ui.vertical(|ui| {
+            if props.asset.is_empty() && props.url.is_empty() {
+                let resp = Frame::new().fill(p.code_bg).corner_radius(CornerRadius::same(6)).inner_margin(Margin::symmetric(14, 12)).show(ui, |ui| {
+                    ui.set_width(width - 28.0);
+                    ui.horizontal(|ui| {
+                        ui.label(icon(ICON_IMAGE, 20.0).color(p.muted));
+                        ui.label(egui::RichText::new(if editable { "Add an image" } else { "Empty image" }).color(p.muted));
+                    });
+                });
+                let click = ui.interact(resp.response.rect, EguiId::new(("img-add", &id)), Sense::click());
+                if click.clicked() && editable {
+                    events.push(EditorEvent::PickFile { block: id.clone(), image: true });
+                }
+                return;
+            }
+            let max_w = width;
+            let w = if props.width > 0.0 { (props.width * max_w).max(60.0) } else { max_w };
+            let source = if !props.asset.is_empty() {
+                match cx.images.get(&props.asset) {
+                    ImageState::Ready(bytes) => Some(egui::Image::from_bytes(format!("bytes://asset/{}", props.asset), bytes)),
+                    ImageState::Failed => None,
+                    ImageState::Loading => {
+                        ui.add_sized(vec2(w, 120.0), egui::Spinner::new());
+                        return;
+                    }
+                }
+            } else {
+                Some(egui::Image::from_uri(props.url.clone()))
+            };
+            match source {
+                Some(img) => {
+                    let resp = ui.add(img.max_width(w).corner_radius(CornerRadius::same(4)).sense(Sense::click()));
+                    // Drag the right edge to resize.
+                    if editable && resp.hovered() || self.ui_resizing.as_deref() == Some(id.as_str()) {
+                        let handle = Rect::from_center_size(pos2(resp.rect.right() - 6.0, resp.rect.center().y), vec2(6.0, (resp.rect.height() * 0.3).max(24.0)));
+                        let h = ui.interact(handle.expand(4.0), EguiId::new(("img-resize", &id)), Sense::drag());
+                        ui.painter().rect_filled(handle, CornerRadius::same(3), Color32::from_black_alpha(140));
+                        if h.hovered() || h.dragged() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+                        }
+                        if h.dragged()
+                            && let Some(pos) = ui.ctx().pointer_interact_pos()
+                        {
+                            self.ui_resizing = Some(id.clone());
+                            let frac = ((pos.x - resp.rect.left()) / max_w).clamp(0.1, 1.0);
+                            self.ui_resize_width = Some(frac);
+                        }
+                        if h.drag_stopped() {
+                            if let Some(frac) = self.ui_resize_width.take() {
+                                self.cmds.push(Cmd::SetWidth { id: id.clone(), width: frac });
+                            }
+                            self.ui_resizing = None;
+                        }
+                    }
+                    if resp.clicked() {
+                        self.selected = vec![id.clone()];
+                        self.select_anchor = Some(id.clone());
+                        ui.memory_mut(|m| m.stop_text_input());
+                    }
+                }
+                None => {
+                    ui.label(egui::RichText::new("The image couldn't be loaded").color(p.muted));
+                }
+            }
+            // Caption.
+            let mut caption = props.caption.clone();
+            let r = ui.add(TextEdit::singleline(&mut caption).frame(Frame::NONE).hint_text(if editable { "Add a caption…" } else { "" }).font(font(13.0)).text_color(p.muted).desired_width(w).interactive(editable));
+            if r.changed() {
+                self.cmds.push(Cmd::SetStr { id: id.clone(), prop: "caption", value: caption });
+            }
+        });
+    }
+
+    fn file_ui(&mut self, ui: &mut Ui, i: usize, width: f32, editable: bool, p: &Palette, events: &mut Vec<EditorEvent>) {
+        let id = self.rows[i].block.id.clone();
+        let props = self.rows[i].block.props.clone();
+        let resp = Frame::new().fill(p.code_bg).corner_radius(CornerRadius::same(6)).inner_margin(Margin::symmetric(12, 9)).show(ui, |ui| {
+            ui.set_width(width - 24.0);
+            ui.horizontal(|ui| {
+                ui.label(icon(ICON_ATTACH_FILE, 18.0).color(p.muted));
+                if props.asset.is_empty() && props.url.is_empty() {
+                    ui.label(egui::RichText::new(if editable { "Upload a file" } else { "Empty file" }).color(p.muted));
+                } else {
+                    let name = if props.name.is_empty() { "File".to_owned() } else { props.name.clone() };
+                    ui.label(egui::RichText::new(name).color(p.text));
+                    ui.label(egui::RichText::new("· click to download").size(12.0).color(p.faint));
+                }
+            });
+        });
+        let click = ui.interact(resp.response.rect, EguiId::new(("file", &id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        if click.clicked() {
+            if !props.asset.is_empty() {
+                events.push(EditorEvent::SaveAsset { asset: props.asset.clone(), name: props.name.clone() });
+            } else if !props.url.is_empty() {
+                events.push(EditorEvent::OpenUrl(props.url.clone()));
+            } else if editable {
+                events.push(EditorEvent::PickFile { block: id, image: false });
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn table_ui(&mut self, ui: &mut Ui, i: usize, width: f32, editable: bool, p: &Palette, galleys: &mut HashMap<TextTarget, (Arc<egui::Galley>, Pos2)>, events: &mut Vec<EditorEvent>) {
+        let id = self.rows[i].block.id.clone();
+        let rows = self.rows[i].block.rows.len();
+        let cols = self.rows[i].block.columns().max(1);
+        let header = self.rows[i].block.props.header;
+        let col_w = ((width - 30.0) / cols as f32).clamp(80.0, 260.0);
+        let style = TextStyle { size: 14.5, bold: false, mono: false, color: p.text, strike: false, line_height: 1.45 };
+        ui.vertical(|ui| {
+            let start = ui.cursor().min;
+            let mut row_bottoms = Vec::new();
+            for r in 0..rows {
+                let top = ui.cursor().top();
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    for c in 0..cols {
+                        let cell_style = if header && r == 0 { TextStyle { bold: true, ..style } } else { style };
+                        Frame::new().inner_margin(Margin::symmetric(8, 6)).show(ui, |ui| {
+                            ui.set_width(col_w - 16.0);
+                            self.text_ui(ui, i, TextTarget::cell(&id, r, c), cell_style, col_w - 16.0, "", editable, p, galleys, events);
+                        });
+                    }
+                });
+                let bottom = ui.cursor().top() - ui.spacing().item_spacing.y;
+                if header && r == 0 {
+                    ui.painter().rect_filled(Rect::from_min_max(pos2(start.x, top), pos2(start.x + col_w * cols as f32, bottom)), 0.0, p.code_bg.gamma_multiply(0.6));
+                }
+                row_bottoms.push(bottom);
+            }
+            // Grid lines.
+            let right = start.x + col_w * cols as f32;
+            let bottom = row_bottoms.last().copied().unwrap_or(start.y);
+            let stroke = Stroke::new(1.0, p.border);
+            ui.painter().rect_stroke(Rect::from_min_max(start, pos2(right, bottom)), 0.0, stroke, egui::StrokeKind::Middle);
+            for b in &row_bottoms[..row_bottoms.len().saturating_sub(1)] {
+                ui.painter().hline(start.x..=right, *b, stroke);
+            }
+            for c in 1..cols {
+                ui.painter().vline(start.x + col_w * c as f32, start.y..=bottom, stroke);
+            }
+            // Table controls while the table is hovered or being edited.
+            let hovered = self.row_rects.iter().any(|(rid, r)| *rid == id && ui.rect_contains_pointer(r.expand(8.0)));
+            let editing = self.caret.as_ref().is_some_and(|(t, _, _)| t.block == id);
+            if editable && (hovered || editing) {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    let small = |t: &str| egui::RichText::new(t).size(12.0).color(p.muted);
+                    if ui.add(egui::Button::new(small("+ Row")).frame(false)).clicked() {
+                        self.cmds.push(Cmd::TableRow { id: id.clone(), at: rows, insert: true });
+                    }
+                    if ui.add(egui::Button::new(small("+ Column")).frame(false)).clicked() {
+                        self.cmds.push(Cmd::TableCol { id: id.clone(), at: cols, insert: true });
+                    }
+                    // Row/column of the caret.
+                    if let Some((t, _, _)) = &self.caret
+                        && t.block == id
+                        && let Some((cr, cc)) = t.cell
+                    {
+                        if rows > 1 && ui.add(egui::Button::new(small("− Row")).frame(false)).on_hover_text("Delete the caret's row").clicked() {
+                            self.cmds.push(Cmd::TableRow { id: id.clone(), at: cr, insert: false });
+                        }
+                        if cols > 1 && ui.add(egui::Button::new(small("− Column")).frame(false)).on_hover_text("Delete the caret's column").clicked() {
+                            self.cmds.push(Cmd::TableCol { id: id.clone(), at: cc, insert: false });
+                        }
+                    }
+                    let mut h = header;
+                    if ui.checkbox(&mut h, small("Header row")).changed() {
+                        self.cmds.push(Cmd::TableHeader { id: id.clone(), on: h });
+                    }
+                });
+            } else if editable {
+                // Keep the space so the page doesn't jump when the controls appear.
+                ui.add_space(ui.spacing().interact_size.y);
+            }
+        });
+    }
+}
+
+/// `**x**` and friends right after the closing delimiter was typed.
+fn inline_markdown(text: &RichText, cur: usize, typed: char, target: &TextTarget) -> Option<Cmd> {
+    let chars: Vec<char> = text.as_str().chars().collect();
+    let (delim, patch): (&str, MarkPatch) = match typed {
+        '*' if cur >= 2 && chars[cur - 2] == '*' => ("**", MarkPatch::Bold(true)),
+        '~' if cur >= 2 && chars[cur - 2] == '~' => ("~~", MarkPatch::Strike(true)),
+        '`' => ("`", MarkPatch::Code(true)),
+        '$' => ("$", MarkPatch::Math(true)),
+        '*' | '_' => (if typed == '*' { "*" } else { "_" }, MarkPatch::Italic(true)),
+        _ => return None,
+    };
+    let d: Vec<char> = delim.chars().collect();
+    let close_start = cur - d.len();
+    // Find the opening delimiter before the content.
+    let mut open = None;
+    let mut k = close_start;
+    while k >= d.len() {
+        k -= 1;
+        let start = k + 1 - d.len();
+        if chars[start..=k] == d[..] {
+            open = Some(start);
+            break;
+        }
+        if k < d.len() {
+            break;
+        }
+    }
+    let open = open?;
+    let content_start = open + d.len();
+    if content_start >= close_start {
+        return None;
+    }
+    let content: String = chars[content_start..close_start].iter().collect();
+    if content.starts_with(' ') || content.ends_with(' ') || (delim == "*" && content.contains('*')) {
+        return None;
+    }
+    // Italic `*` mustn't be half of a `**`.
+    if delim == "*" && open > 0 && chars[open - 1] == '*' {
+        return None;
+    }
+    let mut marks = text.marks_for_insert(content_start);
+    patch.apply(&mut marks);
+    let styled = RichText::styled(&content, marks);
+    let caret = open + content.chars().count();
+    Some(Cmd::Replace { target: target.clone(), range: open..cur, with: styled, caret: Some(caret) })
+}
+
+fn turn_into_options() -> Vec<(&'static str, BlockType, u8)> {
+    vec![
+        ("Text", BlockType::Paragraph, 0),
+        ("Heading 1", BlockType::Heading, 1),
+        ("Heading 2", BlockType::Heading, 2),
+        ("Heading 3", BlockType::Heading, 3),
+        ("Bulleted list", BlockType::Bullet, 0),
+        ("Numbered list", BlockType::Numbered, 0),
+        ("To-do list", BlockType::Todo, 0),
+        ("Toggle list", BlockType::Toggle, 0),
+        ("Quote", BlockType::Quote, 0),
+        ("Callout", BlockType::Callout, 0),
+        ("Code", BlockType::Code, 0),
+        ("Equation", BlockType::Equation, 0),
+    ]
+}
+
+pub const CODE_LANGUAGES: &[&str] = &[
+    "", "bash", "c", "cpp", "cs", "css", "go", "html", "java", "js", "json", "kotlin", "lua", "md", "php", "py", "rb", "rs", "sql", "swift", "toml", "ts", "yaml",
+];
+
+fn menu_row(ui: &mut Ui, i: egui_material_icons::MaterialIcon, title: &str, hint: Option<&str>, active: bool, p: &Palette) -> Response {
+    let h = if hint.is_some() { 42.0 } else { 30.0 };
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
+    if active || resp.hovered() {
+        ui.painter().rect_filled(rect, CornerRadius::same(5), p.hover);
+    }
+    let icon_rect = Rect::from_center_size(pos2(rect.left() + 20.0, rect.center().y), vec2(30.0, 30.0));
+    ui.painter().rect_stroke(icon_rect, CornerRadius::same(5), Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
+    ui.painter().text(icon_rect.center(), Align2::CENTER_CENTER, i.codepoint, egui::FontId::new(18.0, i.font_family()), p.text);
+    match hint {
+        Some(h) => {
+            ui.painter().text(pos2(rect.left() + 44.0, rect.top() + 13.0), Align2::LEFT_CENTER, title, font(14.0), p.text);
+            ui.painter().text(pos2(rect.left() + 44.0, rect.top() + 30.0), Align2::LEFT_CENTER, h, font(11.5), p.muted);
+        }
+        None => {
+            ui.painter().text(pos2(rect.left() + 44.0, rect.center().y), Align2::LEFT_CENTER, title, font(14.0), p.text);
+        }
+    }
+    resp
+}
+
+fn page_row(ui: &mut Ui, page: &Page, active: bool, p: &Palette) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
+    if active || resp.hovered() {
+        ui.painter().rect_filled(rect, CornerRadius::same(5), p.hover);
+    }
+    let galley = ui.painter().layout_no_wrap(icon_text(page.icon.as_deref(), 15.0).text().to_owned(), egui::FontId::new(15.0, if page.icon.as_deref().is_some_and(|i| !i.starts_with("ms:")) { egui::FontFamily::Proportional } else { ICON_DESCRIPTION.font_family() }), p.muted);
+    ui.painter().galley(pos2(rect.left() + 8.0, rect.center().y - galley.size().y / 2.0), galley, p.muted);
+    ui.painter().text(pos2(rect.left() + 34.0, rect.center().y), Align2::LEFT_CENTER, truncate(page.display_title(), 40), font(14.0), p.text);
+    resp
+}
+
+fn alpha(n: usize) -> String {
+    let mut n = n;
+    let mut s = String::new();
+    while n > 0 {
+        n -= 1;
+        s.insert(0, (b'a' + (n % 26) as u8) as char);
+        n /= 26;
+    }
+    s
+}
+
+fn roman(mut n: usize) -> String {
+    const TABLE: [(usize, &str); 13] = [(1000, "m"), (900, "cm"), (500, "d"), (400, "cd"), (100, "c"), (90, "xc"), (50, "l"), (40, "xl"), (10, "x"), (9, "ix"), (5, "v"), (4, "iv"), (1, "i")];
+    let mut s = String::new();
+    for (v, r) in TABLE {
+        while n >= v {
+            s.push_str(r);
+            n -= v;
+        }
+    }
+    s
+}
+
+pub fn truncate(s: &str, max: usize) -> String {
+    let s = s.replace('\n', " ");
+    if s.chars().count() <= max { s } else { format!("{}…", s.chars().take(max - 1).collect::<String>()) }
+}
+
+fn capitalize(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+}
+
+fn is_url(s: &str) -> bool {
+    let s = s.trim();
+    (s.starts_with("http://") || s.starts_with("https://") || s.starts_with("mailto:")) && !s.contains(char::is_whitespace)
+}
+
+fn normalize_url(s: &str) -> String {
+    if s.contains("://") || s.starts_with("mailto:") { s.to_owned() } else { format!("https://{s}") }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn list_numbering() {
+        assert_eq!(alpha(1), "a");
+        assert_eq!(alpha(27), "aa");
+        assert_eq!(roman(4), "iv");
+        assert_eq!(roman(1994), "mcmxciv");
+    }
+
+    #[test]
+    fn inline_markdown_bold_and_code() {
+        let t = TextTarget::block("b");
+        let text = RichText::plain("say **hi**");
+        match inline_markdown(&text, 10, '*', &t) {
+            Some(Cmd::Replace { range, with, caret, .. }) => {
+                assert_eq!(range, 4..10);
+                assert_eq!(with.as_str(), "hi");
+                assert!(with.runs()[0].marks.bold);
+                assert_eq!(caret, Some(6));
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        let text = RichText::plain("run `ls`");
+        assert!(matches!(inline_markdown(&text, 8, '`', &t), Some(Cmd::Replace { .. })));
+        let text = RichText::plain("2 * 3 *");
+        assert!(inline_markdown(&text, 7, '*', &t).is_none());
+    }
+
+    #[test]
+    fn slash_filter() {
+        assert_eq!(slash_matches("h2")[0].title, "Heading 2");
+        assert!(slash_matches("할일").iter().any(|i| i.title == "To-do list"));
+        assert!(slash_matches("zzz").is_empty());
+    }
+}

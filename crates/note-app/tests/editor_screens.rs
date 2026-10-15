@@ -1,0 +1,220 @@
+//! Every block type, the gutter, the formatting toolbar, block selection and the `[[`
+//! picker, rendered headlessly: `cargo test -p note-app --test editor_screens -- --nocapture`.
+
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use egui_kittest::Harness;
+use note_app::NotesApp;
+use note_app::app::State;
+use note_app::editor::CursorReq;
+use note_app::prefs::ServerChoice;
+use note_core::api::{AuthResponse, Me, SignupRequest};
+use note_core::doc::{BlockProps, BlockType, NewBlock, Placement, ROOT, TextTarget};
+use note_core::rich::{MarkPatch, Marks, RichText};
+
+fn shot(h: &mut Harness<'_, NotesApp>, name: &str) {
+    let dir = std::env::var("NOTES_SCREENS").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("screens"));
+    std::fs::create_dir_all(&dir).unwrap();
+    h.run_steps(3);
+    let path = dir.join(format!("{name}.png"));
+    h.render().expect("render").save(&path).unwrap();
+    println!("screenshot: {}", path.display());
+}
+
+fn wait(h: &mut Harness<'_, NotesApp>, what: &str, cond: impl Fn(&State) -> bool) {
+    let start = Instant::now();
+    while !cond(&h.state().state) {
+        h.step();
+        std::thread::sleep(Duration::from_millis(10));
+        assert!(start.elapsed() < Duration::from_secs(30), "timed out waiting for {what}");
+    }
+    h.run_steps(3);
+}
+
+fn styled(parts: &[(&str, Marks)]) -> RichText {
+    RichText::from_segments(parts.iter().map(|(t, m)| (*t, m.clone())))
+}
+
+#[test]
+fn all_blocks() {
+    let home = tempfile::tempdir().unwrap();
+    // SAFETY: the only test in this binary.
+    unsafe { std::env::set_var("NOTES_HOME", home.path()) };
+    let mut h = Harness::builder().with_size([1280.0, 1500.0]).with_theme(egui::Theme::Light).build_eframe(|cc| NotesApp::new(cc));
+    {
+        let st = &mut h.state_mut().state;
+        st.prefs.local_port = 0;
+        st.start_local().expect("local server");
+        let api = st.net.api.clone();
+        let req = SignupRequest { email: "kim@example.com".into(), password: "correct horse".into(), name: "Kim".into() };
+        let auth: AuthResponse = st.net.rt.block_on(api.post("/api/auth/signup", &req)).expect("signup");
+        api.set_token(Some(auth.token));
+        st.prefs.server = ServerChoice::Local;
+        let me: Me = st.net.rt.block_on(api.get("/api/me")).expect("me");
+        st.signed_in(me);
+    }
+    wait(&mut h, "first page", |st| st.editor.as_ref().is_some_and(|e| e.synced));
+    let other = h.state().state.editor.as_ref().unwrap().page_id;
+
+    let first = h.state().state.editor.as_ref().map(|e| e.page_id);
+    h.state_mut().state.create_page(None, true);
+    wait(&mut h, "new page", |st| st.editor.as_ref().is_some_and(|e| e.synced && Some(e.page_id) != first));
+    let page = h.state().state.editor.as_ref().unwrap().page_id;
+    h.state_mut().state.set_title(page, "All the blocks".into());
+
+    // Build a body with every kind of block.
+    {
+        let st = &mut h.state_mut().state;
+        let ed = st.editor.as_mut().unwrap();
+        let bold = Marks::bold();
+        let italic = Marks { italic: true, ..Default::default() };
+        let code = Marks { code: true, ..Default::default() };
+        let link = Marks { link: Some("https://example.com".into()), ..Default::default() };
+        let page_link = Marks { page: Some(other.to_string()), ..Default::default() };
+        let red = Marks { color: Some("red".into()), ..Default::default() };
+        let hl = Marks { highlight: Some("yellow".into()), ..Default::default() };
+        let mut table = NewBlock::table(3, 3);
+        for (r, row) in [["Day", "Run", "Sleep"], ["Mon", "5 km", "7h 30m"], ["Tue", "—", "8h"]].iter().enumerate() {
+            for (c, cell) in row.iter().enumerate() {
+                table.rows[r][c] = RichText::plain(cell);
+            }
+        }
+        let blocks = vec![
+            NewBlock::paragraph(styled(&[("Plain, ", Marks::default()), ("bold", bold), (", ", Marks::default()), ("italic", italic), (", ", Marks::default()), ("code", code), (", a ", Marks::default()), ("link", link), (", ", Marks::default()), ("red", red), (" and ", Marks::default()), ("highlight", hl), (".", Marks::default())])),
+            NewBlock::new(BlockType::Heading).with_props(BlockProps::heading(1)).with_text(RichText::plain("Heading one")),
+            NewBlock::new(BlockType::Heading).with_props(BlockProps::heading(2)).with_text(RichText::plain("Heading two")),
+            NewBlock::new(BlockType::Heading).with_props(BlockProps::heading(3)).with_text(RichText::plain("Heading three")),
+            NewBlock::new(BlockType::Bullet).with_text(RichText::plain("A bullet")).with_children(vec![
+                NewBlock::new(BlockType::Bullet).with_text(RichText::plain("Nested bullet")).with_children(vec![NewBlock::new(BlockType::Bullet).with_text(RichText::plain("Deeper"))]),
+            ]),
+            NewBlock::new(BlockType::Numbered).with_text(RichText::plain("First")),
+            NewBlock::new(BlockType::Numbered).with_text(RichText::plain("Second")).with_children(vec![NewBlock::new(BlockType::Numbered).with_text(RichText::plain("Second · a"))]),
+            NewBlock::new(BlockType::Todo).with_text(RichText::plain("Open task")),
+            NewBlock { props: BlockProps { checked: true, ..Default::default() }, ..NewBlock::new(BlockType::Todo).with_text(RichText::plain("Done task")) },
+            NewBlock::new(BlockType::Toggle).with_text(RichText::plain("A toggle (closed)")).with_children(vec![NewBlock::paragraph(RichText::plain("Hidden inside"))]),
+            NewBlock::new(BlockType::Quote).with_text(RichText::plain("A quote, set apart from the text.")),
+            NewBlock::new(BlockType::Callout).with_props(BlockProps::callout()).with_text(RichText::plain("A callout with a tip in it.")),
+            NewBlock::new(BlockType::Code).with_props(BlockProps { language: "rs".into(), ..Default::default() }).with_text(RichText::plain("fn main() {\n    println!(\"hello, 세계\");\n}")),
+            NewBlock::new(BlockType::Divider),
+            table,
+            NewBlock::new(BlockType::Equation).with_text(RichText::plain("E = mc^2")),
+            NewBlock::new(BlockType::Subpage).with_props(BlockProps::subpage(&other.to_string())),
+            NewBlock::paragraph(styled(&[("See ", Marks::default()), ("Getting started", page_link), (" for more.", Marks::default())])),
+            NewBlock::new(BlockType::Image),
+            NewBlock::new(BlockType::File),
+        ];
+        {
+            let mut txn = ed.session.txn();
+            let existing: Vec<String> = ed.session.blocks.children_of(&txn, ROOT).into_iter().map(|(id, _)| id).collect();
+            for id in existing {
+                ed.session.blocks.remove(&mut txn, &id);
+            }
+            ed.session.blocks.insert_many(&mut txn, &blocks, &Placement::End(ROOT.into()));
+        }
+        ed.mark_dirty();
+        ed.flush(&st.net);
+    }
+    h.run_steps(6);
+    shot(&mut h, "10-all-blocks");
+
+    // Hover a block: the gutter appears.
+    let rect = h.state().state.editor.as_ref().unwrap().row_rects[4].1;
+    h.hover_at(rect.left_center() + egui::vec2(40.0, 0.0));
+    h.run_steps(4);
+    shot(&mut h, "11-gutter");
+
+    // Select a word: the formatting toolbar.
+    {
+        let ed = h.state_mut().state.editor.as_mut().unwrap();
+        let id = ed.rows[0].block.id.clone();
+        ed.pending_focus = Some((TextTarget::block(&id), CursorReq::Range(7, 11)));
+    }
+    h.remove_cursor();
+    h.run_steps(6);
+    shot(&mut h, "12-toolbar");
+
+    // ⌘K on the selection, type an address, Enter: the word becomes a link.
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::K);
+    h.run_steps(3);
+    assert!(h.state().state.editor.as_ref().unwrap().ui_link_edit_open(), "⌘K opens the link field");
+    for c in "example.org".chars() {
+        h.event(egui::Event::Text(c.to_string()));
+        h.step();
+    }
+    shot(&mut h, "12b-link-field");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    {
+        let ed = h.state().state.editor.as_ref().unwrap();
+        let linked = ed.rows[0].block.text.segments().any(|s| s.text == "bold" && s.marks.link.as_deref() == Some("https://example.org"));
+        assert!(linked, "Enter applies the link: {:?}", ed.rows[0].block.text);
+    }
+
+    // Format the selection through the editor (⌘B equivalent).
+    {
+        let ed = h.state_mut().state.editor.as_mut().unwrap();
+        let id = ed.rows[0].block.id.clone();
+        ed.cmds.push(note_app::editor::Cmd::Format { target: TextTarget::block(&id), range: 0..5, patch: MarkPatch::Underline(true) });
+        ed.apply_cmds();
+    }
+
+    // Block selection of a few blocks.
+    {
+        let ed = h.state_mut().state.editor.as_mut().unwrap();
+        ed.selected = ed.rows[5..8].iter().map(|r| r.block.id.clone()).collect();
+        ed.caret = None;
+    }
+    h.ctx.memory_mut(|m| m.stop_text_input());
+    h.run_steps(4);
+    shot(&mut h, "13-block-selection");
+
+    // `[[` picker in the last paragraph.
+    {
+        let ed = h.state_mut().state.editor.as_mut().unwrap();
+        ed.selected.clear();
+        let row = ed.rows.iter().find(|r| r.block.text.as_str().starts_with("See ")).unwrap().block.id.clone();
+        ed.pending_focus = Some((TextTarget::block(&row), CursorReq::End));
+    }
+    h.run_steps(4);
+    for c in [" ", "[", "[", "G"] {
+        h.event(egui::Event::Text(c.into()));
+        h.step();
+    }
+    h.run_steps(4);
+    assert!(h.state().state.editor.as_ref().unwrap().picker.is_some(), "the [[ picker opens");
+    shot(&mut h, "14-link-picker");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(6);
+    let linked = h.state().state.editor.as_ref().unwrap().linked_pages();
+    assert!(linked.contains(&other.to_string()), "choosing a page inserts a page link: {linked:?}");
+
+    // The table of contents: hover the rail, pick a heading, the page jumps to it.
+    {
+        use egui_kittest::kittest::Queryable;
+        h.get_by_label("Table of contents").hover();
+    }
+    h.run_steps(3);
+    shot(&mut h, "16-table-of-contents");
+    let heading3 = h.state().state.editor.as_ref().unwrap().rows.iter().find(|r| r.block.text.as_str() == "Heading three").unwrap().block.id.clone();
+    {
+        use egui_kittest::kittest::Queryable;
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Heading three").click();
+    }
+    h.step();
+    assert_eq!(h.state().state.editor.as_ref().unwrap().scroll_to.as_deref(), Some(heading3.as_str()), "choosing a heading asks the page to scroll");
+    h.run_steps(2);
+    assert!(h.state().state.editor.as_ref().unwrap().scroll_to.is_none(), "…and the page did");
+    h.remove_cursor();
+    h.run_steps(2);
+
+    // Dark mode.
+    {
+        let st = &mut h.state_mut().state;
+        st.prefs.theme = note_app::theme::ThemePref::Dark;
+        st.apply_theme();
+    }
+    h.run_steps(4);
+    shot(&mut h, "15-all-blocks-dark");
+    h.state_mut().state.shutdown();
+}

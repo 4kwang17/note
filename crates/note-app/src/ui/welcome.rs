@@ -1,0 +1,320 @@
+//! First run and signing in: pick where notes live, then sign in or create an account.
+
+use egui::{Align, CornerRadius, Frame, Key, Layout, Margin, RichText, Sense, Stroke, TextEdit, Ui};
+use egui_material_icons::icons::*;
+use note_core::api::{AuthResponse, LoginRequest, Me, ServerInfo, SignupRequest};
+
+use crate::app::{Phase, State};
+use crate::prefs::ServerChoice;
+use crate::theme::bold;
+use crate::ui::widgets::primary_button;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Step {
+    Choose,
+    Server,
+    Account,
+}
+
+pub struct Welcome {
+    step: Step,
+    /// Which server the account step is for.
+    local: bool,
+    url: String,
+    info: Option<ServerInfo>,
+    signup: bool,
+    name: String,
+    email: String,
+    password: String,
+    busy: bool,
+    error: Option<String>,
+    /// An invite token to accept once signed in.
+    invite: Option<String>,
+}
+
+impl Welcome {
+    fn new(step: Step) -> Welcome {
+        Welcome {
+            step,
+            local: false,
+            url: String::new(),
+            info: None,
+            signup: false,
+            name: String::new(),
+            email: String::new(),
+            password: String::new(),
+            busy: false,
+            error: None,
+            invite: None,
+        }
+    }
+
+    pub fn start() -> Welcome {
+        Welcome::new(Step::Choose)
+    }
+
+    /// The sign-in form for the server already chosen.
+    pub fn sign_in(email: String) -> Welcome {
+        Welcome { email, ..Welcome::new(Step::Account) }
+    }
+}
+
+fn welcome(st: &mut State) -> &mut Welcome {
+    match &mut st.phase {
+        Phase::Welcome(w) => w,
+        _ => unreachable!("welcome screen without welcome state"),
+    }
+}
+
+/// `http://host:port/invite/TOKEN` → (server URL, token).
+pub fn parse_invite_link(link: &str) -> Option<(String, String)> {
+    let link = link.trim();
+    let idx = link.find("/invite/")?;
+    let base = &link[..idx];
+    let token = link[idx + "/invite/".len()..].trim_end_matches('/').to_owned();
+    (base.starts_with("http") && !token.is_empty()).then(|| (base.to_owned(), token))
+}
+
+pub fn show(ui: &mut Ui, st: &mut State) {
+    let p = st.palette;
+    // Sign-in for a server chosen before: learn about it once.
+    if welcome(st).step == Step::Account && welcome(st).info.is_none() && !welcome(st).busy {
+        let local = st.prefs.server == ServerChoice::Local;
+        welcome(st).local = local;
+        fetch_info(st);
+    }
+    let width = 380.0;
+    egui::ScrollArea::vertical().show(ui, |ui| {
+        ui.add_space((ui.available_height() * 0.12).max(30.0));
+        ui.vertical_centered(|ui| {
+            ui.set_max_width(width);
+            ui.label(RichText::new("📝").size(44.0));
+            ui.add_space(6.0);
+            ui.label(RichText::new("Notes").font(bold(28.0)));
+            ui.add_space(4.0);
+            ui.label(RichText::new("Pages, a calendar, a graph and a health log — written together, in real time.").color(p.muted));
+            ui.add_space(24.0);
+            match welcome(st).step {
+                Step::Choose => choose(ui, st),
+                Step::Server => server(ui, st),
+                Step::Account => account(ui, st),
+            }
+            if let Some(err) = welcome(st).error.clone() {
+                ui.add_space(10.0);
+                ui.label(RichText::new(err).color(p.danger));
+            }
+        });
+    });
+}
+
+fn choice_card(ui: &mut Ui, st: &State, icon: egui_material_icons::MaterialIcon, title: &str, body: &str) -> bool {
+    let p = st.palette;
+    let resp = Frame::new()
+        .stroke(Stroke::new(1.0, p.border))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::same(14))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(icon.rich_text().size(26.0).color(p.accent));
+                ui.add_space(6.0);
+                ui.vertical(|ui| {
+                    ui.label(RichText::new(title).font(bold(15.0)));
+                    ui.label(RichText::new(body).size(12.5).color(p.muted));
+                });
+            });
+        })
+        .response;
+    let click = ui.interact(resp.rect, ui.id().with(title), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    click.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, title));
+    if click.hovered() {
+        ui.painter().rect_stroke(resp.rect, CornerRadius::same(10), Stroke::new(1.5, p.accent), egui::StrokeKind::Inside);
+    }
+    click.clicked()
+}
+
+fn choose(ui: &mut Ui, st: &mut State) {
+    if choice_card(ui, st, ICON_LAPTOP_MAC, "Use on this computer", "Notes stay on this computer. You can let others on your network join later.") {
+        match st.start_local() {
+            Ok(()) => {
+                let w = welcome(st);
+                w.local = true;
+                w.step = Step::Account;
+                w.error = None;
+                fetch_info(st);
+            }
+            Err(e) => welcome(st).error = Some(format!("Couldn't start the built-in server: {e}")),
+        }
+    }
+    ui.add_space(10.0);
+    if choice_card(ui, st, ICON_CLOUD, "Connect to a server", "Sign in to a Notes server that you or your team runs.") {
+        let w = welcome(st);
+        w.step = Step::Server;
+        w.error = None;
+    }
+}
+
+fn server(ui: &mut Ui, st: &mut State) {
+    let p = st.palette;
+    ui.label(RichText::new("Server address or invite link").color(p.muted));
+    let busy = welcome(st).busy;
+    let resp = ui.add(TextEdit::singleline(&mut welcome(st).url).hint_text("http://192.168.0.10:7878").desired_width(f32::INFINITY).margin(Margin::symmetric(10, 8)));
+    if welcome(st).url.is_empty() {
+        resp.request_focus();
+    }
+    ui.add_space(10.0);
+    let go = primary_button(ui, if busy { "Connecting…" } else { "Continue" }, &p, !busy && !welcome(st).url.trim().is_empty()).clicked()
+        || (resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)));
+    if go && !busy {
+        let raw = welcome(st).url.trim().to_owned();
+        let (url, invite) = match parse_invite_link(&raw) {
+            Some((base, token)) => (base, Some(token)),
+            None => {
+                let u = if raw.starts_with("http://") || raw.starts_with("https://") { raw } else { format!("http://{raw}") };
+                (u.trim_end_matches('/').to_owned(), None)
+            }
+        };
+        st.net.api.set_base(&url);
+        let w = welcome(st);
+        w.url = url;
+        w.invite = invite;
+        w.local = false;
+        fetch_info(st);
+    }
+    ui.add_space(8.0);
+    if ui.link("← Back").clicked() {
+        *welcome(st) = Welcome::start();
+    }
+}
+
+fn fetch_info(st: &mut State) {
+    welcome(st).busy = true;
+    welcome(st).error = None;
+    let api = st.net.api.clone();
+    st.net.spawn(async move { api.get::<ServerInfo>("/api/info").await }, |st, res| {
+        let Phase::Welcome(w) = &mut st.phase else { return };
+        w.busy = false;
+        match res {
+            Ok(info) => {
+                // Someone with an invite is most likely new here.
+                w.signup = !info.has_users || w.invite.is_some();
+                w.info = Some(info);
+                w.step = Step::Account;
+            }
+            Err(e) => w.error = Some(if e.status == 0 { "Can't reach that server. Check the address and that it's running.".into() } else { e.message }),
+        }
+    });
+}
+
+fn account(ui: &mut Ui, st: &mut State) {
+    let p = st.palette;
+    let (local, signup, busy, has_users, open) = {
+        let w = welcome(st);
+        // An invite lets you sign up where sign-up is otherwise closed.
+        (w.local, w.signup, w.busy, w.info.as_ref().is_some_and(|i| i.has_users), w.info.as_ref().is_none_or(|i| i.open_signup) || w.invite.is_some())
+    };
+    let where_ = if local { "on this computer".to_owned() } else { format!("on {}", st.net.api.base().trim_start_matches("http://").trim_start_matches("https://")) };
+    ui.label(RichText::new(if signup { format!("Create your account {where_}") } else { format!("Sign in {where_}") }).font(bold(16.0)));
+    ui.add_space(12.0);
+    let field = |ui: &mut Ui, label: &str, value: &mut String, password: bool, hint: &str| {
+        ui.with_layout(Layout::top_down(Align::Min), |ui| {
+            ui.label(RichText::new(label).size(12.5).color(p.muted));
+            ui.add(TextEdit::singleline(value).password(password).hint_text(hint).desired_width(f32::INFINITY).margin(Margin::symmetric(10, 8)))
+        })
+        .inner
+    };
+    if signup {
+        field(ui, "Name", &mut welcome(st).name, false, "Your name");
+        ui.add_space(6.0);
+    }
+    let email = field(ui, "Email", &mut welcome(st).email, false, "you@example.com");
+    if welcome(st).email.is_empty() && !signup {
+        email.request_focus();
+    }
+    ui.add_space(6.0);
+    let pw = field(ui, "Password", &mut welcome(st).password, true, if signup { "At least 8 characters" } else { "" });
+    ui.add_space(14.0);
+    let ready = !welcome(st).email.trim().is_empty() && !welcome(st).password.is_empty();
+    let label = match (busy, signup) {
+        (true, _) => "Please wait…",
+        (false, true) => "Create account",
+        (false, false) => "Sign in",
+    };
+    let submit = primary_button(ui, label, &p, ready && !busy).clicked() || (pw.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && ready);
+    if submit && !busy {
+        authenticate(st);
+    }
+    ui.add_space(10.0);
+    ui.horizontal_wrapped(|ui| {
+        if has_users && (open || signup) {
+            let other = if signup { "I have an account — sign in" } else { "Create an account" };
+            if ui.link(other).clicked() {
+                let w = welcome(st);
+                w.signup = !w.signup;
+                w.error = None;
+            }
+        }
+    });
+    ui.add_space(4.0);
+    if ui.link(RichText::new("Use a different server").color(p.muted)).clicked() {
+        st.change_server();
+    }
+    if local {
+        ui.add_space(14.0);
+        ui.label(RichText::new(format!("Data folder: {}", crate::prefs::local_data_dir().display())).size(11.5).color(p.faint));
+    }
+}
+
+fn authenticate(st: &mut State) {
+    let (signup, name, email, password, local, invite, url) = {
+        let w = welcome(st);
+        w.busy = true;
+        w.error = None;
+        (w.signup, w.name.trim().to_owned(), w.email.trim().to_owned(), w.password.clone(), w.local, w.invite.clone(), w.url.clone())
+    };
+    let api = st.net.api.clone();
+    st.net.spawn(
+        async move {
+            let auth = if signup {
+                // The invite also lets us sign up on a server that is otherwise closed.
+                let path = match &invite {
+                    Some(token) => format!("/api/auth/signup?invite={}", crate::ui::search::encode_query(token)),
+                    None => "/api/auth/signup".to_owned(),
+                };
+                api.post::<_, AuthResponse>(&path, &SignupRequest { email, password, name }).await?
+            } else {
+                api.post::<_, AuthResponse>("/api/auth/login", &LoginRequest { email, password }).await?
+            };
+            api.set_token(Some(auth.token.clone()));
+            if let Some(token) = &invite {
+                // Join the workspace the link was for (errors are shown, not fatal).
+                let _ = api.post::<_, note_core::api::Workspace>(&format!("/api/invites/{token}/accept"), &()).await;
+            }
+            api.get::<Me>("/api/me").await
+        },
+        move |st, res| match res {
+            Ok(me) => {
+                st.prefs.server = if local { ServerChoice::Local } else { ServerChoice::Remote { url: if url.is_empty() { st.net.api.base() } else { url } } };
+                st.signed_in(me);
+            }
+            Err(e) => {
+                st.net.api.set_token(None);
+                if let Phase::Welcome(w) = &mut st.phase {
+                    w.busy = false;
+                    w.error = Some(e.message);
+                }
+            }
+        },
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invite_links() {
+        assert_eq!(parse_invite_link("http://10.0.0.2:7878/invite/abc_DEF"), Some(("http://10.0.0.2:7878".into(), "abc_DEF".into())));
+        assert_eq!(parse_invite_link("nope"), None);
+    }
+}

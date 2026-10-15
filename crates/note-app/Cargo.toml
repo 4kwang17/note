@@ -1,0 +1,47 @@
+[package]
+name = "note-app"
+description = "Notes desktop app (egui)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "notes"
+path = "src/main.rs"
+
+[dependencies]
+note-core.workspace = true
+note-server.workspace = true
+
+anyhow.workspace = true
+arboard = "3"
+base64.workspace = true
+chrono.workspace = true
+directories = "6"
+eframe = { version = "0.36", features = ["persistence"] }
+egui = "0.36"
+egui_extras = { version = "0.36", features = ["image", "gif", "webp", "syntect"] }
+egui_material_icons = "0.8"
+futures-util = "0.3"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "multipart"] }
+rfd = "0.17"
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-tungstenite = { version = "0.27", features = ["rustls-tls-webpki-roots"] }
+tracing.workspace = true
+tracing-subscriber.workspace = true
+uuid.workspace = true
+webbrowser = "1"
+yrs.workspace = true
+iana-time-zone = "0.1"
+
+[dev-dependencies]
+egui_kittest = { version = "0.36", features = ["wgpu", "snapshot", "eframe"] }
+tempfile = "3"
+zip = { version = "8.6", default-features = false, features = ["deflate"] }

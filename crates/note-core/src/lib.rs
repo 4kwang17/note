@@ -1,0 +1,15 @@
+//! Shared model for Notes: page bodies (Yjs documents of blocks), formatted text,
+//! fractional ordering, and the pure rules both the server and the app rely on.
+
+pub mod api;
+pub mod calendar;
+pub mod doc;
+pub mod export;
+pub mod graph;
+pub mod health;
+pub mod icons;
+pub mod import;
+pub mod math;
+pub mod position;
+pub mod rich;
+pub mod tree;

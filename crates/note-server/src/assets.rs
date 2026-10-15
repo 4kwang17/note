@@ -1,0 +1,227 @@
+//! Uploaded images and files (stored under `data/assets/`), and profile pictures.
+
+use axum::body::Body;
+use axum::extract::multipart::MultipartError;
+use axum::extract::{Multipart, Path, State};
+use axum::http::{HeaderValue, StatusCode, header};
+use axum::response::Response;
+use axum::{Json, Router, routing};
+use note_core::api::{Asset, Id, MAX_UPLOAD_BYTES, User};
+use note_core::export::safe_name;
+use rusqlite::params;
+
+use crate::AppState;
+use crate::access::{require_edit, require_view};
+use crate::auth::{AuthUser, load_user};
+use crate::db::{self, id_str, optional};
+use crate::error::{ApiResult, AppError};
+
+pub fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/api/pages/{id}/assets", routing::post(upload))
+        .route("/api/assets/{id}", routing::get(download))
+        .route("/api/me/avatar", routing::post(upload_avatar))
+}
+
+const IMAGE_TYPES: [&str; 4] = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+/// Never stored: they could run as code when opened.
+const BLOCKED_EXTENSIONS: [&str; 8] = [".exe", ".bat", ".cmd", ".sh", ".js", ".html", ".htm", ".svg"];
+
+/// The image type of `data` by its magic bytes.
+pub fn sniff_image(data: &[u8]) -> Option<&'static str> {
+    if data.starts_with(&[0x89, b'P', b'N', b'G']) {
+        Some("image/png")
+    } else if data.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("image/jpeg")
+    } else if data.starts_with(b"GIF8") {
+        Some("image/gif")
+    } else if data.len() >= 12 && &data[..4] == b"RIFF" && &data[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else {
+        None
+    }
+}
+
+/// Rejects blocked names (also after sanitising: `evil.html.` → `evil.html`) and SVG.
+pub fn validate_upload(name: &str, declared: &str, size: usize) -> ApiResult<()> {
+    if size as u64 > MAX_UPLOAD_BYTES {
+        return Err(AppError::too_large("File is larger than 10 MB"));
+    }
+    let names = [name.to_lowercase(), safe_name(name).to_lowercase()];
+    let declared = declared.to_lowercase();
+    if names.iter().any(|n| BLOCKED_EXTENSIONS.iter().any(|ext| n.ends_with(ext))) || declared == "image/svg+xml" {
+        return Err(AppError::bad_request("This file type is not allowed"));
+    }
+    if declared.starts_with("image/") && !IMAGE_TYPES.contains(&declared.as_str()) {
+        return Err(AppError::bad_request("Unsupported image type"));
+    }
+    Ok(())
+}
+
+struct Upload {
+    name: String,
+    declared: String,
+    data: Vec<u8>,
+}
+
+/// A request past the body limit is refused like any file over the size limit.
+fn multipart_error(e: MultipartError) -> AppError {
+    if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
+        AppError::too_large("File is larger than 10 MB")
+    } else {
+        AppError::bad_request(e.to_string())
+    }
+}
+
+async fn read_file(mut form: Multipart) -> ApiResult<Upload> {
+    while let Some(field) = form.next_field().await.map_err(multipart_error)? {
+        if field.name() != Some("file") {
+            continue;
+        }
+        let name = field.file_name().unwrap_or("file").to_owned();
+        let declared = field.content_type().unwrap_or("application/octet-stream").to_owned();
+        let data = field.bytes().await.map_err(multipart_error)?;
+        return Ok(Upload { name, declared, data: data.to_vec() });
+    }
+    Err(AppError::bad_request("No file in the upload"))
+}
+
+/// Writes the file and its row; the file is removed again if the row can't be written.
+async fn store(st: &AppState, user: Id, workspace: Option<Id>, page: Option<Id>, up: Upload) -> ApiResult<Asset> {
+    validate_upload(&up.name, &up.declared, up.data.len())?;
+    let mime = sniff_image(&up.data).unwrap_or("application/octet-stream").to_owned();
+    let id = Id::new_v4();
+    let folder = match (workspace, page) {
+        (Some(ws), Some(p)) => format!("{ws}/{p}"),
+        _ => format!("users/{user}"),
+    };
+    let rel = format!("{folder}/{id}-{}", safe_name(&up.name));
+    let path = st.config.assets_dir().join(&rel);
+    if let Some(dir) = path.parent() {
+        tokio::fs::create_dir_all(dir).await?;
+    }
+    tokio::fs::write(&path, &up.data).await?;
+    let size = up.data.len() as u64;
+    let file_name = up.name.clone();
+    let mime2 = mime.clone();
+    let rel2 = rel.clone();
+    let saved = st
+        .db
+        .write(move |tx| {
+            tx.execute(
+                "INSERT INTO assets (id, workspace_id, page_id, path, file_name, mime, size, uploaded_by, created_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                params![id_str(id), workspace.map(id_str), page.map(id_str), rel2, file_name, mime2, size as i64, id_str(user), db::now_ts()],
+            )?;
+            Ok(())
+        })
+        .await;
+    if let Err(e) = saved {
+        let _ = tokio::fs::remove_file(&path).await;
+        return Err(e);
+    }
+    Ok(Asset { id, page_id: page, file_name: up.name, mime, size })
+}
+
+async fn upload(State(st): State<AppState>, user: AuthUser, Path(page): Path<Id>, form: Multipart) -> ApiResult<Json<Asset>> {
+    let u = user.clone();
+    let workspace = st
+        .db
+        .run(move |c| {
+            require_edit(c, u.id, &u.email, page)?;
+            Ok(c.query_row("SELECT workspace_id FROM pages WHERE id = ?", [id_str(page)], |r| db::get_id(r, "workspace_id"))?)
+        })
+        .await?;
+    let up = read_file(form).await?;
+    Ok(Json(store(&st, user.id, Some(workspace), Some(page), up).await?))
+}
+
+async fn upload_avatar(State(st): State<AppState>, user: AuthUser, form: Multipart) -> ApiResult<Json<User>> {
+    let up = read_file(form).await?;
+    if sniff_image(&up.data).is_none() {
+        return Err(AppError::bad_request("Use a PNG, JPEG, GIF or WebP picture"));
+    }
+    let asset = store(&st, user.id, None, None, up).await?;
+    let old = st
+        .db
+        .write(move |tx| {
+            let old: Option<String> = tx.query_row("SELECT avatar FROM users WHERE id = ?", [id_str(user.id)], |r| r.get(0))?;
+            tx.execute("UPDATE users SET avatar = ? WHERE id = ?", params![id_str(asset.id), id_str(user.id)])?;
+            let mut files = Vec::new();
+            if let Some(old) = old {
+                if let Some(path) = optional(tx.query_row("SELECT path FROM assets WHERE id = ?", [&old], |r| r.get::<_, String>(0)))? {
+                    files.push(path);
+                }
+                tx.execute("DELETE FROM assets WHERE id = ?", [&old])?;
+            }
+            Ok((files, load_user(tx, user.id)?))
+        })
+        .await?;
+    remove_files(&st, old.0).await;
+    let peers = st.db.run(move |c| crate::workspaces::peers_of(c, user.id)).await?;
+    st.hub.notify(peers.into_iter().chain([user.id]), note_core::api::Topic::Profile);
+    Ok(Json(old.1))
+}
+
+async fn download(State(st): State<AppState>, user: AuthUser, Path(id): Path<Id>) -> ApiResult<Response> {
+    let (path, file_name, mime) = st
+        .db
+        .run(move |c| {
+            let row: Option<(Option<Id>, String, String, String)> = optional(c.query_row(
+                "SELECT page_id, path, file_name, mime FROM assets WHERE id = ?",
+                [id_str(id)],
+                |r| Ok((db::get_opt_id(r, "page_id")?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            ))?;
+            let (page, path, name, mime) = row.ok_or_else(|| AppError::not_found("File not found"))?;
+            // Files without a page are profile pictures, which any signed-in user may see.
+            if let Some(page) = page {
+                require_view(c, user.id, &user.email, page).map_err(|_| AppError::not_found("File not found"))?;
+            }
+            Ok((path, name, mime))
+        })
+        .await?;
+    let data = tokio::fs::read(st.config.assets_dir().join(&path)).await.map_err(|_| AppError::not_found("File not found"))?;
+    let mut res = Response::new(Body::from(data));
+    let headers = res.headers_mut();
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_str(&mime).unwrap_or(HeaderValue::from_static("application/octet-stream")));
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, max-age=300"));
+    headers.insert("X-Content-Type-Options", HeaderValue::from_static("nosniff"));
+    let disposition = crate::export_api::content_disposition(if mime.starts_with("image/") { "inline" } else { "attachment" }, &file_name);
+    if let Ok(v) = HeaderValue::from_str(&disposition) {
+        headers.insert(header::CONTENT_DISPOSITION, v);
+    }
+    Ok(res)
+}
+
+/// Deletes stored files (after their rows are gone); failures are only logged.
+pub async fn remove_files(st: &AppState, paths: Vec<String>) {
+    let root = st.config.assets_dir();
+    for rel in paths {
+        // Stored names never hold a `/`, but `..` inside one (`v1..2.txt`) is just a name.
+        if rel.split('/').any(|part| part == "..") {
+            continue;
+        }
+        if let Err(e) = tokio::fs::remove_file(root.join(&rel)).await
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!("could not remove {rel}: {e}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn upload_rules() {
+        assert!(validate_upload("a.png", "image/png", 10).is_ok());
+        assert!(validate_upload("evil.html.", "text/html", 10).is_err());
+        assert!(validate_upload("x.svg", "image/svg+xml", 10).is_err());
+        assert!(validate_upload("x.bmp", "image/bmp", 10).is_err());
+        assert!(validate_upload("big.bin", "application/octet-stream", 11 * 1024 * 1024).is_err());
+        assert_eq!(sniff_image(b"\x89PNG\r\n"), Some("image/png"));
+        assert_eq!(sniff_image(b"RIFF\0\0\0\0WEBPVP8"), Some("image/webp"));
+        assert_eq!(sniff_image(b"hello"), None);
+    }
+}

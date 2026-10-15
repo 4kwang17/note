@@ -1,0 +1,42 @@
+[package]
+name = "note-server"
+description = "Notes server: accounts, workspaces, pages, live document sync, search, files and export"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "note-server"
+path = "src/main.rs"
+
+[dependencies]
+note-core.workspace = true
+
+anyhow.workspace = true
+argon2 = "0.5"
+axum = { version = "0.8", features = ["ws", "multipart"] }
+base64.workspace = true
+chrono.workspace = true
+futures-util = "0.3"
+mime_guess = "2"
+r2d2 = "0.8"
+r2d2_sqlite = "0.35"
+rand = "0.9"
+rusqlite = { version = "0.40", features = ["bundled"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"
+thiserror.workspace = true
+tokio.workspace = true
+tower-http = { version = "0.6", features = ["trace", "limit"] }
+tracing.workspace = true
+tracing-subscriber.workspace = true
+uuid.workspace = true
+yrs.workspace = true
+zip = { version = "8.6", default-features = false, features = ["deflate"] }
+chrono-tz = "0.10"
+
+[dev-dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "multipart"] }
+tempfile = "3"
+tokio-tungstenite = "0.27"

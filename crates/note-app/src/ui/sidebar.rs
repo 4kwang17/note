@@ -1,0 +1,652 @@
+//! The sidebar: workspace switcher, navigation, and the page tree in sections (Favorites,
+//! Public, Private, Shared with me, Trash) with drag and drop.
+
+use egui::{Align, Align2, CornerRadius, Id as EguiId, Key, Layout, Rect, RichText, Sense, Stroke, TextEdit, Ui, pos2, vec2};
+use egui_material_icons::MaterialIcon;
+use egui_material_icons::icons::*;
+use note_core::api::{CreateWorkspace, Id, Workspace};
+use note_core::tree::{DropPlacement, TreeNode, can_drag_page, can_drop_on_parent, can_trash_page, compute_drop, move_into_shared_target};
+
+use crate::app::{Route, State};
+use crate::theme::{Palette, bold, font};
+use crate::ui::emoji::{IconPick, page_icon_popup};
+use crate::ui::{Confirm, widgets};
+
+const ROW: f32 = 28.0;
+const INDENT: f32 = 14.0;
+
+#[derive(Default)]
+pub struct SidebarState {
+    pub renaming: Option<(Id, String)>,
+    pub drag: Option<Id>,
+    drop: Option<(Id, DropPlacement)>,
+    pub new_workspace: Option<String>,
+    pub join: Option<String>,
+    pub icon_for: Option<Id>,
+}
+
+pub fn show(ui: &mut Ui, st: &mut State) {
+    let p = st.palette;
+    ui.spacing_mut().item_spacing.y = 1.0;
+    workspace_switcher(ui, st);
+    ui.add_space(6.0);
+    nav_row(ui, st, ICON_SEARCH, "Search", Some("⌘K"), false, |st| st.ui.search = Some(crate::ui::search::Search::new(st)));
+    nav_row(ui, st, ICON_CALENDAR_MONTH, "Calendar", None, st.route == Route::Calendar, |st| st.navigate(Route::Calendar));
+    nav_row(ui, st, ICON_HUB, "Graph", None, st.route == Route::Graph, |st| st.navigate(Route::Graph));
+    nav_row(ui, st, ICON_FAVORITE, "Health", None, st.route == Route::Health, |st| st.navigate(Route::Health));
+    nav_row(ui, st, ICON_SETTINGS, "Settings", None, st.route == Route::Settings, |st| st.navigate(Route::Settings));
+    ui.add_space(10.0);
+
+    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 1.0;
+        if !st.tree_loaded {
+            ui.add_space(12.0);
+            ui.spinner();
+            return;
+        }
+        // Favorites.
+        let favorites: Vec<Id> = st.tree.favorites.iter().copied().filter(|id| st.pages.get(id).is_some_and(|p| p.is_live())).collect();
+        if !favorites.is_empty() && section(ui, st, "Favorites", None) {
+            for id in favorites {
+                if let Some(node) = node_of(st, id) {
+                    tree_row(ui, st, &node, 0, "fav");
+                }
+            }
+        }
+        let groups = st.groups.clone();
+        if !groups.public_roots.is_empty() && section(ui, st, "Public", Some("Pages you shared")) {
+            for n in &groups.public_roots {
+                tree_row(ui, st, n, 0, "pub");
+            }
+        }
+        let can_create = st.can_edit_workspace();
+        let add_private = can_create.then_some(ICON_ADD);
+        if section_with_add(ui, st, "Private", add_private) {
+            for n in &groups.private_roots {
+                tree_row(ui, st, n, 0, "priv");
+            }
+            if groups.private_roots.is_empty() {
+                ui.label(RichText::new("    No pages yet").size(12.5).color(p.faint));
+            }
+            if can_create {
+                let r = plain_row(ui, &p, ICON_ADD, "New page", false);
+                if r.clicked() {
+                    st.create_page(None, true);
+                }
+            }
+        }
+        if !groups.shared_with_me.is_empty() && section(ui, st, "Shared with me", None) {
+            for s in &groups.shared_with_me {
+                let resp = tree_row(ui, st, &s.node, 0, "shared");
+                if let Some(by) = &s.shared_by {
+                    resp.on_hover_text(format!("Shared by {by}"));
+                }
+            }
+        }
+        ui.add_space(12.0);
+        trash_section(ui, st, &groups.trash);
+        ui.add_space(40.0);
+    });
+
+    finish_drag(ui, st);
+    rename_commit(ui, st);
+    workspace_dialogs(ui, st);
+}
+
+fn node_of(st: &State, id: Id) -> Option<TreeNode> {
+    let page = st.pages.get(&id)?.clone();
+    let mut children: Vec<&note_core::api::Page> = st.pages.values().filter(|p| p.parent_id == Some(id) && p.is_live()).collect();
+    children.sort_by(|a, b| note_core::tree::compare_pages(a, b));
+    Some(TreeNode { page, children: children.into_iter().filter_map(|c| node_of(st, c.id)).collect() })
+}
+
+fn section(ui: &mut Ui, st: &mut State, title: &str, _tip: Option<&str>) -> bool {
+    section_with_add(ui, st, title, None)
+}
+
+/// A collapsible section header; returns whether it's open.
+fn section_with_add(ui: &mut Ui, st: &mut State, title: &str, add: Option<MaterialIcon>) -> bool {
+    let p = st.palette;
+    let open = !st.prefs.collapsed_sections.contains(title);
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::CollapsingHeader, true, title));
+    if resp.hovered() {
+        ui.painter().rect_filled(rect, CornerRadius::same(5), p.hover);
+    }
+    ui.painter().text(pos2(rect.left() + 6.0, rect.center().y), Align2::LEFT_CENTER, title, font(12.0), p.muted);
+    if resp.hovered() {
+        let glyph = if open { ICON_EXPAND_MORE } else { ICON_CHEVRON_RIGHT };
+        let x = rect.left() + 12.0 + ui.painter().layout_no_wrap(title.to_owned(), font(12.0), p.muted).size().x;
+        ui.painter().text(pos2(x, rect.center().y), Align2::LEFT_CENTER, glyph.codepoint, egui::FontId::new(16.0, glyph.font_family()), p.muted);
+    }
+    let mut add_clicked = false;
+    if let Some(icon) = add
+        && (resp.hovered() || ui.rect_contains_pointer(rect))
+    {
+        let r = Rect::from_center_size(pos2(rect.right() - 14.0, rect.center().y), vec2(22.0, 22.0));
+        let b = ui.interact(r, EguiId::new(("section-add", title)), Sense::click()).on_hover_text("New page");
+        if b.hovered() {
+            ui.painter().rect_filled(r, CornerRadius::same(4), p.hover);
+        }
+        ui.painter().text(r.center(), Align2::CENTER_CENTER, icon.codepoint, egui::FontId::new(17.0, icon.font_family()), p.muted);
+        add_clicked = b.clicked();
+    }
+    if add_clicked {
+        st.create_page(None, true);
+    } else if resp.clicked() {
+        if open {
+            st.prefs.collapsed_sections.insert(title.to_owned());
+        } else {
+            st.prefs.collapsed_sections.remove(title);
+        }
+        st.prefs.save();
+    }
+    open
+}
+
+fn plain_row(ui: &mut Ui, p: &Palette, icon: MaterialIcon, label: &str, active: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+    if active {
+        ui.painter().rect_filled(rect, CornerRadius::same(5), p.selected);
+    } else if resp.hovered() {
+        ui.painter().rect_filled(rect, CornerRadius::same(5), p.hover);
+    }
+    ui.painter().text(pos2(rect.left() + 16.0, rect.center().y), Align2::CENTER_CENTER, icon.codepoint, egui::FontId::new(18.0, icon.font_family()), p.muted);
+    ui.painter().text(pos2(rect.left() + 32.0, rect.center().y), Align2::LEFT_CENTER, label, font(14.0), if active { p.text } else { p.text.gamma_multiply(0.9) });
+    resp
+}
+
+fn nav_row(ui: &mut Ui, st: &mut State, icon: MaterialIcon, label: &str, shortcut: Option<&str>, active: bool, action: impl FnOnce(&mut State)) {
+    let p = st.palette;
+    let resp = plain_row(ui, &p, icon, label, active);
+    if let Some(s) = shortcut
+        && resp.hovered()
+    {
+        ui.painter().text(pos2(resp.rect.right() - 8.0, resp.rect.center().y), Align2::RIGHT_CENTER, s, font(11.5), p.faint);
+    }
+    if resp.clicked() {
+        action(st);
+    }
+}
+
+fn workspace_switcher(ui: &mut Ui, st: &mut State) {
+    let p = st.palette;
+    let ws = st.current_workspace().cloned();
+    let name = ws.as_ref().map(|w| w.name.clone()).unwrap_or_else(|| "No workspace".into());
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
+    if resp.hovered() {
+        ui.painter().rect_filled(rect, CornerRadius::same(6), p.hover);
+    }
+    let icon = ws.as_ref().and_then(|w| w.icon.clone()).unwrap_or_else(|| name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default());
+    let badge = Rect::from_center_size(pos2(rect.left() + 16.0, rect.center().y), vec2(22.0, 22.0));
+    ui.painter().rect_filled(badge, CornerRadius::same(5), if p.dark { p.hover.gamma_multiply(2.0) } else { egui::Color32::from_rgb(232, 232, 230) });
+    ui.painter().text(badge.center(), Align2::CENTER_CENTER, icon, font(13.0), p.text);
+    let title = crate::editor::view::truncate(&name, 22);
+    ui.painter().text(pos2(rect.left() + 34.0, rect.center().y), Align2::LEFT_CENTER, title, bold(14.0), p.text);
+    ui.painter().text(pos2(rect.right() - 10.0, rect.center().y), Align2::RIGHT_CENTER, ICON_UNFOLD_MORE.codepoint, egui::FontId::new(16.0, ICON_UNFOLD_MORE.font_family()), p.muted);
+
+    let workspaces: Vec<Workspace> = st.workspaces.clone();
+    let me = st.me.clone();
+    egui::Popup::menu(&resp).width(rect.width().max(240.0)).show(|ui| {
+        if let Some(me) = &me {
+            ui.label(RichText::new(&me.email).size(12.0).color(p.muted));
+            ui.add_space(4.0);
+        }
+        for w in &workspaces {
+            let label = format!("{}  {}", w.icon.clone().unwrap_or_else(|| "▪".into()), w.name);
+            let current = Some(w.id) == st.workspace;
+            if ui.selectable_label(current, label).clicked() {
+                st.switch_workspace(w.id);
+                ui.close();
+            }
+        }
+        ui.separator();
+        if ui.button("Create workspace").clicked() {
+            st.ui.sidebar.new_workspace = Some(String::new());
+            ui.close();
+        }
+        if ui.button("Join with an invite link").clicked() {
+            st.ui.sidebar.join = Some(String::new());
+            ui.close();
+        }
+        if st.can_edit_workspace() && ui.button("Import…").clicked() {
+            ui.close();
+            crate::ui::import::open(st, None);
+        }
+        ui.separator();
+        if ui.button("Settings").clicked() {
+            st.navigate(Route::Settings);
+            ui.close();
+        }
+        if ui.button("Sign out").clicked() {
+            st.sign_out();
+            ui.close();
+        }
+    });
+}
+
+/// One page in the tree, with its children when expanded. Returns the row's response.
+fn tree_row(ui: &mut Ui, st: &mut State, node: &TreeNode, depth: usize, section: &str) -> egui::Response {
+    let p = st.palette;
+    let page = &node.page;
+    let id = page.id;
+    let open = st.prefs.expanded.contains(&id);
+    let active = st.route == Route::Page(id);
+    let row_id = EguiId::new(("tree-row", section, id));
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click_and_drag());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, page.display_title()));
+    let me_email = st.me.as_ref().map(|m| m.email.clone()).unwrap_or_default();
+    let draggable = can_drag_page(id, &st.tree, &me_email);
+
+    // Background.
+    let dragging_this = st.ui.sidebar.drag == Some(id);
+    if active {
+        ui.painter().rect_filled(rect, CornerRadius::same(5), p.selected);
+    } else if resp.hovered() && st.ui.sidebar.drag.is_none() {
+        ui.painter().rect_filled(rect, CornerRadius::same(5), p.hover);
+    }
+    let x0 = rect.left() + 4.0 + depth as f32 * INDENT;
+
+    // The page icon; hovering the row turns it into the expand arrow (like Notion).
+    let arrow = Rect::from_center_size(pos2(x0 + 11.0, rect.center().y), vec2(20.0, 22.0));
+    let arrow_resp = ui.interact(arrow, row_id.with("arrow"), Sense::click());
+    let has_children = !node.children.is_empty();
+    if resp.hovered() || arrow_resp.hovered() {
+        if arrow_resp.hovered() {
+            ui.painter().rect_filled(arrow, CornerRadius::same(4), p.hover);
+        }
+        let glyph = if open { ICON_EXPAND_MORE } else { ICON_CHEVRON_RIGHT };
+        let c = if has_children { p.muted } else { p.faint };
+        ui.painter().text(arrow.center(), Align2::CENTER_CENTER, glyph.codepoint, egui::FontId::new(18.0, glyph.font_family()), c);
+    } else {
+        draw_icon(ui, page.icon.as_deref(), arrow.center(), &p);
+    }
+    if arrow_resp.clicked() {
+        if open {
+            st.prefs.expanded.remove(&id);
+        } else {
+            st.prefs.expanded.insert(id);
+        }
+        st.prefs.save();
+    }
+    let text_x = x0 + 26.0;
+
+    // Title, or the rename field.
+    let renaming = st.ui.sidebar.renaming.as_ref().is_some_and(|(r, _)| *r == id);
+    let actions_w = if resp.hovered() || st.ui.sidebar.icon_for == Some(id) { 50.0 } else { 0.0 };
+    if renaming {
+        let r = Rect::from_min_max(pos2(text_x - 2.0, rect.top() + 2.0), pos2(rect.right() - 4.0, rect.bottom() - 2.0));
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r));
+        if let Some((_, text)) = &mut st.ui.sidebar.renaming {
+            let te = child.add(TextEdit::singleline(text).desired_width(r.width()).margin(egui::Margin::symmetric(4, 2)));
+            // Enter or clicking elsewhere saves; the field takes focus when renaming starts.
+            if te.lost_focus() {
+                child.ctx().data_mut(|d| d.insert_temp(EguiId::new("rename-commit"), true));
+            } else if !te.has_focus() {
+                te.request_focus();
+            }
+        }
+    } else {
+        let max_w = rect.right() - text_x - actions_w - 6.0;
+        let mut title = page.display_title().to_owned();
+        let shared_icon = section == "pub" && depth == 0;
+        let galley = ui.painter().layout_no_wrap(title.clone(), font(14.0), p.text);
+        if galley.size().x > max_w {
+            while !title.is_empty() && ui.painter().layout_no_wrap(format!("{title}…"), font(14.0), p.text).size().x > max_w {
+                title.pop();
+            }
+            title.push('…');
+        }
+        let color = if page.title.is_empty() { p.muted } else { p.text };
+        ui.painter().text(pos2(text_x, rect.center().y), Align2::LEFT_CENTER, title, font(14.0), color);
+        if shared_icon && actions_w == 0.0 {
+            ui.painter().text(pos2(rect.right() - 10.0, rect.center().y), Align2::RIGHT_CENTER, ICON_GROUP.codepoint, egui::FontId::new(15.0, ICON_GROUP.font_family()), p.faint);
+        }
+    }
+
+    // Hover actions: ⋯ menu and ＋ sub-page.
+    let can_edit = page.access.can_edit();
+    let mut menu_resp = None;
+    if actions_w > 0.0 && !renaming {
+        let more = Rect::from_center_size(pos2(rect.right() - 36.0, rect.center().y), vec2(22.0, 22.0));
+        let add = Rect::from_center_size(pos2(rect.right() - 12.0, rect.center().y), vec2(22.0, 22.0));
+        let more_resp = ui.interact(more, row_id.with("more"), Sense::click()).on_hover_text("Delete, rename, share and more");
+        if more_resp.hovered() {
+            ui.painter().rect_filled(more, CornerRadius::same(4), p.hover);
+        }
+        ui.painter().text(more.center(), Align2::CENTER_CENTER, ICON_MORE_HORIZ.codepoint, egui::FontId::new(17.0, ICON_MORE_HORIZ.font_family()), p.muted);
+        if can_edit {
+            let add_resp = ui.interact(add, row_id.with("add"), Sense::click()).on_hover_text("Add a page inside");
+            if add_resp.hovered() {
+                ui.painter().rect_filled(add, CornerRadius::same(4), p.hover);
+            }
+            ui.painter().text(add.center(), Align2::CENTER_CENTER, ICON_ADD.codepoint, egui::FontId::new(17.0, ICON_ADD.font_family()), p.muted);
+            if add_resp.clicked() {
+                st.create_page(Some(id), true);
+            }
+        }
+        menu_resp = Some(more_resp);
+    }
+
+    // Open on click; context menu on right click or ⋯.
+    if resp.clicked() && !renaming {
+        st.open_page(id);
+    }
+    if resp.double_clicked() && can_edit {
+        st.ui.sidebar.renaming = Some((id, page.title.clone()));
+    }
+    let menu_anchor = menu_resp.clone().unwrap_or_else(|| resp.clone());
+    if let Some(m) = &menu_resp {
+        egui::Popup::menu(m).width(220.0).show(|ui| page_menu(ui, st, id));
+    }
+    resp.context_menu(|ui| page_menu(ui, st, id));
+    let _ = menu_anchor;
+
+    // Icon picker opened from the menu.
+    if st.ui.sidebar.icon_for == Some(id) {
+        let anchor = ui.interact(rect, row_id.with("icon-anchor"), Sense::hover());
+        egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&anchor));
+        if let Some(pick) = page_icon_popup(&anchor, page.icon.is_some()) {
+            match pick {
+                IconPick::Set(icon) => st.set_icon(id, Some(icon)),
+                IconPick::Remove => st.set_icon(id, None),
+            }
+            st.ui.sidebar.icon_for = None;
+        } else if !egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&anchor)) {
+            st.ui.sidebar.icon_for = None;
+        }
+    }
+
+    // Drag and drop.
+    if resp.drag_started() && draggable && !renaming {
+        st.ui.sidebar.drag = Some(id);
+    }
+    if let Some(active_id) = st.ui.sidebar.drag
+        && active_id != id
+        && let Some(pos) = ui.ctx().pointer_hover_pos()
+        && rect.contains(pos)
+    {
+        let rel = (pos.y - rect.top()) / rect.height();
+        let placement = if rel < 0.25 {
+            DropPlacement::Before
+        } else if rel > 0.75 {
+            DropPlacement::After
+        } else {
+            DropPlacement::Inside
+        };
+        let target = compute_drop(&st.tree.pages, active_id, id, placement);
+        let ws = st.workspace.unwrap_or_default();
+        let allowed = target.as_ref().is_some_and(|(parent, _)| can_drop_on_parent(active_id, *parent, &st.tree, &me_email, ws, st.can_edit_workspace()));
+        if allowed {
+            let stroke = Stroke::new(2.0, p.selection.gamma_multiply(3.0));
+            match placement {
+                DropPlacement::Before => {
+                    ui.painter().hline(rect.left() + x0 - rect.left()..=rect.right(), rect.top(), stroke);
+                }
+                DropPlacement::After => {
+                    ui.painter().hline(rect.left() + x0 - rect.left()..=rect.right(), rect.bottom(), stroke);
+                }
+                DropPlacement::Inside => {
+                    ui.painter().rect_stroke(rect, CornerRadius::same(5), stroke, egui::StrokeKind::Inside);
+                }
+            }
+            st.ui.sidebar.drop = Some((id, placement));
+        } else {
+            st.ui.sidebar.drop = None;
+        }
+    }
+    if dragging_this {
+        ui.painter().rect_filled(rect, CornerRadius::same(5), p.hover);
+    }
+
+    if open && !node.children.is_empty() {
+        for child in &node.children {
+            tree_row(ui, st, child, depth + 1, section);
+        }
+    } else if open && node.children.is_empty() && depth < 8 {
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
+        ui.painter().text(pos2(r.left() + 4.0 + (depth + 1) as f32 * INDENT + 26.0, r.center().y), Align2::LEFT_CENTER, "No pages inside", font(12.5), p.faint);
+    }
+    resp
+}
+
+fn draw_icon(ui: &Ui, icon: Option<&str>, center: egui::Pos2, p: &Palette) {
+    match icon {
+        Some(i) if i.starts_with("ms:") => {
+            let glyph = crate::ui::icons::symbol(&i[3..]).unwrap_or(ICON_DESCRIPTION.codepoint);
+            ui.painter().text(center, Align2::CENTER_CENTER, glyph, egui::FontId::new(17.0, ICON_DESCRIPTION.font_family()), p.muted);
+        }
+        Some(e) => {
+            ui.painter().text(center, Align2::CENTER_CENTER, e, font(15.0), p.text);
+        }
+        None => {
+            ui.painter().text(center, Align2::CENTER_CENTER, ICON_DESCRIPTION.codepoint, egui::FontId::new(17.0, ICON_DESCRIPTION.font_family()), p.muted);
+        }
+    }
+}
+
+/// The ⋯ / right-click menu of a page.
+fn page_menu(ui: &mut Ui, st: &mut State, id: Id) {
+    let Some(page) = st.pages.get(&id).cloned() else { return };
+    let me_email = st.me.as_ref().map(|m| m.email.clone()).unwrap_or_default();
+    let can_edit = page.access.can_edit();
+    ui.set_min_width(200.0);
+    let fav = st.is_favorite(id);
+    if ui.button(if fav { "Remove from favorites" } else { "Add to favorites" }).clicked() {
+        st.set_favorite(id, !fav);
+        ui.close();
+    }
+    if can_edit {
+        if ui.button("Rename").clicked() {
+            st.ui.sidebar.renaming = Some((id, page.title.clone()));
+            ui.close();
+        }
+        if ui.button("Change icon").clicked() {
+            st.ui.sidebar.icon_for = Some(id);
+            ui.close();
+        }
+        if ui.button("Add a page inside").clicked() {
+            st.create_page(Some(id), true);
+            ui.close();
+        }
+        if ui.button("Import into this page…").clicked() {
+            crate::ui::import::open(st, Some(id));
+            ui.close();
+        }
+    }
+    if ui.button("Share…").clicked() {
+        st.ui.share = Some(crate::ui::share::ShareDialog::new(st, id));
+        ui.close();
+    }
+    ui.separator();
+    if ui.button("Export as Markdown").clicked() {
+        crate::ui::page::export(st, Some(id), note_core::api::ExportScope::Page);
+        ui.close();
+    }
+    if ui.button("Export with sub-pages").clicked() {
+        crate::ui::page::export(st, Some(id), note_core::api::ExportScope::Tree);
+        ui.close();
+    }
+    if can_trash_page(id, &st.tree, &me_email) {
+        ui.separator();
+        if ui.button(RichText::new("Move to trash").color(st.palette.danger)).clicked() {
+            st.trash_page(id);
+            ui.close();
+        }
+    }
+}
+
+fn trash_section(ui: &mut Ui, st: &mut State, trash: &[note_core::api::Page]) {
+    let p = st.palette;
+    let open = !st.prefs.collapsed_sections.contains("Trash");
+    let resp = plain_row(ui, &p, ICON_DELETE, &format!("Trash{}", if trash.is_empty() { String::new() } else { format!(" ({})", trash.len()) }), false);
+    if resp.clicked() {
+        if open {
+            st.prefs.collapsed_sections.insert("Trash".into());
+        } else {
+            st.prefs.collapsed_sections.remove("Trash");
+        }
+        st.prefs.save();
+    }
+    if !open {
+        return;
+    }
+    if trash.is_empty() {
+        ui.label(RichText::new("    Nothing in the trash").size(12.5).color(p.faint));
+        return;
+    }
+    for page in trash {
+        let id = page.id;
+        ui.horizontal(|ui| {
+            ui.add_space(14.0);
+            let title = crate::editor::view::truncate(page.display_title(), 20);
+            ui.label(RichText::new(title).color(p.muted).size(13.5));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if widgets::icon_button(ui, ICON_DELETE_FOREVER, "Delete forever", &p).clicked() {
+                    let title = page.display_title().to_owned();
+                    st.ui.confirm = Some(Confirm {
+                        title: "Delete forever?".into(),
+                        body: format!("\u{201c}{title}\u{201d} and its sub-pages and files will be gone for good."),
+                        confirm: "Delete forever".into(),
+                        danger: true,
+                        action: Box::new(move |st| st.delete_forever(id)),
+                    });
+                }
+                if widgets::icon_button(ui, ICON_RESTORE, "Restore", &p).clicked() {
+                    st.restore_page(id);
+                }
+            });
+        });
+    }
+}
+
+fn finish_drag(ui: &mut Ui, st: &mut State) {
+    let Some(active) = st.ui.sidebar.drag else { return };
+    ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+    if let Some(pos) = ui.ctx().pointer_hover_pos() {
+        let title = st.page_title(active);
+        egui::Area::new(EguiId::new("tree-drag-ghost")).order(egui::Order::Tooltip).fixed_pos(pos + vec2(12.0, 4.0)).show(ui.ctx(), |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                ui.label(title);
+            });
+        });
+    }
+    if ui.input(|i| i.pointer.primary_down()) {
+        return;
+    }
+    st.ui.sidebar.drag = None;
+    let Some((over, placement)) = st.ui.sidebar.drop.take() else { return };
+    let Some((parent, position)) = compute_drop(&st.tree.pages, active, over, placement) else { return };
+    let me_email = st.me.as_ref().map(|m| m.email.clone()).unwrap_or_default();
+    match move_into_shared_target(active, parent, &st.tree, &me_email) {
+        Some(root) => {
+            let title = st.page_title(active);
+            st.ui.confirm = Some(Confirm {
+                title: "Move into a shared page?".into(),
+                body: format!("People with access to \u{201c}{root}\u{201d} will be able to see \u{201c}{title}\u{201d}."),
+                confirm: "Move".into(),
+                danger: false,
+                action: Box::new(move |st| st.move_page(active, parent, position)),
+            });
+        }
+        None => st.move_page(active, parent, position),
+    }
+}
+
+fn rename_commit(ui: &mut Ui, st: &mut State) {
+    let commit = ui.ctx().data_mut(|d| d.remove_temp::<bool>(EguiId::new("rename-commit"))).unwrap_or(false);
+    // Escape cancels (the field lost focus to it, which would otherwise save).
+    if st.ui.sidebar.renaming.is_some() && ui.input(|i| i.key_pressed(Key::Escape)) {
+        st.ui.sidebar.renaming = None;
+        return;
+    }
+    if commit && let Some((id, title)) = st.ui.sidebar.renaming.take() {
+        st.set_title(id, title.trim().to_owned());
+    }
+}
+
+fn workspace_dialogs(ui: &mut Ui, st: &mut State) {
+    let p = st.palette;
+    if let Some(name) = st.ui.sidebar.new_workspace.clone() {
+        let mut name = name;
+        let mut done: Option<bool> = None;
+        egui::Modal::new(EguiId::new("new-workspace")).show(ui.ctx(), |ui| {
+            ui.set_width(340.0);
+            ui.label(RichText::new("Create a workspace").font(bold(16.0)));
+            ui.add_space(8.0);
+            let r = ui.add(TextEdit::singleline(&mut name).hint_text("Workspace name").desired_width(f32::INFINITY));
+            let entered = widgets::dialog_field_focus(ui, &r);
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.button("Create").clicked() || entered {
+                        done = Some(true);
+                    }
+                    if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                        done = Some(false);
+                    }
+                });
+            });
+        });
+        match done {
+            Some(true) if !name.trim().is_empty() => {
+                st.ui.sidebar.new_workspace = None;
+                let api = st.net.api.clone();
+                let body = CreateWorkspace { name: name.trim().to_owned(), icon: None };
+                st.net.spawn(async move { api.post::<_, Workspace>("/api/workspaces", &body).await }, |st, res| match res {
+                    Ok(w) => {
+                        st.workspaces.push(w.clone());
+                        st.switch_workspace(w.id);
+                    }
+                    Err(e) => st.fail(e),
+                });
+            }
+            Some(false) => st.ui.sidebar.new_workspace = None,
+            _ => st.ui.sidebar.new_workspace = Some(name),
+        }
+    }
+    if let Some(link) = st.ui.sidebar.join.clone() {
+        let mut link = link;
+        let mut done: Option<bool> = None;
+        egui::Modal::new(EguiId::new("join-workspace")).show(ui.ctx(), |ui| {
+            ui.set_width(380.0);
+            ui.label(RichText::new("Join a workspace").font(bold(16.0)));
+            ui.label(RichText::new("Paste the invite link someone sent you.").color(p.muted));
+            ui.add_space(8.0);
+            let r = ui.add(TextEdit::singleline(&mut link).hint_text("http://…/invite/…").desired_width(f32::INFINITY));
+            let entered = widgets::dialog_field_focus(ui, &r);
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.button("Join").clicked() || entered {
+                        done = Some(true);
+                    }
+                    if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                        done = Some(false);
+                    }
+                });
+            });
+        });
+        match done {
+            Some(true) => {
+                st.ui.sidebar.join = None;
+                let token = crate::ui::welcome::parse_invite_link(&link).map(|(_, t)| t).unwrap_or_else(|| link.trim().to_owned());
+                let api = st.net.api.clone();
+                st.net.spawn(async move { api.post::<_, Workspace>(&format!("/api/invites/{token}/accept"), &()).await }, |st, res| match res {
+                    Ok(w) => {
+                        if !st.workspaces.iter().any(|x| x.id == w.id) {
+                            st.workspaces.push(w.clone());
+                        }
+                        st.toast(format!("Joined {}", w.name));
+                        st.switch_workspace(w.id);
+                    }
+                    Err(e) => st.fail(e),
+                });
+            }
+            Some(false) => st.ui.sidebar.join = None,
+            None => st.ui.sidebar.join = Some(link),
+        }
+    }
+}
+

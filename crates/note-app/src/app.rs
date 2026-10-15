@@ -1,0 +1,981 @@
+//! The app's state and the actions that change it.
+
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+use note_core::api::{
+    Access, CreatePage, Id, Me, Member, MovePage, Page, PageDetail, PageTree, Role, ServerMsg, SetFavorite, Topic, UpdatePage, User, Workspace,
+};
+use note_core::tree::{PageGroups, group_pages};
+
+use crate::editor::PageEditor;
+use crate::net::{ApiErr, LiveStatus, Net};
+use crate::prefs::{Prefs, ServerChoice};
+use crate::theme::{self, Palette, ThemePref};
+use crate::ui;
+
+/// Where the main area is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Route {
+    /// Nothing open yet (or the open page went away).
+    Home,
+    Page(Id),
+    Calendar,
+    Graph,
+    Health,
+    Settings,
+}
+
+pub enum Phase {
+    /// Choosing a server, signing in or creating an account.
+    Welcome(Box<ui::welcome::Welcome>),
+    /// Signed in, loading the first data.
+    Loading,
+    Ready,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ToastKind {
+    Info,
+    Error,
+}
+
+/// What a toast's button does.
+pub type ToastAction = Box<dyn FnOnce(&mut State)>;
+
+pub struct Toast {
+    pub text: String,
+    pub kind: ToastKind,
+    pub at: Instant,
+    /// A button (e.g. "Undo") and what it does.
+    pub action: Option<(String, ToastAction)>,
+}
+
+/// The built-in server, when the app runs one.
+pub struct Local {
+    pub running: Option<note_server::Running>,
+    pub addr: std::net::SocketAddr,
+}
+
+pub struct State {
+    pub net: Net,
+    pub prefs: Prefs,
+    pub palette: Palette,
+    pub phase: Phase,
+    pub local: Option<Local>,
+    pub me: Option<User>,
+    pub workspaces: Vec<Workspace>,
+    pub workspace: Option<Id>,
+    pub tree: PageTree,
+    pub pages: HashMap<Id, Page>,
+    pub groups: PageGroups,
+    pub members: Vec<Member>,
+    pub tree_loaded: bool,
+    /// The latest page-tree request, and whether its answer should open the start page.
+    tree_request: (u64, bool),
+    pub route: Route,
+    back: Vec<Route>,
+    forward: Vec<Route>,
+    pub live: LiveStatus,
+    pub connection: Option<u64>,
+    pub editor: Option<PageEditor>,
+    pub detail: Option<PageDetail>,
+    pub toasts: Vec<Toast>,
+    pub ui: ui::UiState,
+    /// Pending title saves: page → (title, when to send).
+    title_saves: HashMap<Id, (String, Instant)>,
+    /// Titles typed here that a refetched tree must not undo yet: page → (title, until).
+    title_overlay: HashMap<Id, (String, Option<Instant>)>,
+    /// Debounced refetches by topic.
+    refetch: HashMap<Topic, Instant>,
+    /// When the server last answered a ping (everything sent before it was applied).
+    pong_at: Option<Instant>,
+}
+
+impl State {
+    pub fn new(ctx: egui::Context, prefs: Prefs) -> State {
+        let dark = Self::dark_for(&ctx, prefs.theme);
+        let palette = Palette::new(dark, prefs.accent);
+        State {
+            net: Net::new(ctx),
+            prefs,
+            palette,
+            phase: Phase::Loading,
+            local: None,
+            me: None,
+            workspaces: Vec::new(),
+            workspace: None,
+            tree: PageTree::default(),
+            pages: HashMap::new(),
+            groups: PageGroups::default(),
+            members: Vec::new(),
+            tree_loaded: false,
+            tree_request: (0, false),
+            route: Route::Home,
+            back: Vec::new(),
+            forward: Vec::new(),
+            live: LiveStatus::Offline,
+            connection: None,
+            editor: None,
+            detail: None,
+            toasts: Vec::new(),
+            ui: ui::UiState::default(),
+            title_saves: HashMap::new(),
+            title_overlay: HashMap::new(),
+            refetch: HashMap::new(),
+            pong_at: None,
+        }
+    }
+
+    fn dark_for(ctx: &egui::Context, pref: ThemePref) -> bool {
+        match pref {
+            ThemePref::Light => false,
+            ThemePref::Dark => true,
+            ThemePref::System => ctx.system_theme().unwrap_or(egui::Theme::Light) == egui::Theme::Dark,
+        }
+    }
+
+    pub fn ctx(&self) -> egui::Context {
+        self.net.ctx().clone()
+    }
+
+    /// Re-derives the palette and egui visuals from the preferences and the OS theme.
+    pub fn apply_theme(&mut self) {
+        let ctx = self.ctx();
+        let dark = Self::dark_for(&ctx, self.prefs.theme);
+        self.palette = Palette::new(dark, self.prefs.accent);
+        // The palette decides light or dark, so both egui themes get its visuals.
+        let visuals = theme::visuals(&self.palette);
+        ctx.set_visuals_of(egui::Theme::Light, visuals.clone());
+        ctx.set_visuals_of(egui::Theme::Dark, visuals);
+        ctx.set_theme(if dark { egui::Theme::Dark } else { egui::Theme::Light });
+        ctx.set_zoom_factor(self.prefs.zoom.clamp(0.6, 2.0));
+    }
+
+    // -----------------------------------------------------------------------
+    // Messages
+    // -----------------------------------------------------------------------
+
+    pub fn toast(&mut self, text: impl Into<String>) {
+        self.toasts.push(Toast { text: text.into(), kind: ToastKind::Info, at: Instant::now(), action: None });
+    }
+
+    pub fn error(&mut self, text: impl Into<String>) {
+        self.toasts.push(Toast { text: text.into(), kind: ToastKind::Error, at: Instant::now(), action: None });
+    }
+
+    pub fn toast_with_action(&mut self, text: impl Into<String>, label: &str, action: impl FnOnce(&mut State) + 'static) {
+        self.toasts.push(Toast { text: text.into(), kind: ToastKind::Info, at: Instant::now(), action: Some((label.into(), Box::new(action))) });
+    }
+
+    /// Shows a failed request, or signs out when the session ended.
+    pub fn fail(&mut self, e: ApiErr) {
+        if e.status == 401 && self.me.is_some() {
+            self.on_session_expired();
+        } else {
+            self.error(e.message);
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Start-up and sessions
+    // -----------------------------------------------------------------------
+
+    /// Picks up where the last run ended.
+    pub fn boot(&mut self) {
+        self.apply_theme();
+        match self.prefs.server.clone() {
+            ServerChoice::Unset => self.phase = Phase::Welcome(Box::new(ui::welcome::Welcome::start())),
+            ServerChoice::Local => match self.start_local() {
+                Ok(()) => self.resume(),
+                Err(e) => {
+                    self.phase = Phase::Welcome(Box::new(ui::welcome::Welcome::start()));
+                    self.error(format!("Couldn't start the built-in server: {e}"));
+                }
+            },
+            ServerChoice::Remote { url } => {
+                self.net.api.set_base(&url);
+                self.resume();
+            }
+        }
+    }
+
+    /// With a saved token, signs straight in; otherwise shows the sign-in form.
+    fn resume(&mut self) {
+        match self.prefs.token.clone() {
+            Some(token) => {
+                self.net.api.set_token(Some(token));
+                self.phase = Phase::Loading;
+                let api = self.net.api.clone();
+                self.net.spawn(async move { api.get::<Me>("/api/me").await }, |st, res| match res {
+                    Ok(me) => st.signed_in(me),
+                    Err(e) if e.status == 0 => {
+                        st.phase = Phase::Welcome(Box::new(ui::welcome::Welcome::sign_in(st.prefs.email.clone().unwrap_or_default())));
+                        st.error(format!("{} — check that the server is running.", e.message));
+                    }
+                    Err(_) => {
+                        st.prefs.token = None;
+                        st.prefs.save();
+                        st.phase = Phase::Welcome(Box::new(ui::welcome::Welcome::sign_in(st.prefs.email.clone().unwrap_or_default())));
+                    }
+                });
+            }
+            None => self.phase = Phase::Welcome(Box::new(ui::welcome::Welcome::sign_in(self.prefs.email.clone().unwrap_or_default()))),
+        }
+    }
+
+    /// Starts the built-in server (once) and points the client at it.
+    pub fn start_local(&mut self) -> anyhow::Result<()> {
+        if let Some(local) = &self.local {
+            self.net.api.set_base(&format!("http://{}", local.addr));
+            return Ok(());
+        }
+        let mut config = note_server::Config::new(crate::prefs::local_data_dir());
+        let ip = if self.prefs.local_network { [0, 0, 0, 0] } else { [127, 0, 0, 1] };
+        // Reachable from the network: only people with an invite may create accounts.
+        config.open_signup = !self.prefs.local_network;
+        config.bind = std::net::SocketAddr::from((ip, self.prefs.local_port));
+        let rt = self.net.rt.clone();
+        // The preferred port may be taken (e.g. another copy of the app): fall back to any.
+        let running = match rt.block_on(note_server::start(config.clone())) {
+            Ok(r) => r,
+            Err(_) => {
+                config.bind.set_port(0);
+                rt.block_on(note_server::start(config))?
+            }
+        };
+        let addr = running.addr;
+        let connect = if addr.ip().is_unspecified() { std::net::SocketAddr::from(([127, 0, 0, 1], addr.port())) } else { addr };
+        self.net.api.set_base(&format!("http://{connect}"));
+        self.local = Some(Local { running: Some(running), addr });
+        Ok(())
+    }
+
+    /// After signing in or creating an account.
+    pub fn signed_in(&mut self, me: Me) {
+        self.prefs.email = Some(me.user.email.clone());
+        self.prefs.token = self.net.api.token();
+        self.prefs.save();
+        self.me = Some(me.user);
+        self.workspaces = me.workspaces;
+        self.phase = Phase::Ready;
+        self.net.connect_live();
+        let ws = self
+            .prefs
+            .last_workspace
+            .filter(|id| self.workspaces.iter().any(|w| w.id == *id))
+            .or_else(|| self.workspaces.first().map(|w| w.id));
+        if let Some(ws) = ws {
+            self.switch_workspace(ws);
+        }
+    }
+
+    pub fn sign_out(&mut self) {
+        let api = self.net.api.clone();
+        self.net.spawn(async move { api.post::<_, ()>("/api/auth/logout", &()).await }, |_, _| {});
+        self.clear_session();
+        self.phase = Phase::Welcome(Box::new(ui::welcome::Welcome::sign_in(self.prefs.email.clone().unwrap_or_default())));
+    }
+
+    fn clear_session(&mut self) {
+        self.close_editor();
+        self.net.disconnect_live();
+        self.net.api.set_token(None);
+        self.prefs.token = None;
+        self.prefs.save();
+        self.me = None;
+        self.workspaces.clear();
+        self.workspace = None;
+        self.tree = PageTree::default();
+        self.pages.clear();
+        self.groups = PageGroups::default();
+        self.route = Route::Home;
+        self.back.clear();
+        self.forward.clear();
+        self.ui = ui::UiState::default();
+    }
+
+    pub fn on_session_expired(&mut self) {
+        if self.me.is_none() {
+            return;
+        }
+        self.clear_session();
+        self.phase = Phase::Welcome(Box::new(ui::welcome::Welcome::sign_in(self.prefs.email.clone().unwrap_or_default())));
+        self.error("Your session ended. Please sign in again.");
+    }
+
+    /// Leaves the current server (to pick another).
+    pub fn change_server(&mut self) {
+        self.clear_session();
+        self.prefs.server = ServerChoice::Unset;
+        self.prefs.save();
+        self.phase = Phase::Welcome(Box::new(ui::welcome::Welcome::start()));
+    }
+
+    // -----------------------------------------------------------------------
+    // Workspaces and the page tree
+    // -----------------------------------------------------------------------
+
+    pub fn current_workspace(&self) -> Option<&Workspace> {
+        self.workspaces.iter().find(|w| Some(w.id) == self.workspace)
+    }
+
+    pub fn role(&self) -> Option<Role> {
+        self.current_workspace().map(|w| w.role)
+    }
+
+    pub fn can_edit_workspace(&self) -> bool {
+        self.role().is_some_and(Role::can_edit)
+    }
+
+    pub fn switch_workspace(&mut self, id: Id) {
+        if self.workspace == Some(id) && self.tree_loaded {
+            return;
+        }
+        self.close_editor();
+        self.workspace = Some(id);
+        self.prefs.last_workspace = Some(id);
+        self.prefs.save();
+        self.tree = PageTree::default();
+        self.pages.clear();
+        self.groups = PageGroups::default();
+        self.members.clear();
+        self.tree_loaded = false;
+        self.route = Route::Home;
+        self.back.clear();
+        self.forward.clear();
+        self.ui.on_workspace_change();
+        self.load_tree(true);
+        self.load_members();
+    }
+
+    /// Forgets the open workspace (deleted, left, or we were removed) when there's no other
+    /// to switch to: its pages leave the sidebar and an open page closes.
+    pub fn clear_workspace(&mut self) {
+        self.close_editor();
+        self.workspace = None;
+        self.tree = PageTree::default();
+        self.pages.clear();
+        self.groups = PageGroups::default();
+        self.members.clear();
+        // Nothing to wait for.
+        self.tree_loaded = true;
+        if matches!(self.route, Route::Page(_)) {
+            self.route = Route::Home;
+        }
+        self.back.clear();
+        self.forward.clear();
+        self.ui.on_workspace_change();
+    }
+
+    pub fn load_workspaces(&mut self) {
+        let api = self.net.api.clone();
+        self.net.spawn(async move { api.get::<Vec<Workspace>>("/api/workspaces").await }, |st, res| match res {
+            Ok(list) => {
+                st.workspaces = list;
+                if let Some(ws) = st.workspace
+                    && !st.workspaces.iter().any(|w| w.id == ws)
+                {
+                    // Removed from this workspace.
+                    match st.workspaces.first().map(|w| w.id) {
+                        Some(first) => st.switch_workspace(first),
+                        None => st.clear_workspace(),
+                    }
+                }
+            }
+            Err(e) => st.fail(e),
+        });
+    }
+
+    pub fn load_tree(&mut self, open_first: bool) {
+        let Some(ws) = self.workspace else { return };
+        // Only the answer to the latest request counts (an older one can arrive last and
+        // would undo newer changes); opening the start page carries over to it.
+        self.tree_request.0 += 1;
+        self.tree_request.1 |= open_first;
+        let request = self.tree_request.0;
+        let api = self.net.api.clone();
+        self.net.spawn(async move { api.get::<PageTree>(&format!("/api/workspaces/{ws}/pages")).await }, move |st, res| {
+            if st.workspace != Some(ws) || st.tree_request.0 != request {
+                return;
+            }
+            match res {
+                Ok(tree) => {
+                    let open_first = std::mem::take(&mut st.tree_request.1);
+                    st.set_tree(tree);
+                    if open_first {
+                        st.open_start_page();
+                    } else if let Route::Page(id) = st.route
+                        && !st.pages.contains_key(&id)
+                    {
+                        // The open page is gone (unshared or deleted).
+                        st.route = Route::Home;
+                        st.close_editor();
+                    }
+                }
+                // Deleted, or we were removed: the workspace list says where to go.
+                Err(e) if matches!(e.status, 403 | 404) => st.load_workspaces(),
+                Err(e) => st.fail(e),
+            }
+        });
+    }
+
+    pub fn load_members(&mut self) {
+        let Some(ws) = self.workspace else { return };
+        let api = self.net.api.clone();
+        self.net.spawn(async move { api.get::<Vec<Member>>(&format!("/api/workspaces/{ws}/members")).await }, move |st, res| {
+            if st.workspace == Some(ws)
+                && let Ok(m) = res
+            {
+                st.members = m;
+            }
+        });
+    }
+
+    pub fn set_tree(&mut self, tree: PageTree) {
+        self.pages = tree.pages.iter().map(|p| (p.id, p.clone())).collect();
+        // A snapshot taken before our title reached the server mustn't undo it.
+        let now = Instant::now();
+        self.title_overlay.retain(|_, (_, until)| until.is_none_or(|u| u > now));
+        for (id, (title, _)) in &self.title_overlay {
+            if let Some(p) = self.pages.get_mut(id) {
+                p.title = title.clone();
+            }
+        }
+        self.tree = tree;
+        self.tree_loaded = true;
+        self.regroup();
+    }
+
+    /// Recomputes the sidebar sections after a change to `tree`.
+    pub fn regroup(&mut self) {
+        self.tree.pages = {
+            let mut v: Vec<Page> = self.pages.values().cloned().collect();
+            v.sort_by(note_core::tree::compare_pages);
+            v
+        };
+        if let (Some(ws), Some(me)) = (self.workspace, &self.me) {
+            self.groups = group_pages(&self.tree, ws, &me.email);
+        }
+    }
+
+    /// Opens the last page of this workspace, else the first one.
+    fn open_start_page(&mut self) {
+        let Some(ws) = self.workspace else { return };
+        let last = self.prefs.last_page.get(&ws).copied().filter(|id| self.pages.get(id).is_some_and(Page::is_live));
+        let first = || {
+            self.groups.private_roots.first().or(self.groups.public_roots.first()).map(|n| n.page.id).or_else(|| self.groups.shared_with_me.first().map(|s| s.node.page.id))
+        };
+        match last.or_else(first) {
+            Some(id) => self.open_page(id),
+            None => {
+                if self.can_edit_workspace() {
+                    self.create_page(None, true);
+                }
+            }
+        }
+    }
+
+    pub fn page(&self, id: Id) -> Option<&Page> {
+        self.pages.get(&id)
+    }
+
+    pub fn page_title(&self, id: Id) -> String {
+        self.pages.get(&id).map(|p| p.display_title().to_owned()).unwrap_or_else(|| "Untitled".into())
+    }
+
+    // -----------------------------------------------------------------------
+    // Navigation
+    // -----------------------------------------------------------------------
+
+    pub fn navigate(&mut self, route: Route) {
+        if self.route == route {
+            return;
+        }
+        let old = std::mem::replace(&mut self.route, route.clone());
+        self.back.push(old);
+        self.forward.clear();
+        self.enter(route);
+    }
+
+    pub fn go_back(&mut self) {
+        if let Some(r) = self.back.pop() {
+            let cur = std::mem::replace(&mut self.route, r.clone());
+            self.forward.push(cur);
+            self.enter(r);
+        }
+    }
+
+    pub fn go_forward(&mut self) {
+        if let Some(r) = self.forward.pop() {
+            let cur = std::mem::replace(&mut self.route, r.clone());
+            self.back.push(cur);
+            self.enter(r);
+        }
+    }
+
+    pub fn can_go_back(&self) -> bool {
+        !self.back.is_empty()
+    }
+
+    pub fn can_go_forward(&self) -> bool {
+        !self.forward.is_empty()
+    }
+
+    fn enter(&mut self, route: Route) {
+        match route {
+            Route::Page(id) => self.load_page(id),
+            _ => self.close_editor(),
+        }
+        self.ui.on_route_change(&route);
+    }
+
+    pub fn open_page(&mut self, id: Id) {
+        self.navigate(Route::Page(id));
+        if self.route == Route::Page(id) && self.editor.as_ref().is_none_or(|e| e.page_id != id) {
+            self.load_page(id);
+        }
+    }
+
+    fn load_page(&mut self, id: Id) {
+        if self.editor.as_ref().is_some_and(|e| e.page_id == id) {
+            return;
+        }
+        self.close_editor();
+        if let Some(ws) = self.workspace {
+            self.prefs.last_page.insert(ws, id);
+            self.prefs.save();
+        }
+        let access = self.pages.get(&id).map(|p| p.access);
+        let mut editor = PageEditor::new(id, access);
+        if self.live == LiveStatus::Connected {
+            editor.subscribe(&self.net);
+        }
+        self.editor = Some(editor);
+        self.detail = None;
+        let api = self.net.api.clone();
+        self.net.spawn(async move { api.get::<PageDetail>(&format!("/api/pages/{id}")).await }, move |st, res| match res {
+            Ok(d) => {
+                if st.route == Route::Page(id) {
+                    // A page from another workspace (e.g. a link): show it anyway.
+                    st.pages.entry(id).or_insert_with(|| d.page.clone());
+                    if let Some(ed) = &mut st.editor
+                        && ed.page_id == id
+                    {
+                        ed.set_access(d.page.access);
+                    }
+                    st.detail = Some(d);
+                }
+            }
+            Err(e) => {
+                if st.route == Route::Page(id) {
+                    if e.status == 404 {
+                        st.close_editor();
+                        st.route = Route::Home;
+                        st.error("You don't have access to this page");
+                    } else {
+                        st.fail(e);
+                    }
+                }
+            }
+        });
+    }
+
+    fn close_editor(&mut self) {
+        if let Some(mut ed) = self.editor.take() {
+            ed.flush(&self.net);
+            ed.unsubscribe(&self.net);
+        }
+        self.flush_title_saves(true);
+        self.detail = None;
+    }
+
+    // -----------------------------------------------------------------------
+    // Page actions
+    // -----------------------------------------------------------------------
+
+    /// Creates a page (at the top level or under `parent`) and opens it.
+    pub fn create_page(&mut self, parent: Option<Id>, open: bool) {
+        let Some(ws) = self.workspace else { return };
+        let id = Id::new_v4();
+        let req = CreatePage { id: Some(id), workspace_id: ws, parent_id: parent, add_block: parent.is_some(), ..Default::default() };
+        let api = self.net.api.clone();
+        if let Some(p) = parent {
+            self.prefs.expanded.insert(p);
+        }
+        self.net.spawn_in_order(async move { api.post::<_, Page>("/api/pages", &req).await }, move |st, res| match res {
+            Ok(page) => {
+                st.pages.insert(page.id, page);
+                st.regroup();
+                if open {
+                    st.open_page(id);
+                    st.ui.focus_title = Some(id);
+                }
+            }
+            Err(e) => st.fail(e),
+        });
+    }
+
+    /// Creates a sub-page from the editor (`/page`): the editor already placed its block.
+    pub fn create_subpage_from_editor(&mut self, parent: Id, id: Id) {
+        let Some(ws) = self.pages.get(&parent).map(|p| p.workspace_id).or(self.workspace) else { return };
+        let req = CreatePage { id: Some(id), workspace_id: ws, parent_id: Some(parent), add_block: false, ..Default::default() };
+        let api = self.net.api.clone();
+        self.prefs.expanded.insert(parent);
+        self.net.spawn_in_order(async move { api.post::<_, Page>("/api/pages", &req).await }, move |st, res| match res {
+            Ok(page) => {
+                st.pages.insert(page.id, page);
+                st.regroup();
+                st.open_page(id);
+                st.ui.focus_title = Some(id);
+            }
+            Err(e) => st.fail(e),
+        });
+    }
+
+    /// Debounced title save (last write wins, like personal-note).
+    pub fn set_title(&mut self, id: Id, title: String) {
+        if let Some(p) = self.pages.get_mut(&id) {
+            p.title = title.clone();
+        }
+        if let Some(d) = &mut self.detail
+            && d.page.id == id
+        {
+            d.page.title = title.clone();
+        }
+        self.title_overlay.insert(id, (title.clone(), None));
+        self.title_saves.insert(id, (title, Instant::now() + Duration::from_millis(500)));
+        self.regroup_soon();
+    }
+
+    fn regroup_soon(&mut self) {
+        self.ui.regroup_at = Some(Instant::now() + Duration::from_millis(150));
+    }
+
+    fn flush_title_saves(&mut self, all: bool) {
+        let now = Instant::now();
+        let due: Vec<Id> = self.title_saves.iter().filter(|(_, (_, at))| all || *at <= now).map(|(id, _)| *id).collect();
+        for id in due {
+            if let Some((title, _)) = self.title_saves.remove(&id) {
+                let api = self.net.api.clone();
+                let body = UpdatePage { title: Some(title), icon: None };
+                self.net.spawn_in_order(async move { api.patch::<_, Page>(&format!("/api/pages/{id}"), &body).await }, move |st, res| {
+                    // Saved: let fresh trees take over shortly (once our notice has gone out).
+                    if let Some((_, until)) = st.title_overlay.get_mut(&id)
+                        && !st.title_saves.contains_key(&id)
+                    {
+                        *until = Some(Instant::now() + Duration::from_secs(2));
+                    }
+                    if let Err(e) = res {
+                        st.fail(e);
+                    }
+                });
+            }
+        }
+    }
+
+    pub fn set_icon(&mut self, id: Id, icon: Option<String>) {
+        if let Some(p) = self.pages.get_mut(&id) {
+            p.icon = icon.clone();
+        }
+        if let Some(d) = &mut self.detail
+            && d.page.id == id
+        {
+            d.page.icon = icon.clone();
+        }
+        self.regroup();
+        let api = self.net.api.clone();
+        let body = UpdatePage { title: None, icon: Some(icon) };
+        self.net.spawn_in_order(async move { api.patch::<_, Page>(&format!("/api/pages/{id}"), &body).await }, |st, res| {
+            if let Err(e) = res {
+                st.fail(e);
+                st.load_tree(false);
+            }
+        });
+    }
+
+    /// Moves a page optimistically; rolls back if the server refuses.
+    pub fn move_page(&mut self, id: Id, parent: Option<Id>, position: String) {
+        let Some(old) = self.pages.get(&id).cloned() else { return };
+        if let Some(p) = self.pages.get_mut(&id) {
+            p.parent_id = parent;
+            p.position = position.clone();
+        }
+        if let Some(parent) = parent {
+            self.prefs.expanded.insert(parent);
+        }
+        self.regroup();
+        let api = self.net.api.clone();
+        let body = MovePage { parent_id: parent, position };
+        self.net.spawn_in_order(async move { api.post::<_, Page>(&format!("/api/pages/{id}/move"), &body).await }, move |st, res| {
+            if let Err(e) = res {
+                st.pages.insert(id, old);
+                st.regroup();
+                st.fail(e);
+            }
+        });
+    }
+
+    pub fn trash_page(&mut self, id: Id) {
+        let now = chrono::Utc::now();
+        let subtree: Vec<Id> = std::iter::once(id).chain(note_core::tree::descendant_ids(&self.tree.pages, id)).collect();
+        for pid in &subtree {
+            if let Some(p) = self.pages.get_mut(pid)
+                && p.deleted_at.is_none()
+            {
+                p.deleted_at = Some(now);
+            }
+        }
+        self.regroup();
+        if self.route == Route::Page(id) || matches!(self.route, Route::Page(open) if subtree.contains(&open)) {
+            self.close_editor();
+            self.route = Route::Home;
+            self.open_start_page();
+        }
+        let title = self.page_title(id);
+        let api = self.net.api.clone();
+        self.net.spawn_in_order(async move { api.post::<_, ()>(&format!("/api/pages/{id}/trash"), &()).await }, move |st, res| match res {
+            Ok(()) => st.toast_with_action(format!("Moved \u{201c}{title}\u{201d} to the trash"), "Undo", move |st| st.restore_page(id)),
+            Err(e) => {
+                st.fail(e);
+                st.load_tree(false);
+            }
+        });
+    }
+
+    pub fn restore_page(&mut self, id: Id) {
+        let api = self.net.api.clone();
+        self.net.spawn_in_order(async move { api.post::<_, Page>(&format!("/api/pages/{id}/restore"), &()).await }, |st, res| match res {
+            Ok(_) => st.load_tree(false),
+            Err(e) => st.fail(e),
+        });
+    }
+
+    pub fn delete_forever(&mut self, id: Id) {
+        let api = self.net.api.clone();
+        self.net.spawn_in_order(async move { api.delete::<()>(&format!("/api/pages/{id}")).await }, |st, res| match res {
+            Ok(()) => st.load_tree(false),
+            Err(e) => st.fail(e),
+        });
+    }
+
+    pub fn is_favorite(&self, id: Id) -> bool {
+        self.tree.favorites.contains(&id)
+    }
+
+    pub fn set_favorite(&mut self, id: Id, favorite: bool) {
+        if favorite {
+            if !self.tree.favorites.contains(&id) {
+                self.tree.favorites.push(id);
+            }
+        } else {
+            self.tree.favorites.retain(|f| *f != id);
+        }
+        let api = self.net.api.clone();
+        self.net.spawn(async move { api.put::<_, ()>(&format!("/api/pages/{id}/favorite"), &SetFavorite { favorite }).await }, move |st, res| {
+            if let Err(e) = res {
+                st.fail(e);
+                st.load_tree(false);
+            }
+        });
+    }
+
+    /// Opens (creating once) the daily note for a date.
+    pub fn open_daily_note(&mut self, date: chrono::NaiveDate) {
+        let Some(ws) = self.workspace else { return };
+        let api = self.net.api.clone();
+        let body = note_core::api::OpenDailyNote { date };
+        self.net.spawn(
+            async move { api.post::<_, note_core::api::DailyNote>(&format!("/api/workspaces/{ws}/daily-notes"), &body).await },
+            |st, res| match res {
+                Ok(note) => {
+                    if note.created {
+                        st.load_tree(false);
+                    }
+                    st.open_page(note.page_id);
+                }
+                Err(e) => st.fail(e),
+            },
+        );
+    }
+
+    // -----------------------------------------------------------------------
+    // Live channel
+    // -----------------------------------------------------------------------
+
+    pub fn on_live_status(&mut self, status: LiveStatus) {
+        let was = self.live;
+        self.live = status;
+        if status == LiveStatus::Connected && was != LiveStatus::Connected {
+            if let Some(ed) = &mut self.editor {
+                ed.subscribe(&self.net);
+            }
+            // Catch up on anything missed while offline.
+            if was == LiveStatus::Offline && self.tree_loaded {
+                self.load_tree(false);
+                self.ui.invalidate_all();
+            }
+        }
+    }
+
+    pub fn on_server(&mut self, msg: ServerMsg) {
+        match msg {
+            ServerMsg::Hello { connection, .. } => self.connection = Some(connection),
+            ServerMsg::Synced { page, update, sv, access } => {
+                if let Some(ed) = &mut self.editor
+                    && ed.page_id == page
+                {
+                    ed.on_synced(&self.net, &update.0, &sv.0, access);
+                }
+            }
+            ServerMsg::Update { page, update } => {
+                if let Some(ed) = &mut self.editor
+                    && ed.page_id == page
+                {
+                    ed.on_remote_update(&update.0);
+                }
+            }
+            ServerMsg::Presence { page, connection, presence } => {
+                if let Some(ed) = &mut self.editor
+                    && ed.page_id == page
+                {
+                    ed.on_presence(connection, presence);
+                }
+            }
+            ServerMsg::Denied { page, reason } => {
+                if let Some(ed) = &mut self.editor
+                    && ed.page_id == page
+                {
+                    ed.on_denied();
+                    self.error(reason);
+                    self.load_tree(false);
+                }
+            }
+            ServerMsg::AccessChanged { page, access } => {
+                if let Some(p) = self.pages.get_mut(&page) {
+                    p.access = access;
+                }
+                if let Some(ed) = &mut self.editor
+                    && ed.page_id == page
+                {
+                    ed.set_access(access);
+                }
+            }
+            ServerMsg::Invalidate(topic) => {
+                // Bursts (e.g. typing a title) collapse into one refetch.
+                self.refetch.insert(topic, Instant::now() + Duration::from_millis(250));
+            }
+            ServerMsg::Pong => self.pong_at = Some(Instant::now()),
+        }
+    }
+
+    fn run_refetch(&mut self, topic: Topic) {
+        let ws = self.workspace;
+        match topic {
+            Topic::Workspaces => self.load_workspaces(),
+            Topic::Pages { workspace } if Some(workspace) == ws => self.load_tree(false),
+            Topic::Pages { .. } | Topic::Shares => self.load_tree(false),
+            Topic::Favorites => self.load_tree(false),
+            Topic::Members { workspace } if Some(workspace) == ws => {
+                self.load_members();
+                self.ui.invalidate(&topic);
+            }
+            Topic::Profile => {
+                self.load_members();
+                let api = self.net.api.clone();
+                self.net.spawn(async move { api.get::<Me>("/api/me").await }, |st, res| {
+                    if let Ok(me) = res {
+                        st.me = Some(me.user);
+                    }
+                });
+            }
+            other => self.ui.invalidate(&other),
+        }
+    }
+
+    /// Per-frame housekeeping (debounced saves and refetches, toasts).
+    pub fn tick(&mut self) {
+        let now = Instant::now();
+        let due: Vec<Topic> = self.refetch.iter().filter(|(_, at)| **at <= now).map(|(t, _)| t.clone()).collect();
+        for topic in due {
+            self.refetch.remove(&topic);
+            self.run_refetch(topic);
+        }
+        self.flush_title_saves(false);
+        if let Some(at) = self.ui.regroup_at
+            && at <= now
+        {
+            self.ui.regroup_at = None;
+            self.regroup();
+        }
+        self.toasts.retain(|t| t.at.elapsed() < Duration::from_secs(if t.action.is_some() { 8 } else { 5 }));
+        if !self.refetch.is_empty() || !self.title_saves.is_empty() || !self.toasts.is_empty() || self.ui.regroup_at.is_some() {
+            self.ctx().request_repaint_after(Duration::from_millis(100));
+        }
+    }
+
+    /// The caller's access to a page (`None` when unknown).
+    pub fn access(&self, id: Id) -> Option<Access> {
+        self.pages.get(&id).map(|p| p.access)
+    }
+
+    /// Saves everything before the app quits: titles, the open page's last changes (the
+    /// server answers a ping only after applying what came before it), then the server.
+    pub fn shutdown(&mut self) {
+        for (id, (title, _)) in std::mem::take(&mut self.title_saves) {
+            let api = self.net.api.clone();
+            let body = UpdatePage { title: Some(title), icon: None };
+            let _ = self.net.rt.block_on(async move {
+                tokio::time::timeout(Duration::from_secs(2), api.patch::<_, Page>(&format!("/api/pages/{id}"), &body)).await
+            });
+        }
+        self.close_editor();
+        if self.live == LiveStatus::Connected {
+            let asked = Instant::now();
+            self.net.send(note_core::api::ClientMsg::Ping);
+            while asked.elapsed() < Duration::from_secs(1) && self.pong_at.is_none_or(|t| t < asked) {
+                for job in self.net.drain() {
+                    job(self);
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        self.prefs.save();
+        if let Some(local) = &mut self.local
+            && let Some(running) = local.running.take()
+        {
+            self.net.rt.block_on(running.stop());
+        }
+    }
+}
+
+/// The eframe application.
+pub struct NotesApp {
+    pub state: State,
+}
+
+impl NotesApp {
+    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        theme::install(&cc.egui_ctx);
+        let mut state = State::new(cc.egui_ctx.clone(), Prefs::load());
+        state.boot();
+        NotesApp { state }
+    }
+}
+
+impl eframe::App for NotesApp {
+    fn logic(&mut self, _ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        for job in self.state.net.drain() {
+            job(&mut self.state);
+        }
+        self.state.tick();
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        ui::show(ui, &mut self.state);
+    }
+
+    fn on_exit(&mut self) {
+        self.state.shutdown();
+    }
+}
