@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-Notes: a desktop notes app in Rust (pages inside pages, block editor, live collaboration, calendar, health log, link graph, import/export). User-facing overview: README.md (also README.ko.md and README.ja.md).
+Notes: a desktop notes app in Rust (pages inside pages, block editor, live collaboration, calendar, health log, link graph, import/export). User-facing docs: README.md is a short landing page (screenshots, links); the full guides are docs/README.en.md, docs/README.ko.md and docs/README.ja.md, with images in docs/images/.
 
 ## Commands
 
@@ -24,7 +24,7 @@ Do **not** run `cargo fmt`: the code isn't formatted with default rustfmt settin
 
 - Match the surrounding code: comment density, naming, and the long-line style.
 - New behaviour gets tests at the right level: core unit tests next to the code, server API tests in `crates/note-server/tests/`, UI flows in `crates/note-app/tests/` (with screenshots for visible UI; look at them).
-- The three READMEs have the same structure (a non-technical user part, then a developer part). A change to one goes into all three. UI labels stay in English in the Korean and Japanese versions, in bold, with a translation in parentheses where helpful.
+- The three guides in docs/ have the same structure (a non-technical user part, then a developer part) and the same `<a name>` section anchors, which README.md links to. A change to one goes into all three. Screenshots in docs/images/ come from the `*screens` tests (`NOTES_SCREENS=dir`); the icon from `notes --write-icon dir`. UI labels stay in English in the Korean and Japanese versions, in bold, with a translation in parentheses where helpful.
 - User-facing text (README, UI strings) doesn't mention other apps the project was derived from. Comparing with Notion only as an import source is fine.
 - Commit or push only when asked. Remote: https://github.com/4kwang17/note (branch `main`).
 

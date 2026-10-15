@@ -1,13 +1,26 @@
-[English](README.md) · [한국어](README.ko.md) · **日本語**
+<div align="center">
+
+<img src="images/icon.png" width="96" alt="Notes icon">
 
 # Notes
+
+**ページ、カレンダー、健康記録をひとつの Mac アプリで。データは自分のコンピューターに。**
+
+🌐 [English](README.en.md) · [한국어](README.ko.md) · **日本語**
+
+![macOS 11+](https://img.shields.io/badge/macOS-11%2B-111?logo=apple&logoColor=white) ![Rust 1.88+](https://img.shields.io/badge/Rust-1.88%2B-b7410e?logo=rust&logoColor=white)
+
+[← プロジェクトのトップへ](../README.md)
+
+</div>
 
 ページの中にページを作れるノートアプリです。ブロック単位で書き、カレンダー、健康記録、ページのつながりを表すグラフも使えます。複数の人が同じページを同時に編集できます。データはすべて自分のコンピューターか、自分で運用するサーバーにだけ保存され、どの企業のアカウントも必要ありません。
 
 Rust だけで作られた Mac 用デスクトップアプリで、アプリ 1 つと、必要なら小さなサーバー 1 つで動きます。
 
-- [利用者向け: Notes の使い方](#users)
-- [開発者向け: ビルド、実行、変更](#developers)
+| 👤 利用者 | 🛠️ 開発者 |
+|---|---|
+| [インストール](#install) · [初回起動](#first-launch) · [基本的な使い方](#everyday) · [共同作業](#together) · [取り込み](#import) · [バックアップ](#backup) · [ショートカット](#shortcuts) | [ビルドと実行](#build) · [構成](#layout) · [仕組み](#how-it-works) · [サーバーの運用](#server) · [テスト](#tests) · [既知の制限](#limitations) |
 
 > アプリの画面のメニューとボタンは英語で表示されます。この文書では画面に表示される英語名を**太字**で書き、必要に応じて意味を括弧内に添えています。
 
@@ -16,7 +29,9 @@ Rust だけで作られた Mac 用デスクトップアプリで、アプリ 1 �
 <a name="users"></a>
 ## 利用者向け: Notes の使い方
 
-### できること
+<a name="features"></a>
+
+### ✨ できること
 
 - **ページに書く。** 本文、見出し、リスト、ToDo リスト、トグル、引用、コールアウト、コード、表、数式、画像、ファイルを入れられます。`/` を入力すると、追加できるブロックがすべてメニューに表示されます。
 - **ページをツリーで整理する。** ページの中にページを入れ、サイドバーでドラッグして並べ替え、絵文字やアイコンを付け、お気に入りに追加できます。削除したページはまずゴミ箱(**Trash**)に入ります。
@@ -27,7 +42,21 @@ Rust だけで作られた Mac 用デスクトップアプリで、アプリ 1 �
 - **健康記録。** 睡眠、食事、運動を記録し、7 日・30 日のグラフで見られます。食事は韓国語と英語で検索できる食品リストから選びます。
 - **ノートの取り込みと書き出し。** Notion、Obsidian、Markdown、HTML、CSV、カレンダー(`.ics`)ファイルを取り込めます。ページやワークスペース全体を Markdown で書き出せます。
 
-### アプリの入手
+
+<table>
+<tr>
+<td width="50%"><img src="images/editor.png" alt=""></td>
+<td width="50%"><img src="images/calendar.png" alt=""></td>
+</tr>
+<tr>
+<td width="50%"><img src="images/graph.png" alt=""></td>
+<td width="50%"><img src="images/health.png" alt=""></td>
+</tr>
+</table>
+
+<a name="install"></a>
+
+### 📥 アプリの入手
 
 まだダウンロードできるインストーラーがないため、Mac で一度ビルドする必要があります。約 10 分かかり、ほとんどは待ち時間です。macOS 11 以降が必要です。
 
@@ -53,14 +82,18 @@ Rust だけで作られた Mac 用デスクトップアプリで、アプリ 1 �
 
 あとで更新するには、ターミナルで `cd note && git pull && scripts/bundle-macos.sh` を実行し、新しい Notes.app で古いものを上書きします。
 
-### 初回起動
+<a name="first-launch"></a>
+
+### 🚀 初回起動
 
 Notes はノートをどこに置くかを尋ねます。
 
 - **Use on this computer**(このコンピューターで使う): 1 人で使う場合や、自分の Mac をほかの人のためのサーバーにする場合に選びます。この Mac にだけ保存されるアカウント(名前、メールアドレス、パスワード)を作ります。
 - **Connect to a server**(サーバーに接続): 誰かに招待された場合に選びます。受け取った招待リンクかアドレス(例: `http://192.168.0.10:7878`)を貼り付けて、登録またはサインインします。
 
-### 基本的な使い方
+<a name="everyday"></a>
+
+### ✍️ 基本的な使い方
 
 - **新しいページ:** ⌘N、またはサイドバーの **New page**。
 - **ブロックの追加:** `/` を入力して選ぶか、入力しながら記法を使います。`# ` で見出し、`- ` でリスト、`[] ` で ToDo、`> ` で引用です。
@@ -72,7 +105,9 @@ Notes はノートをどこに置くかを尋ねます。
 
 すべてのショートカットは下の[キーボードショートカット](#shortcuts)にあります。
 
-### ほかの人と使う
+<a name="together"></a>
+
+### 🤝 ほかの人と使う
 
 方法は 2 つあります。
 
@@ -86,7 +121,9 @@ Notes はノートをどこに置くかを尋ねます。
 
 1 つのページだけを共有するには、そのページを開いて **Share**(共有)をクリックし、相手のメールアドレスを入力します。相手が同じサーバーにそのメールアドレスでサインインすると、*Shared with me*(共有されたページ)にページが表示されます。ページを共有すると、その中のサブページも共有されます。
 
-### ノートの取り込み
+<a name="import"></a>
+
+### 📦 ノートの取り込み
 
 ワークスペースメニュー(サイドバーの一番上)か **Settings → General** から **Import…**(取り込み)を開くか、ファイルやフォルダをウインドウにドロップします。実際に追加する前に、見つかった内容が表示されます。
 
@@ -104,13 +141,21 @@ Notes はノートをどこに置くかを尋ねます。
 - 同じページを 2 回取り込むと、コピーが 2 つできます。すでにあるカレンダーの予定と健康記録は、もう一度追加されることはありません。
 - 10 MB を超えるファイルは除外され、1 回の取り込みは合計 100 MB までです。
 
-### バックアップ
+<p align="center"><img src="images/import.png" width="640" alt=""></p>
+
+<a name="backup"></a>
+
+### 💾 バックアップ
 
 - **書き出し:** Settings → General → **Export workspace** で、すべてのページ、ファイル、予定、健康記録が 1 つの `.zip` に保存されます。このファイルは、あとでこの Mac やほかのコンピューターで取り込み直せます。
 - **データフォルダ:** *Use on this computer* を使っている場合、データはすべて `~/Library/Application Support/app.Notes.Notes/` にあります。Notes を終了してこのフォルダをコピーすればバックアップになります。
 
 <a name="shortcuts"></a>
-### キーボードショートカット
+
+### ⌨️ キーボードショートカット
+
+<details open>
+<summary>すべてのショートカットを表示</summary>
 
 | キー | 機能 |
 |---|---|
@@ -131,7 +176,11 @@ Notes はノートをどこに置くかを尋ねます。
 | ⇧Return | ブロック内で改行 |
 | ⌘+ / ⌘− | 文字を大きく / 小さく |
 
-### 知っておくとよいこと
+</details>
+
+<a name="good-to-know"></a>
+
+### 💡 知っておくとよいこと
 
 - アカウントはメールアドレスとパスワードで作ります。Google でのサインインやメールの確認コードはありません。
 - ほかの人のサーバーでパスワードを忘れた場合は、そのサーバーを運用している人がリセットできます。
@@ -143,12 +192,16 @@ Notes はノートをどこに置くかを尋ねます。
 <a name="developers"></a>
 ## 開発者向け: ビルド、実行、変更
 
-### 必要なもの
+<a name="requirements"></a>
+
+### 🧰 必要なもの
 
 - Rust 1.88 以降(edition 2024)。
 - `scripts/bundle-macos.sh` は macOS 専用です。アプリは素の [eframe](https://github.com/emilk/egui) なので Linux や Windows でもビルドできる可能性がありますが、テストしているのは macOS だけです。
 
-### ビルドと実行
+<a name="build"></a>
+
+### ▶️ ビルドと実行
 
 ```bash
 cargo run --release -p note-app        # デスクトップアプリ(実行ファイル名: notes)
@@ -158,7 +211,9 @@ scripts/bundle-macos.sh                # target/release/bundle/Notes.app と not
 
 `NOTES_HOME=/some/dir` を設定すると、アプリの設定と内蔵サーバーのデータを別の場所に置きます。実際のノートに触れずにビルドを試すときに便利です。既定ではプラットフォームのデータディレクトリ(macOS では `~/Library/Application Support/app.Notes.Notes/`)にあり、`prefs.json`、`server/notes.sqlite3`、`server/assets/` が入っています。
 
-### 構成
+<a name="layout"></a>
+
+### 🗂️ 構成
 
 ```
 crates/
@@ -173,7 +228,9 @@ scripts/
   bundle-macos.sh   Notes.app(アイコンはアプリ自身が描画)と note-server をビルド
 ```
 
-### 仕組み
+<a name="how-it-works"></a>
+
+### ⚙️ 仕組み
 
 - **アプリ 1 つと、必要ならサーバー 1 つ。** アプリは常に HTTP と WebSocket で note-server と通信します。*Use on this computer* ではアプリのプロセス内で `127.0.0.1`(ネットワーク共有がオンならすべてのインターフェース)にサーバーを起動し、それ以外ではリモートのサーバーに接続します。
 - **ページ本文**は Yjs ドキュメント([yrs](https://github.com/y-crdt/y-crdt))です。すべてのブロックはブロック id をキーとする 1 つのマップに入り、各ブロックは種類、親、分数の並び順キー、テキスト(書式属性がそのままマークになる `Y.Text`)、プロパティを持ちます。ブロックを移動しても親とキーが書き換わるだけなので、同時に起きた移動と編集がどちらも残ります。
@@ -182,7 +239,8 @@ scripts/
 - **取り込み**(`note_core::import`)は、アップロードされたファイルをデータベースに触れずに計画(ページ、添付ファイル、予定、健康記録、警告)に変換します。その後サーバー(`import_api.rs`)が計画を 1 つのトランザクションで書き込み、すでにある予定と健康記録は飛ばします。Notion、Obsidian、Markdown、HTML、CSV/TSV、`.ics`(RRULE の繰り返しとタイムゾーンを含む)、自前の書き出し形式に対応しています。
 
 <a name="server"></a>
-### サーバーの運用
+
+### 🖥️ サーバーの運用
 
 ```bash
 cargo run --release -p note-server -- --bind 0.0.0.0:7878 --data /var/lib/notes
@@ -206,7 +264,9 @@ note-server allow list --data /var/lib/notes
 note-server reset-password someone@example.com 'new password' --data /var/lib/notes
 ```
 
-### テスト
+<a name="tests"></a>
+
+### 🧪 テスト
 
 ```bash
 cargo test --workspace                     # すべて: コアの規則、サーバー API、アプリの操作
@@ -220,7 +280,9 @@ cargo test -p note-app --release --test perf -- --nocapture             # 1,500 
 - **note-server**(`tests/`): 一時データベースで起動した実際のサーバーに対して HTTP・WebSocket API をテストします。
 - **note-app**(`tests/`): [egui_kittest](https://crates.io/crates/egui_kittest) で実際のアプリを画面なしで動かします。2 人が 1 つのページを編集する場合、オフラインへの切り替え、編集中のサーバー再起動も含みます。`*_screens` テストは `target/tmp/` の下に PNG を保存します。
 
-### 既知の制限
+<a name="limitations"></a>
+
+### ⚠️ 既知の制限
 
 - セッションは期限切れになりません。
 - アカウントはメールアドレスとパスワードのみです(OAuth、パスキー、ワンタイムコードはありません)。
