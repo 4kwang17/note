@@ -27,7 +27,7 @@ pub fn show(ui: &mut Ui, st: &mut State) {
     parts::group(ui, &p, "Import and export");
     let (mut import, mut export) = (false, false);
     if ws.role.can_edit() {
-        parts::row(ui, &p, "Import", "Notion, Obsidian, Markdown, HTML, CSV or calendar files, or an export of Notes or personal-note.", |ui| {
+        parts::row(ui, &p, "Import", "Notion, Obsidian, Markdown, HTML, CSV or calendar files, or a Notes export.", |ui| {
             import = parts::button(ui, format!("{}  Import", ICON_UPLOAD.codepoint), true).clicked();
         });
     }

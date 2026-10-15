@@ -263,7 +263,7 @@ enum Pick {
 }
 
 const TILES: [SourceTile; 6] = [
-    SourceTile { icon: ICON_DESCRIPTION, title: "Notes or personal-note export", detail: "A workspace .zip: pages, files, calendar and health logs.", pick: Pick::Files("Export", &["zip"]) },
+    SourceTile { icon: ICON_DESCRIPTION, title: "Notes export", detail: "A workspace .zip: pages, files, calendar and health logs.", pick: Pick::Files("Export", &["zip"]) },
     SourceTile { icon: ICON_DATASET, title: "Notion", detail: "Its export .zip, as Markdown & CSV or as HTML.", pick: Pick::Files("Notion export", &["zip", "md", "csv", "html", "htm"]) },
     SourceTile { icon: ICON_FOLDER, title: "Obsidian vault or a folder", detail: "Notes, sub-folders, [[links]] and attachments.", pick: Pick::Folder },
     SourceTile { icon: ICON_ARTICLE, title: "Markdown, text or HTML", detail: "One or more .md, .txt or .html files, or a .zip of them.", pick: Pick::Files("Notes", &["md", "markdown", "txt", "html", "htm", "zip"]) },

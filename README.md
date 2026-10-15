@@ -1,147 +1,230 @@
+**English** · [한국어](README.ko.md) · [日本語](README.ja.md)
+
 # Notes
 
-A Notion-like notes app written entirely in Rust: a native desktop app (egui) with a built-in sync server, live collaboration, a calendar, a graph of linked pages and a health log. It is a Rust rebuild of [personal-note](../personal-note) (Next.js + Supabase + Liveblocks), without any hosted services: one app, optionally one small server.
+A notes app with pages inside pages, a block editor, a calendar, a health log and a graph of linked pages. Several people can edit the same page at the same time. Everything stays on your own computer, or on a server you run yourself; there's no account with any company.
 
-## Features
+It is a desktop app for the Mac, written entirely in Rust: one app, and optionally one small server.
 
-- **Block editor**: text, three heading levels, bulleted, numbered, to-do and toggle lists, quotes, callouts, code with syntax highlighting, tables, dividers, equations (LaTeX, shown as readable Unicode), images, files, sub-pages and `[[page links]]`.
-- **Fast editing**:
-  - the `/` menu (with Korean keywords: 제목, 할일, 표…)
-  - Markdown shortcuts as you type (`# `, `- `, `1. `, `[] `, `> `, ` ``` `, `---`) and inline Markdown (`**bold**`, `` `code` ``, `~~strike~~`, `$math$`)
-  - a formatting toolbar on selection, ⌘B/I/U/E/K, ⇧⌘S, and ⌘⌥0–8 to turn a block into another type
-  - drag handles, Tab/⇧Tab nesting, block selection (Esc, drag across blocks, ⌘A twice)
-  - copy blocks as Markdown, paste Markdown as blocks, paste screenshots, drop files
-  - a table of contents beside pages with headings (hover the dashes at the top left).
-- **Real-time collaboration**: every page body is a Yjs CRDT document (via [yrs](https://github.com/y-crdt/y-crdt)). People editing the same page see each other's changes and cursors live. Edits made offline sync when the connection returns, and undo only undoes your own changes.
-- **Pages**: nested tree with drag and drop, emoji or Material Symbol icons (3,600 to search), favorites, trash with restore, breadcrumbs, and "Linked from" backlinks.
-- **Sharing**: pages are private to their creator. Share a page by email as a viewer or editor; sharing covers its sub-pages. The sidebar groups your pages as Public, Private and Shared with me.
-- **Workspaces**: owner, editor and viewer roles; invite links with an optional email lock, valid for 7 days.
-- **Search** (⌘K, or ⌘K with text selected to link it): titles and bodies, any substring (Korean included), with highlighted snippets.
-- **Export and import**:
-  - export a page as `.md`, or a page with sub-pages or a whole workspace as `.zip` (with `assets/`, `Calendar.md` and `Health/*.md`)
-  - import from Notion, Obsidian, Markdown, text, HTML, CSV and calendar (`.ics`) files, or an export of Notes or personal-note (see [Importing](#importing)).
-- **Calendar**:
-  - month and week views, with multi-day events drawn as bars
-  - events linked to pages, drag to reschedule, a workout streak badge
-  - a day panel with that day's daily note (per person), events and health entries, and buttons to log sleep, a meal or a workout on that day.
-- **Graph**: a force-directed graph of `[[links]]` and sub-pages.
-  - Pan, zoom and drag nodes; hovering a page lights up its neighbours.
-  - Filter by title, show or hide sub-page edges and pages without links.
-- **Health**:
-  - sleep (with a 1–5 rating), meals and workouts (with pace for runs)
-  - meals built from a shared food database, seeded with personal-note's foods (search in Korean or English, add foods as you go)
-  - an overview per member with 7- or 30-day charts of sleep, calories and workout minutes.
-- **Settings**: the workspace's name, icon and members; invites; your profile, picture and password; theme, accent colour and text size; network sharing.
-- Light, dark and system themes, accent colours, and zoom (⌘+ / ⌘−).
+- [For everyone: using Notes](#users)
+- [For developers: building, running and changing it](#developers)
 
-## Run it
+---
 
-You need Rust (1.88+). On macOS:
+<a name="users"></a>
+## For everyone: using Notes
 
-```bash
-cargo run --release -p note-app        # start the desktop app
-scripts/bundle-macos.sh                # or build target/release/bundle/Notes.app
-open target/release/bundle/Notes.app
-```
+### What you can do
 
-On first launch, choose one of:
-- **Use on this computer**: the app runs its own server and keeps everything in `~/Library/Application Support/app.Notes.Notes/` (`prefs.json`, `server/notes.sqlite3`, `server/assets/`). You create an account on it (name, email, password).
-- **Connect to a server**: enter a server address (or paste an invite link) and sign in or sign up there.
+- **Write in pages.** Type text, headings, lists, to-do lists, toggles, quotes, callouts, code, tables, equations, images and files. Type `/` for a menu of everything you can add.
+- **Organise pages in a tree.** Put pages inside other pages, drag them around in the sidebar, give them an emoji or icon, and mark favourites. Deleted pages go to the Trash first.
+- **Link pages.** Type `[[` to link another page. A page shows which pages link to it, and the **Graph** shows all links as a map.
+- **Find anything.** Press ⌘K to search page titles and text, in any language.
+- **Work together.** Invite people to a workspace, or share one page by email as a viewer or editor. You see each other's changes and cursors as you type.
+- **Keep a calendar.** Add events by month or week, link them to pages, and drag them to another day. Each day can have its own daily note.
+- **Log your health.** Record sleep, meals and workouts, and see 7- or 30-day charts. Meals use a food list in Korean and English.
+- **Bring your notes with you.** Import from Notion, Obsidian, Markdown, HTML, CSV and calendar (`.ics`) files. Export a page or a whole workspace as Markdown.
 
-Set `NOTES_HOME=/some/dir` to keep the app's files elsewhere, e.g. to try it without touching your real notes.
+### Getting the app
 
-## Working with other people
+There's no download yet, so you build the app once on your Mac. It takes about 10 minutes, mostly waiting. You need macOS 11 or later.
 
-Either way, everyone uses the desktop app and connects to the same server.
+1. Open **Terminal** (press ⌘Space, type *Terminal*, press Return).
+2. Install Apple's developer tools. Paste this line and press Return, then click **Install** in the window that appears:
+   ```bash
+   xcode-select --install
+   ```
+   (If it says they're already installed, go on.)
+3. Install Rust, the language Notes is written in. Paste this, press Return, and press Return again when it asks:
+   ```bash
+   curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+   ```
+   Then close Terminal and open it again.
+4. Download and build Notes:
+   ```bash
+   git clone https://github.com/4kwang17/note.git
+   cd note
+   scripts/bundle-macos.sh
+   open target/release/bundle
+   ```
+5. A Finder window opens with **Notes.app** in it. Drag it into your **Applications** folder, and open it from there.
 
-- **From your Mac**: in Settings → Server, turn on *Let other devices on your network join* and restart the app. Then invite people from Settings → Invites. While your Mac shares on the network, only people with an invite link can create an account on it: they paste the link under *Connect to a server*. People who already have an account there can enter the address the app shows instead (e.g. `http://192.168.0.10:7878`).
-- **On a server**: run the standalone server:
+To update later, open Terminal and run `cd note && git pull && scripts/bundle-macos.sh`, then copy the new Notes.app over the old one.
 
-  ```bash
-  cargo run --release -p note-server -- --bind 0.0.0.0:7878 --data /var/lib/notes
-  # or the binary from scripts/bundle-macos.sh: target/release/bundle/note-server
-  ```
+### First launch
 
-  Options: `--closed-signup` (only allowlisted emails, plus the very first account, may sign up), `--name "Our notes"`, or the matching environment variables `NOTES_BIND`, `NOTES_DATA`, `NOTES_CLOSED_SIGNUP=1` and `NOTES_NAME`. To serve over HTTPS, put it behind a reverse proxy such as Caddy; the app accepts `https://` addresses and uses `wss://` for live updates.
+Notes asks where to keep your notes:
 
-  Admin commands run against the data directory:
+- **Use on this computer.** Choose this if you're on your own or are the one hosting for others. You create an account (name, email, password) that lives only on your Mac.
+- **Connect to a server.** Choose this if someone invited you. Paste the invite link they sent you, or the address they gave you (such as `http://192.168.0.10:7878`), then sign up or sign in.
 
-  ```bash
-  note-server allow add someone@example.com --data /var/lib/notes   # allowlist (enables it)
-  note-server allow list --data /var/lib/notes
-  note-server reset-password someone@example.com 'new password' --data /var/lib/notes
-  ```
+### Everyday use
 
-Invite people to a workspace from Settings → Invites. They open the link in the app: *Connect to a server* accepts it on first sign-in, or the workspace menu → *Join with an invite link* once signed in. To share a single page instead, use **Share** on the page and enter their email.
+- **New page:** ⌘N, or **New page** in the sidebar.
+- **Add a block:** type `/` and choose, or use shortcuts as you type: `# ` for a heading, `- ` for a list, `[] ` for a to-do, `> ` for a quote.
+- **Format text:** select it to see the toolbar, or use ⌘B (bold), ⌘I (italic), ⌘U (underline), ⌘K (link).
+- **Move a block:** drag the handle to its left, or press ⇧⌘↑ / ⇧⌘↓.
+- **Undo:** ⌘Z undoes only your own changes, even when others are editing.
+- **Daily note:** in the **Calendar**, click a day, then **Create daily note**.
+- **Text size:** ⌘+ and ⌘−, or Settings → General.
 
-## Importing
+All keyboard shortcuts are in [Keyboard shortcuts](#shortcuts) below.
 
-Open **Import…** from the workspace menu, from Settings → General, or with **Import into this page…** in a page's ⋯ menu. You can also drop files or a folder anywhere in the window. The dialog reads the files first and shows what they hold: pages, files, calendar events and health logs. You then choose whether to add the events and whose health logs are yours, and import.
+### Working with other people
 
-| From | What to pick | What comes over |
-|---|---|---|
-| Notes or personal-note | the workspace export `.zip` | pages with their nesting, icons and files; calendar events, still linked to their pages; your health logs; daily notes |
-| Notion | its export `.zip`, as Markdown & CSV or as HTML (zips inside the download are opened too) | pages and sub-pages, callouts, to-dos, toggles, equations, images and files; databases become a page with a table whose rows link to the row pages, each row page showing its properties |
-| Obsidian or another folder of notes | the vault or folder | folders become pages, `[[links]]` and `![[embeds]]`, front matter as a properties table, `> [!note]` callouts, `==highlights==`; `%%comments%%` are dropped |
-| Markdown, text or HTML files | one or more `.md`, `.txt` or `.html` files, or a `.zip` of them | a page per file; links between them become page links |
-| CSV | a `.csv` or `.tsv` file (UTF-8, or Korean Excel's CP949) | a page with a table, up to 1,000 rows |
-| A calendar | a `.ics` file from Google Calendar, Apple Calendar or Outlook | events in their time zones; repeating events are copied up to a year ahead, at most 500 per series |
+There are two ways for people to share notes.
 
-- **Where pages go.** They're added next to what's already there: importing the same pages twice makes two copies. Calendar events and health logs are only added once; ones already there are skipped.
-- **Health logs.** Each entry belongs to whoever logged it. An export can hold several people's logs, so you pick the one person whose logs become yours (the dialog suggests the member with your name).
-- **What's left out.** Files over 10 MB and files no page uses. The dialog lists anything it left out. An import can be up to 100 MB.
+- **From your Mac (same Wi-Fi or office network).**
+  1. In **Settings → Server**, turn on *Let other devices on your network join*, then quit and reopen Notes.
+  2. In **Settings → Invites**, create an invite link and send it to them.
+  3. They open Notes, choose **Connect to a server**, and paste the link.
 
-## Keyboard shortcuts
+  Your Mac has to be on and running Notes for them to reach it.
+- **On a server that's always on.** Someone technical sets it up (see [Running a server](#server)), and everyone connects to its address.
 
-| | |
+To share just one page, open it, click **Share**, and enter the person's email. When they sign in to the same server with that email, the page appears under *Shared with me*. Sharing a page also shares the pages inside it.
+
+### Moving your notes in
+
+Open **Import…** from the workspace menu (top of the sidebar) or from **Settings → General**, or drop files or a folder onto the window. Notes shows what it found before anything is added.
+
+| From | What to choose |
 |---|---|
-| ⌘K | Search (with text selected: link it) |
+| Notion | Notion's export `.zip` (Settings → Export in Notion; *Markdown & CSV* or *HTML*) |
+| Obsidian, or any folder of notes | the vault or folder |
+| Markdown, text or HTML files | the files, or a `.zip` of them |
+| A spreadsheet | a `.csv` file (Korean Excel files work too) |
+| Google, Apple or Outlook Calendar | an exported `.ics` file |
+| Notes | a workspace export `.zip` |
+
+To put the imported pages inside an existing page, use **Import into this page…** in that page's ⋯ menu.
+
+- Importing the same pages twice makes two copies. Calendar events and health logs that are already there aren't added again.
+- Files over 10 MB are left out, and one import can be up to 100 MB in total.
+
+### Keeping a backup
+
+- **Export:** Settings → General → **Export workspace** saves every page, file, event and health log in one `.zip`. You can import that file again later, here or on another computer.
+- **The data folder:** with *Use on this computer*, everything lives in `~/Library/Application Support/app.Notes.Notes/`. Quit Notes and copy that folder to back it up.
+
+<a name="shortcuts"></a>
+### Keyboard shortcuts
+
+| Keys | What they do |
+|---|---|
+| ⌘K | Search (with text selected: link it to a page) |
 | ⌘N | New page |
 | ⌘\\ | Show or hide the sidebar |
 | ⌘[ / ⌘] | Back / forward |
-| ⌘Z / ⇧⌘Z | Undo / redo (your own changes) |
+| ⌘Z / ⇧⌘Z | Undo / redo your own changes |
 | ⌘B ⌘I ⌘U ⇧⌘S ⌘E ⌘K | Bold, italic, underline, strikethrough, code, link |
-| ⌘⌥0 … ⌘⌥8 | Turn into text, heading 1–3, to-do, bullet, numbered, toggle, code |
+| ⌘⌥0 … ⌘⌥8 | Turn the block into text, heading 1–3, to-do, bullet, numbered list, toggle, code |
 | `/` | Block menu |
 | `[[` | Link a page |
-| Tab / ⇧Tab | Nest / un-nest |
-| ⇧⌘↑ / ⇧⌘↓ | Move the block |
+| Tab / ⇧Tab | Indent / outdent |
+| ⇧⌘↑ / ⇧⌘↓ | Move the block up / down |
 | ⌘D | Duplicate the block |
 | Esc | Select the block (then ↑/↓, ⇧↑/⇧↓, ⌫, ⌘C, ⌘D, Tab…) |
 | ⌘A ⌘A | Select every block |
-| ⇧Enter | Line break inside a block |
+| ⇧Return | New line inside a block |
+| ⌘+ / ⌘− | Bigger / smaller text |
 
-## How it's built
+### Good to know
+
+- Accounts use an email and a password. There's no "Sign in with Google" and no email codes.
+- If you forget your password on someone's server, the person running it can reset it.
+- Emoji are shown in one colour, and equations as readable text (`E = mc²`) rather than typeset maths.
+- There's no phone or web version; everyone uses the Mac app.
+
+---
+
+<a name="developers"></a>
+## For developers: building, running and changing it
+
+### Requirements
+
+- Rust 1.88 or later (edition 2024).
+- macOS for `scripts/bundle-macos.sh`. The app is plain [eframe](https://github.com/emilk/egui), so it may build on Linux and Windows too, but only macOS is tested.
+
+### Build and run
+
+```bash
+cargo run --release -p note-app        # the desktop app (binary: notes)
+cargo run --release -p note-server     # the standalone server
+scripts/bundle-macos.sh                # target/release/bundle/Notes.app and note-server
+```
+
+Set `NOTES_HOME=/some/dir` to keep the app's preferences and built-in server data somewhere else, for example to try a build without touching your real notes. By default they're in the platform data directory (`~/Library/Application Support/app.Notes.Notes/` on macOS): `prefs.json`, `server/notes.sqlite3` and `server/assets/`.
+
+### Layout
 
 ```
 crates/
   note-core/    shared model: page bodies as Yjs documents of blocks (doc/), rich text and
                 marks, Markdown in and out, fractional ordering keys, access rules (tree.rs),
-                export/import, calendar/health/graph rules, API types (api.rs)
+                export, import (import/), calendar/health/graph rules, API types (api.rs)
   note-server/  Axum + SQLite: accounts, workspaces, pages, sharing, live sync over a
                 WebSocket, search (FTS5 trigram), files, export/import, calendar, health
   note-app/     egui desktop app: networking (net.rs), state and actions (app.rs), the block
                 editor (editor/), screens (ui/)
+scripts/
+  bundle-macos.sh   builds Notes.app (the icon is drawn by the app itself) and note-server
 ```
 
-- **Page bodies**: each page is one Yjs document. All blocks live in one map keyed by block id; each block stores its type, parent, a fractional sort key, its text (a `Y.Text` whose formatting attributes are the marks) and its properties. Moving a block only rewrites its parent and key, so a concurrent move and edit both survive.
-- **Live sync**: the app keeps one WebSocket per session. Subscribing to a page exchanges state vectors, so each side sends exactly what the other lacks, and edits are then relayed as Yjs updates. The server keeps open pages in memory, saves them every second, and derives search text and `[[link]]` rows from them. Change notices ("pages changed", "calendar changed"…) on the same socket keep sidebars and views fresh.
-- **Access**: the rules personal-note enforced with Postgres row-level security live in `note_core::tree` and are applied by the server on every request and subscription. A share change re-checks open pages immediately.
+### How it works
 
-## Develop
+- **One app, optionally one server.** The app always talks to a note-server over HTTP and a WebSocket. With *Use on this computer* it starts one in-process on `127.0.0.1` (or on all interfaces when network sharing is on); otherwise it connects to a remote one.
+- **Page bodies** are Yjs documents ([yrs](https://github.com/y-crdt/y-crdt)). All blocks live in one map keyed by block id; each block stores its type, parent, a fractional sort key, its text (a `Y.Text` whose formatting attributes are the marks) and its properties. Moving a block only rewrites its parent and key, so a concurrent move and edit both survive.
+- **Live sync.** One WebSocket per session. Subscribing to a page exchanges state vectors, so each side sends exactly what the other lacks; edits are then relayed as Yjs updates. The server keeps open pages in memory, saves them every second, and derives search text and `[[link]]` rows from them. Change notices ("pages changed", "calendar changed"…) on the same socket keep sidebars and views fresh. Offline edits are kept and sent when the connection returns.
+- **Access.** The access rules (who may view, edit or share which page) live in `note_core::tree`. The server applies them on every request and subscription, and re-checks open pages as soon as a share changes.
+- **Import** (`note_core::import`) turns the uploaded files into a plan — pages, assets, events, health rows and warnings — without touching the database. The server (`import_api.rs`) then writes the plan in one transaction, skipping events and health rows that already exist. Notion, Obsidian, Markdown, HTML, CSV/TSV, `.ics` (with RRULE expansion and time zones) and our own export are supported.
+
+<a name="server"></a>
+### Running a server
 
 ```bash
-cargo test                               # everything (core rules, server API, app flows)
-cargo test -p note-app --test screens    # headless walkthroughs that also save screenshots;
-NOTES_SCREENS=/tmp/shots cargo test -p note-app --test editor_screens   # …into a folder you choose
+cargo run --release -p note-server -- --bind 0.0.0.0:7878 --data /var/lib/notes
+# or the binary from scripts/bundle-macos.sh: target/release/bundle/note-server
+```
+
+| Flag | Environment | Default | Meaning |
+|---|---|---|---|
+| `--bind` | `NOTES_BIND` | `127.0.0.1:7878` | address to listen on |
+| `--data` | `NOTES_DATA` | `data` | folder for `notes.sqlite3` and `assets/` |
+| `--closed-signup` | `NOTES_CLOSED_SIGNUP=1` | off | only allowlisted emails (and the very first account) may sign up |
+| `--name` | `NOTES_NAME` | `Notes` | name shown on the sign-in screen |
+
+For HTTPS, put it behind a reverse proxy such as Caddy; the app accepts `https://` addresses and uses `wss://` for live updates. Logging follows `RUST_LOG` (default `note_server=info`).
+
+Admin commands run against the data folder:
+
+```bash
+note-server allow add someone@example.com --data /var/lib/notes   # allowlist (turns it on)
+note-server allow list --data /var/lib/notes
+note-server reset-password someone@example.com 'new password' --data /var/lib/notes
+```
+
+### Tests
+
+```bash
+cargo test --workspace                     # everything: core rules, server API, app flows
+cargo clippy --workspace --all-targets     # kept at zero warnings
+cargo test -p note-app --test screens      # headless walkthroughs that also save screenshots
+NOTES_SCREENS=/tmp/shots cargo test -p note-app --test import_screens   # …into a folder you choose
 cargo test -p note-app --release --test perf -- --nocapture             # frame time of a 1,500-block page
 ```
 
-The app tests drive the real app headlessly with [egui_kittest](https://crates.io/crates/egui_kittest), including two users editing one page and a server restart in the middle of editing.
+- **note-core:** unit tests next to the code (Markdown round trips, ordering keys, access rules, import parsers).
+- **note-server** (`tests/`): the HTTP and WebSocket API against a real server on a temporary database.
+- **note-app** (`tests/`): drives the real app headlessly with [egui_kittest](https://crates.io/crates/egui_kittest), including two users editing one page, going offline, and a server restart in the middle of editing. The `*_screens` tests save PNGs under `target/tmp/`.
 
-## Differences from personal-note
+### Known limitations
 
-- Accounts use an email and password, so a self-hosted server needs no email service. There are no one-time codes, passkeys or Google sign-in.
-- Equations show as readable Unicode (`E = mc²`, `∑ᵢ xᵢ`) instead of KaTeX typesetting.
-- Emoji are drawn in one colour (with Google's [Noto Emoji](https://fonts.google.com/noto/specimen/Noto+Emoji) font, bundled under the SIL Open Font License in `crates/note-app/assets/fonts/`), because egui can't draw colour emoji fonts.
-- It's a desktop app rather than a website. Invite and shared-page links open a short page that explains how to open them in the app.
+- Sessions don't expire.
+- Accounts are email and password only (no OAuth, passkeys or one-time codes).
+- Equations are rendered as Unicode, not KaTeX. Emoji use the monochrome [Noto Emoji](https://fonts.google.com/noto/specimen/Noto+Emoji) font (SIL Open Font License, in `crates/note-app/assets/fonts/`), because egui can't draw colour emoji.
+- Profile pictures can be viewed by any signed-in user.
+- Moving a page under a page the server doesn't know returns 403 rather than 404.
+- Dragging a calendar event changes only its day, not its time.
+- Re-importing the same pages creates duplicates.
+- Desktop only. Invite and shared-page links open a short web page that explains how to open them in the app.
