@@ -58,7 +58,7 @@ Rust로만 만든 Mac용 데스크톱 앱입니다.
 
 ### 📥 앱 설치하기
 
-아직 내려받을 수 있는 설치 파일이 없어서, 이 프로젝트의 코드로 내 컴퓨터에서 한 번 앱을 빌드합니다. 실행 파일(런처)이 대신 해 주고 Notes를 엽니다. 처음에는 약 10분이 걸리며 대부분은 기다리는 시간입니다.
+아직 내려받을 수 있는 설치 파일이 없어서, 이 프로젝트의 코드로 내 컴퓨터에서 한 번 앱을 빌드합니다. 처음 빌드는 약 10분이 걸리며 대부분은 기다리는 시간입니다.
 
 **Mac에서**(macOS 11 이상)
 
@@ -67,18 +67,28 @@ Rust로만 만든 Mac용 데스크톱 앱입니다.
    git clone https://github.com/4kwang17/note.git
    ```
    개발자 도구를 설치하라는 창이 나오면 **설치**를 누르고, 끝난 뒤 같은 줄을 다시 붙여넣습니다.
-2. Finder에서 홈 폴더 → **note** 폴더를 열고 **Start Notes (Mac).command**를 더블클릭합니다.
-3. 처음에는 Rust(Notes를 만든 언어)를 설치할지 묻습니다. `y`를 입력하고 Return을 누르면 Notes를 빌드한 뒤 엽니다.
+2. Rust(Notes를 만든 언어)를 설치합니다. 아래 줄을 붙여넣고 Return을 누른 뒤, 기본값으로 진행하도록 Return을 한 번 더 누릅니다. 끝나면 터미널을 종료(⌘Q)하고 다시 엽니다.
+   ```bash
+   curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+   ```
+3. 아래 줄을 붙여넣고 Return을 누르면 Notes를 빌드한 뒤 엽니다.
+   ```bash
+   cd note && scripts/bundle-macos.sh && open target/release/bundle/Notes.app
+   ```
 
-다음부터는 **Start Notes (Mac).command**를 더블클릭하면 바로 열립니다. `note/target/release/bundle/`의 **Notes.app**을 응용 프로그램 폴더로 끌어 놓아도 됩니다. 업데이트하려면 터미널에서 `cd note && git pull`을 실행하고 런처를 더블클릭하세요. 바뀐 부분만 다시 빌드합니다.
+다음부터는 **Notes.app**을 열면 됩니다. `note/target/release/bundle/`의 **Notes.app**을 응용 프로그램 폴더로 끌어 놓으면 찾기 쉽습니다. 업데이트하려면 터미널에서 `cd note && git pull && scripts/bundle-macos.sh`를 실행하세요. 바뀐 부분만 다시 빌드합니다.
 
 **Windows에서**(Windows 10 또는 11. 새로 추가되어 Mac 버전만큼 테스트되지는 않았습니다)
 
-1. 이 프로젝트의 GitHub 페이지에서 **Code → Download ZIP**을 눌러 내려받고 압축을 풉니다(Git을 쓴다면 `git clone`).
-2. 폴더를 열고 **Start Notes (Windows).bat**을 더블클릭합니다. Windows SmartScreen 경고가 나오면 **추가 정보 → 실행**을 누릅니다.
-3. 처음에는 Microsoft C++ 빌드 도구와 Rust(수 GB)를 설치할지 묻습니다. `Y`를 입력하면 Notes를 빌드한 뒤 엽니다.
+1. https://visualstudio.microsoft.com/downloads/ 에서 **Build Tools for Visual Studio**를 설치하면서 **Desktop development with C++**(C++를 사용한 데스크톱 개발)를 선택합니다(수 GB). 이어서 https://rustup.rs 에서 Rust를 설치합니다(`rustup-init.exe`를 실행하고 Enter).
+2. 이 프로젝트의 GitHub 페이지에서 **Code → Download ZIP**을 눌러 내려받고 압축을 풉니다(Git을 쓴다면 `git clone`).
+3. 폴더를 열고 주소 표시줄에 `cmd`를 입력한 뒤 Enter를 누릅니다. 열린 창에 아래 줄을 입력하고 Enter를 누릅니다.
+   ```bat
+   cargo build --release -p note-app
+   ```
+4. 끝나면 `target\release\`의 **notes.exe**를 더블클릭합니다.
 
-다음부터는 **Start Notes (Windows).bat**을 다시 더블클릭하면 됩니다. 업데이트하려면 새 ZIP을 같은 폴더에 풀거나 `git pull`을 한 뒤 런처를 더블클릭하세요.
+다음부터는 **notes.exe**를 다시 더블클릭하면 됩니다(오른쪽 클릭 → **시작 화면에 고정**하면 찾기 쉽습니다). 업데이트하려면 새 ZIP을 같은 폴더에 풀거나 `git pull`을 한 뒤 빌드 줄을 다시 실행하세요.
 
 <a name="first-launch"></a>
 
@@ -235,7 +245,7 @@ Obsidian 볼트나 Markdown 노트 폴더를 계속 쓰려면 그냥 볼트로 �
 ### 🧰 요구 사항
 
 - Rust 1.88 이상(edition 2024).
-- `scripts/bundle-macos.sh`는 macOS 전용입니다. 앱은 순수한 [eframe](https://github.com/emilk/egui)이고 Windows용 런처도 있지만, 테스트를 돌리는 환경은 macOS이며 Windows와 Linux는 테스트하지 않았습니다.
+- `scripts/bundle-macos.sh`는 macOS 전용입니다. 앱은 순수한 [eframe](https://github.com/emilk/egui)이고 Windows에서도 빌드되지만, 테스트를 돌리는 환경은 macOS이며 Windows와 Linux는 테스트하지 않았습니다.
 
 <a name="build"></a>
 
@@ -248,7 +258,7 @@ scripts/bundle-macos.sh                # target/release/bundle/Notes.app 과 not
 scripts/wifi.sh                        # 앱이 연 서버를 로컬 네트워크에 공개해 실행(notes --wifi)
 ```
 
-루트의 런처 `Start Notes (Mac).command`와 `Start Notes (Windows).bat`은 빌드 도구와 Rust가 있는지 확인하고(없으면 설치를 제안), `cargo build --release`를 실행한 뒤, macOS에서는 빌드가 더 새로우면 Notes.app을 다시 묶고 앱을 엽니다. Windows의 릴리스 빌드는 콘솔 창 없이 실행됩니다(`windows_subsystem`).
+Windows의 릴리스 빌드는 콘솔 창 없이 실행되며(`windows_subsystem`) 앱 아이콘이 들어갑니다(`build.rs`).
 
 `NOTES_HOME=/some/dir`를 설정하면 앱 자체의 파일을 다른 곳에 둡니다. 실제 노트를 건드리지 않고 빌드를 시험할 때 유용합니다. 기본 위치는 플랫폼 데이터 디렉터리(macOS에서는 `~/Library/Application Support/app.Notes.Notes/`)이며, `prefs.json`, `vaults/<hash>/`(볼트마다의 캐시), `server/`(직접 연 서버의 데이터베이스와 업로드 파일)가 들어 있습니다.
 

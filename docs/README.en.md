@@ -56,7 +56,7 @@ It is a desktop app for the Mac, written entirely in Rust.
 
 ### 📥 Getting the app
 
-There's no download yet: the app is built once on your computer from this project's code. A launcher file does it for you, then opens Notes. The first time takes about 10 minutes, mostly waiting.
+There's no download yet: the app is built once on your computer from this project's code. The first build takes about 10 minutes, mostly waiting.
 
 **On a Mac** (macOS 11 or later)
 
@@ -65,18 +65,28 @@ There's no download yet: the app is built once on your computer from this projec
    git clone https://github.com/4kwang17/note.git
    ```
    If your Mac asks to install developer tools, click **Install**, wait until it's done, and paste the line again.
-2. In Finder, open your home folder, then the **note** folder, and double-click **Start Notes (Mac).command**.
-3. The first time, it asks to install Rust (the language Notes is written in): type `y` and press Return. It then builds Notes and opens it.
+2. Install Rust (the language Notes is written in): paste this line, press Return, and press Return again to accept the defaults. Then quit Terminal (⌘Q) and open it again.
+   ```bash
+   curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+   ```
+3. Paste this line and press Return. It builds Notes and opens it.
+   ```bash
+   cd note && scripts/bundle-macos.sh && open target/release/bundle/Notes.app
+   ```
 
-Next time, double-click **Start Notes (Mac).command** again; it opens Notes straight away. You can also drag **Notes.app** from `note/target/release/bundle/` into your Applications folder. To update, run `cd note && git pull` in Terminal, then double-click the launcher: it rebuilds what changed.
+Next time, open **Notes.app**: drag it from `note/target/release/bundle/` into your Applications folder to find it there. To update, run `cd note && git pull && scripts/bundle-macos.sh` in Terminal: it rebuilds what changed.
 
 **On Windows** (Windows 10 or 11; new, and not tested as much as the Mac version)
 
-1. On this project's GitHub page, click **Code → Download ZIP**, and unzip it (or `git clone` it if you use Git).
-2. Open the folder and double-click **Start Notes (Windows).bat**. If Windows SmartScreen warns about it, click **More info → Run anyway**.
-3. The first time, it offers to install Microsoft's C++ build tools and Rust (a few GB): type `Y`. It then builds Notes and opens it.
+1. Install **Build Tools for Visual Studio** from https://visualstudio.microsoft.com/downloads/ and tick **Desktop development with C++** (a few GB). Then install Rust from https://rustup.rs (run `rustup-init.exe` and press Enter).
+2. On this project's GitHub page, click **Code → Download ZIP**, and unzip it (or `git clone` it if you use Git).
+3. Open the folder, type `cmd` in the address bar and press Enter. In the window that opens, type this and press Enter:
+   ```bat
+   cargo build --release -p note-app
+   ```
+4. When it's done, double-click **notes.exe** in `target\release\`.
 
-Next time, double-click **Start Notes (Windows).bat** again. To update, download the new ZIP into the same folder (or `git pull`) and double-click the launcher.
+Next time, double-click **notes.exe** again (right-click it → **Pin to Start** to find it there). To update, download the new ZIP into the same folder (or `git pull`) and run the build line again.
 
 <a name="first-launch"></a>
 
@@ -233,7 +243,7 @@ To put the imported pages inside an existing page, use **Import into this page�
 ### 🧰 Requirements
 
 - Rust 1.88 or later (edition 2024).
-- macOS for `scripts/bundle-macos.sh`. The app is plain [eframe](https://github.com/emilk/egui) and has a Windows launcher; macOS is what the tests run on, Windows and Linux are untested.
+- macOS for `scripts/bundle-macos.sh`. The app is plain [eframe](https://github.com/emilk/egui) and builds on Windows; macOS is what the tests run on, Windows and Linux are untested.
 
 <a name="build"></a>
 
@@ -246,7 +256,7 @@ scripts/bundle-macos.sh                # target/release/bundle/Notes.app and not
 scripts/wifi.sh                        # the app hosting its server on the local network (notes --wifi)
 ```
 
-The launchers at the root, `Start Notes (Mac).command` and `Start Notes (Windows).bat`, check for the build tools and Rust (offering to install them), run `cargo build --release`, pack Notes.app on macOS when the build is newer, and open the app. A release build on Windows has no console window (`windows_subsystem`).
+A release build on Windows has no console window (`windows_subsystem`) and carries the app's icon (`build.rs`).
 
 Set `NOTES_HOME=/some/dir` to keep the app's own files somewhere else, for example to try a build without touching your real notes. By default they're in the platform data directory (`~/Library/Application Support/app.Notes.Notes/` on macOS): `prefs.json`, `vaults/<hash>/` (each vault's cache) and `server/` (the hosted server's database and uploads).
 

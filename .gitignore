@@ -3,3 +3,5 @@
 /data
 *.sqlite3
 *.sqlite3-*
+# A vault of real notes kept inside the checkout.
+/NOTE/

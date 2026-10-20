@@ -80,8 +80,7 @@ Sync your vault between computers, or connect to a Notes server to edit the same
 
 ```bash
 git clone https://github.com/4kwang17/note.git && cd note
-open "Start Notes (Mac).command"     # or double-click it (on Windows: Start Notes (Windows).bat)
-cargo run --release -p note-app      # or run the app yourself
+cargo run --release -p note-app      # run the app
 scripts/bundle-macos.sh              # or build Notes.app into target/release/bundle/
 scripts/wifi.sh                      # host a server for others on your Wi-Fi
 ```

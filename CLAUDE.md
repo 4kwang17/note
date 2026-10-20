@@ -13,8 +13,6 @@ scripts/wifi.sh                            # run the app hosting its server on t
 NOTES_HOME=$(mktemp -d) target/release/bundle/Notes.app/Contents/MacOS/Notes   # try a build without touching real data
 ```
 
-Launchers for non-technical users sit at the root: `Start Notes (Mac).command` (bash; checks Xcode tools and Rust, builds, re-bundles when the binary is newer, opens Notes.app) and `Start Notes (Windows).bat` (CRLF via `.gitattributes`; offers winget installs of the VS C++ build tools and rustup, builds, starts `target\release\notes.exe`). The Windows side can't be built or tested from this Mac (no cross toolchain); say so when changing it.
-
 Do **not** run `cargo fmt`: the code isn't formatted with default rustfmt settings (long single-line expressions are the house style), and it would rewrite thousands of lines.
 
 ## Layout
