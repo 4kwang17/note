@@ -1,5 +1,5 @@
-//! The app icon, drawn in code: a black page with a folded corner and lines of text, on a
-//! transparent background like a file icon.
+//! The app icon, drawn in code: a light page with a cut corner and lines of text, and a round
+//! badge at its bottom left, on a transparent background like a file icon.
 
 mod draw;
 

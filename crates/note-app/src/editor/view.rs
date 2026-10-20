@@ -42,6 +42,8 @@ pub enum EditorEvent {
     CreateLinkedPage { id: Id, title: String },
     /// A sub-page block was deleted: its page goes to the trash.
     TrashPage(Id),
+    /// Undo or redo brought back (`true`) or took away these sub-page blocks.
+    HistoryPages(Vec<(Id, bool)>),
     /// Pick a file for an image or file block.
     PickFile { block: String, image: bool },
     /// Files dropped on the page.
@@ -259,6 +261,9 @@ impl PageEditor {
         }
         if let Some((block, image)) = self.ui_pick_after.take() {
             events.push(EditorEvent::PickFile { block, image });
+        }
+        if !self.history_pages.is_empty() {
+            events.push(EditorEvent::HistoryPages(std::mem::take(&mut self.history_pages)));
         }
         events
     }

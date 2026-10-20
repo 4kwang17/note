@@ -73,6 +73,7 @@ pub(super) async fn ingest(st: &AppState, vault: &Vault, s: &mut Synced, first: 
     let health_changed = HEALTH_FILES.iter().any(|(_, f)| data_changed(f, layout::HEALTH_META));
     let foods_changed = metas.get(layout::FOODS_META).is_some_and(|seen| changed(layout::FOODS_META, seen));
     let meta_changed = metas.get(layout::VAULT_META).is_some_and(|seen| changed(layout::VAULT_META, seen));
+    let seen_before = s.seen.clone();
 
     if pages_changed || !foreign.is_empty() {
         pages(st, vault, s, &now, &foreign, first).await?;
@@ -89,8 +90,11 @@ pub(super) async fn ingest(st: &AppState, vault: &Vault, s: &mut Synced, first: 
     if meta_changed {
         workspace_meta(st, vault, s).await?;
     }
-    // Remember the files as they are now; what was read is in step with the cache.
-    s.seen = now.into_iter().chain(metas).collect();
+    // Remember the files as they are now; what was read is in step with the cache. Files
+    // written above (sidecars) are newer than the walk: read as changed, they would be read
+    // and written again, and again.
+    let written: Vec<(String, Seen)> = s.seen.iter().filter(|(path, seen)| seen_before.get(*path) != Some(*seen)).map(|(path, seen)| (path.clone(), seen.clone())).collect();
+    s.seen = now.into_iter().chain(metas).chain(written).collect();
     Ok(())
 }
 

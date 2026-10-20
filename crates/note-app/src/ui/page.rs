@@ -476,6 +476,7 @@ fn handle_event(st: &mut State, page: Id, e: EditorEvent) {
             });
         }
         EditorEvent::TrashPage(id) => st.trash_page(id),
+        EditorEvent::HistoryPages(pages) => st.follow_history(page, pages),
         EditorEvent::PickFile { block, image } => {
             let mut dialog = rfd::FileDialog::new();
             if image {

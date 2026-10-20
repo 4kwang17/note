@@ -139,6 +139,8 @@ pub struct PageEditor {
     pub denied: bool,
     pub rows: Vec<Row>,
     dirty: bool,
+    /// Sub-pages whose blocks undo or redo brought back (`true`) or took away, for the app.
+    history_pages: Vec<(Id, bool)>,
     /// Toggles shown open (local, like Notion).
     pub open_toggles: HashSet<String>,
     pub pending_focus: Option<(TextTarget, CursorReq)>,
@@ -192,6 +194,7 @@ impl PageEditor {
             denied: false,
             rows: Vec::new(),
             dirty: true,
+            history_pages: Vec::new(),
             open_toggles: HashSet::new(),
             pending_focus: None,
             caret: None,
@@ -653,17 +656,28 @@ impl PageEditor {
                 blocks.set_header(&mut txn, &id, on);
             }
             Cmd::Undo => {
+                let before = self.subpage_ids();
                 self.session.undo.undo_blocking();
-                self.after_history();
+                self.after_history(before);
             }
             Cmd::Redo => {
+                let before = self.subpage_ids();
                 self.session.undo.redo_blocking();
-                self.after_history();
+                self.after_history(before);
             }
         }
     }
 
-    fn after_history(&mut self) {
+    /// The pages the body's sub-page blocks show.
+    fn subpage_ids(&self) -> HashSet<Id> {
+        let view = self.session.blocks.read(&self.session.doc.transact());
+        note_core::doc::extract::subpage_blocks(&view).into_iter().filter_map(|(_, page)| page.parse().ok()).collect()
+    }
+
+    fn after_history(&mut self, subpages_before: HashSet<Id>) {
+        let after = self.subpage_ids();
+        self.history_pages.extend(after.difference(&subpages_before).map(|p| (*p, true)));
+        self.history_pages.extend(subpages_before.difference(&after).map(|p| (*p, false)));
         self.dirty = true;
         self.rebuild();
         // Keep editing where we were, if that text still exists.
@@ -1072,6 +1086,25 @@ mod tests {
         ed.cmds.push(Cmd::Redo);
         ed.apply_cmds();
         assert_eq!(ed.rows.len(), 2);
+    }
+
+    #[test]
+    fn undo_and_redo_report_the_sub_pages_they_bring_back_or_take_away() {
+        let mut ed = editor_with(&[("intro", BlockType::Paragraph)]);
+        let page = Id::new_v4();
+        ed.cmds.push(Cmd::InsertAfter { after: Some(id(&ed, 0)), blocks: vec![NewBlock::new(BlockType::Subpage).with_props(BlockProps::subpage(&page.to_string()))], focus: false });
+        ed.apply_cmds();
+        ed.session.undo_boundary();
+        ed.cmds.push(Cmd::Delete(vec![id(&ed, 1)]));
+        ed.apply_cmds();
+        ed.session.undo_boundary();
+        assert!(ed.history_pages.is_empty(), "deleting reports through TrashPage");
+        ed.cmds.push(Cmd::Undo);
+        ed.apply_cmds();
+        assert_eq!(std::mem::take(&mut ed.history_pages), vec![(page, true)]);
+        ed.cmds.push(Cmd::Redo);
+        ed.apply_cmds();
+        assert_eq!(std::mem::take(&mut ed.history_pages), vec![(page, false)]);
     }
 
     #[test]

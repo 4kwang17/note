@@ -229,6 +229,38 @@ fn nests_a_newer_notion_export_whose_folders_have_no_ids() {
 }
 
 #[test]
+fn reads_shortened_notion_folders_cut_links_and_equations() {
+    let (first, second, notes, lecture) = ("184c0000000000000000000000005893", "196c00000000000000000000000afd73", "235c0000000000000000000000000001", "3d6c0000000000000000000000000002");
+    let body = "Bagging, $a_1=2,\\ \\ a_3=2\\ \\$ : yes\n\n![image.png](Boosting%20(AdaBoost/image.png)\n\n$$\n\nP(E)=\\frac{1}{2}\\\\\n- x\n\n$$\n";
+    let files = vec![
+        file(&format!("Dashboard {first}.md"), "# Dashboard\n"),
+        file("Dashboard/Old 0000000000000000000000000000000a.md", "# Old\n"),
+        file(&format!("Dashboard {second}.md"), "# Dashboard\n"),
+        // Two pages named alike: the folder of the second has its id shortened.
+        file(&format!("Dashboard 196c-fd73/Notes {notes}.md"), "# Notes\n"),
+        // A long name cut short, `(` and all.
+        file(&format!("Dashboard 196c-fd73/Notes/Boosting (AdaBoost {lecture}.md"), &format!("# Boosting\n\n{body}")),
+        file("Dashboard 196c-fd73/Notes/Boosting (AdaBoost/image.png", "png"),
+    ];
+    let plan = planned(&files);
+    let parent = |i: usize| plan.pages[i].parent.map(|p| plan.pages[p].path.clone());
+    let (notes_i, _) = page(&plan, "Notes");
+    assert_eq!(parent(notes_i).as_deref(), Some(format!("Dashboard {second}.md").as_str()));
+    assert_eq!(parent(page(&plan, "Old").0).as_deref(), Some(format!("Dashboard {first}.md").as_str()));
+    let (lecture_i, boosting) = page(&plan, "Boosting");
+    assert_eq!(parent(lecture_i).as_deref(), Some(plan.pages[notes_i].path.as_str()));
+    assert!(plan.warnings.is_empty(), "{:?}", plan.warnings);
+    let image = boosting.blocks.iter().find(|b| b.kind == BlockType::Image).expect("the image");
+    assert_eq!(image.props.asset, format!("{ASSET_REF}Dashboard 196c-fd73/Notes/Boosting (AdaBoost/image.png"));
+    // Notion's trailing TeX spaces don't keep an equation from closing.
+    let math: Vec<_> = boosting.blocks[0].text.segments().filter(|s| s.marks.math).map(|s| s.text.to_owned()).collect();
+    assert_eq!(math, [r"a_1=2,\ \ a_3=2"]);
+    // A display equation with blank lines in it, and a line that looks like a list item.
+    let eq = boosting.blocks.iter().find(|b| b.kind == BlockType::Equation).expect("the equation");
+    assert_eq!(eq.text.as_str(), "P(E)=\\frac{1}{2}\\\\ - x");
+}
+
+#[test]
 fn paths_and_names() {
     assert_eq!(resolve("a/b/c.md", "../d%20e.md").as_deref(), Some("a/d e.md"));
     assert_eq!(resolve("a.md", "../x.md"), None);

@@ -112,7 +112,7 @@ Used Notes before vaults existed? Open **Settings → Server & account → Move 
 - **Format text:** select it to see the toolbar, or use ⌘B (bold), ⌘I (italic), ⌘U (underline), ⌘K (link).
 - **Select blocks:** drag from the empty space beside or below them; every block the box touches is selected. Then ⌫ deletes them, ⌘C copies them, and Tab nests them.
 - **Move a block:** drag the handle to its left, or press ⇧⌘↑ / ⇧⌘↓.
-- **Undo:** ⌘Z undoes only your own changes, even when others are editing.
+- **Undo:** ⌘Z (Ctrl+Z on Windows) undoes only your own changes, even when others are editing. Undoing the deletion of sub-page blocks brings their pages back from the Trash.
 - **Daily note:** in the **Calendar**, click a day, then **Create daily note**.
 - **Another vault:** click the vault's name at the top of the sidebar to switch to a recent one, open another or **Close vault**.
 - **Text size:** ⌘+ and ⌘−, or Settings → Appearance.

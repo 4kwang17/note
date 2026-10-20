@@ -483,10 +483,17 @@ pub fn plan_import(files: &[ImportFile], opts: &PlanOptions) -> ImportPlan {
         nodes.push(Node { path: f.path.clone(), kind: Some(*kind), name: strip_notion_id(stem).to_owned(), order: *order });
         let dir = dir_of(&f.path);
         // `Name/Name.md`, then `Name.md` beside `Name/` (newer Notion exports leave the id
-        // off the folder: `Name 1a2b….md` beside `Name/`).
+        // off the folder: `Name 1a2b….md` beside `Name/`, or shorten it to its first and last
+        // four digits when names repeat: beside `Name 1a2b-cdef/`).
         let inside = dir.rsplit('/').next() == Some(stem) && !dir.is_empty();
         let beside = join(dir, stem);
-        let beside = if shape.notion && !dirs.contains(&beside) { join(dir, strip_notion_id(stem)) } else { beside };
+        let beside = match notion_id(stem) {
+            Some(id) if shape.notion && !dirs.contains(&beside) => {
+                let short = join(dir, &format!("{} {}-{}", strip_notion_id(stem), &id[..4], &id[28..]));
+                if dirs.contains(&short) { short } else { join(dir, strip_notion_id(stem)) }
+            }
+            _ => beside,
+        };
         if inside && *kind != Kind::Csv {
             dir_page.insert(dir.to_owned(), n);
             folder_of.insert(n, dir.to_owned());

@@ -324,6 +324,26 @@ async fn trash_and_restore_take_the_whole_subtree() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn restoring_after_an_undo_leaves_the_parents_body_alone() {
+    let server = Server::start().await;
+    let owner = server.signup("owner@example.com").await;
+    let a = owner.page("A").await;
+    let b = owner.sub_page(a, "B").await;
+    let c = owner.sub_page(a, "C").await;
+    owner.trash(b).await.unwrap();
+    owner.trash(c).await.unwrap();
+    assert_eq!(server.body(&owner, a).await.subpages(), Vec::<Id>::new());
+
+    // Restored from the trash: the block comes back.
+    owner.restore(b).await.unwrap();
+    assert_eq!(server.body(&owner, a).await.subpages(), vec![b]);
+    // An undo already put it back (or will): no second block.
+    let restored: Page = owner.api.post(&format!("/api/pages/{c}/restore"), &note_core::api::RestorePage { keep_parent_body: true }).await.unwrap();
+    assert!(restored.is_live());
+    assert_eq!(server.body(&owner, a).await.subpages(), vec![b]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn invitees_trash_and_restore_sub_pages_but_not_the_shared_page() {
     let server = Server::start().await;
     let (owner, member, viewer, _outsider) = team(&server).await;

@@ -153,6 +153,22 @@ fn inline_text(text: &str, obsidian: bool) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while !rest.is_empty() {
+        if rest.starts_with('$')
+            && !out.ends_with('\\')
+            && let Some((math, len)) = inline_math(rest)
+        {
+            out.push_str(&math);
+            rest = &rest[len..];
+            continue;
+        }
+        if let Some(after) = rest.strip_prefix("](")
+            && let Some((dest, len)) = unpaired_destination(after)
+        {
+            out.push_str("](");
+            out.push_str(&dest);
+            rest = &after[len..];
+            continue;
+        }
         if let Some(after) = rest.strip_prefix("![[").or_else(|| rest.strip_prefix("[["))
             && let Some(close) = after.find("]]")
             && !after[..close].contains('\n')
@@ -178,6 +194,34 @@ fn inline_text(text: &str, obsidian: bool) -> String {
         rest = &rest[c.len_utf8()..];
     }
     out
+}
+
+/// An inline equation at the start of `rest` whose end has to change, and the length it
+/// replaces. Notion writes one that ends in TeX spaces (`a\ `) as `$a\ \$`, but a `$` after a
+/// space or a `\` doesn't close an equation: that tail is dropped (it shows as nothing).
+fn inline_math(rest: &str) -> Option<(String, usize)> {
+    let after = rest.strip_prefix('$')?;
+    if after.is_empty() || after.starts_with(['$', ' ', '\t']) {
+        return None;
+    }
+    let close = after.find('$')?;
+    let body = &after[..close];
+    let kept = body.trim_end_matches([' ', '\\']);
+    // Only TeX: `$5 and \$6` is prices.
+    (kept.len() < body.len() && kept.contains(['\\', '_', '^', '{', '='])).then(|| (format!("${kept}$"), close + 2))
+}
+
+/// The destination of a link (after `](`) when its parentheses don't pair up, with them
+/// encoded, and the length it replaces. Notion shortens long folder names, which can cut off
+/// a `)`: `](Boosting%20(AdaBoost/image.png)` would not be a link.
+fn unpaired_destination(after: &str) -> Option<(String, usize)> {
+    let run = &after[..after.find(char::is_whitespace).unwrap_or(after.len())];
+    let close = run.rfind(')')?;
+    let dest = &run[..close];
+    if dest.starts_with('<') || dest.matches('(').count() == dest.matches(')').count() {
+        return None;
+    }
+    Some((format!("{})", dest.replace('(', "%28").replace(')', "%29")), close + 1))
 }
 
 /// Obsidian's callout types and the emoji they get.
@@ -238,6 +282,8 @@ pub fn rewrite(text: &str, obsidian: bool) -> String {
     let mut fence: Option<String> = None;
     let mut aside: Option<Vec<String>> = None;
     let mut in_comment = false;
+    // A display equation being read: the `$$` line's indent and the lines since.
+    let mut math: Option<(String, Vec<String>)> = None;
     for raw in text.lines() {
         let trimmed = raw.trim_start();
         // Fenced code.
@@ -246,6 +292,23 @@ pub fn rewrite(text: &str, obsidian: bool) -> String {
                 fence = None;
             }
             push(&mut out, &mut aside, raw.to_owned());
+            continue;
+        }
+        // Display equations between `$$` lines (Notion's export) pass through, without the
+        // blank lines that would end them.
+        if math.is_some() {
+            if trimmed.trim_end() == "$$" {
+                let (indent, lines) = math.take().expect("in an equation");
+                for line in equation_lines(&indent, &lines) {
+                    push(&mut out, &mut aside, line);
+                }
+            } else if let Some((_, lines)) = &mut math {
+                lines.push(raw.to_owned());
+            }
+            continue;
+        }
+        if !in_comment && trimmed.trim_end() == "$$" {
+            math = Some((raw[..raw.len() - trimmed.len()].to_owned(), Vec::new()));
             continue;
         }
         if !in_comment && (trimmed.starts_with("```") || trimmed.starts_with("~~~")) {
@@ -319,12 +382,40 @@ pub fn rewrite(text: &str, obsidian: bool) -> String {
             push(&mut out, &mut aside, String::new());
         }
     }
+    // An equation never closed: its lines as they were.
+    if let Some((indent, lines)) = math {
+        push(&mut out, &mut aside, format!("{indent}$$"));
+        for line in lines {
+            push(&mut out, &mut aside, inline(&line, obsidian));
+        }
+    }
     if let Some(lines) = aside {
         out.extend(aside_to_quote(lines));
     }
     let mut s = out.join("\n");
     s.push('\n');
     s
+}
+
+/// A display equation's TeX lines between `$$` lines, at `indent`: blank lines dropped, and a
+/// line that Markdown would read as a list item, heading or quote (`- b`, `= c`) joined to
+/// the one before.
+fn equation_lines(indent: &str, tex: &[String]) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for t in tex.iter().map(|l| l.trim()).filter(|l| !l.is_empty()) {
+        let block_like = t.starts_with(['-', '+', '*', '#', '>', '=', '|']) || t.split_once(['.', ')']).is_some_and(|(n, _)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+        match lines.last_mut() {
+            Some(last) if block_like => {
+                last.push(' ');
+                last.push_str(t);
+            }
+            _ => lines.push(t.to_owned()),
+        }
+    }
+    let mut out = vec![format!("{indent}$$")];
+    out.extend(lines.into_iter().map(|l| format!("{indent}{l}")));
+    out.push(format!("{indent}$$"));
+    out
 }
 
 fn push(out: &mut Vec<String>, aside: &mut Option<Vec<String>>, line: String) {
@@ -425,6 +516,14 @@ mod tests {
         assert_eq!(blocks[1].props.emoji, "💡");
         assert_eq!(blocks[1].text.as_str(), "Remember this");
         assert_eq!(blocks[2].props.emoji, "🔥");
+    }
+
+    #[test]
+    fn leaves_prices_and_paired_links_alone() {
+        for md in ["$5 and \\$6 \n", "![a](x(1).png) and [b](y.md)(c)\n", "$$\nunclosed\n", "a $x\\ $ b\n"] {
+            assert_eq!(rewrite(md, false), md);
+        }
+        assert_eq!(rewrite("$a_1\\ \\$ b ![c](d%20(e/f.png).\n", false), "$a_1$ b ![c](d%20%28e/f.png).\n");
     }
 
     #[test]

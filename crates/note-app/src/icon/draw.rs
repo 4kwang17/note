@@ -33,37 +33,36 @@ fn blend(px: &mut Rgba<u8>, color: [u8; 3], alpha: f32) {
 pub fn render(size: u32) -> RgbaImage {
     let s = size as f32;
     let mut img = RgbaImage::from_pixel(size, size, Rgba([0, 0, 0, 0]));
-    // The page fills the square, like a file icon, on a transparent background.
-    let (pw, ph) = (s * 0.32, s * 0.42);
-    let (pcx, pcy) = (s / 2.0, s / 2.0);
-    let (right, top) = (pcx + pw, pcy - ph);
-    let fold = s * 0.13;
-    // A thin light outline keeps the black page visible on dark taskbars and docks.
-    let edge = (s * 0.02).max(1.0);
+    let (dark, paper, halo) = ([60, 60, 62], [242, 242, 242], [250, 250, 250]);
+    // The page, its top-right corner cut off, on a transparent background like a file icon.
+    let (left, right, top, bottom) = (s * 0.205, s * 0.865, s * 0.12, s * 0.895);
+    let (pcx, pcy, pw, ph) = ((left + right) / 2.0, (top + bottom) / 2.0, (right - left) / 2.0, (bottom - top) / 2.0);
+    let cut = s * 0.24;
+    let outline = (s * 0.055).max(1.0);
+    // A light rim around everything keeps the dark parts apart on dark taskbars, and the badge
+    // apart from the page.
+    let rim = (s * 0.045).max(1.0);
+    let (ccx, ccy, cr) = (s * 0.26, s * 0.725, s * 0.195);
     for y in 0..size {
         for x in 0..size {
             let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
             let px = img.get_pixel_mut(x, y);
-            let page_d = rounded_rect_sdf(fx, fy, pcx, pcy, pw, ph, s * 0.04);
-            // Distance past the fold's diagonal, from (right - fold, top) to (right, top + fold).
-            let beyond = ((fx - right) - (fy - top) + fold) * std::f32::consts::FRAC_1_SQRT_2;
-            blend(px, [236, 236, 238], coverage(page_d - edge) * coverage(beyond - edge));
-            // The page, its top-right corner folded down.
-            let page = coverage(page_d);
-            blend(px, [22, 22, 24], page * coverage(beyond));
-            // The flap: the triangle just inside the diagonal.
-            let flap = fx >= right - fold && fy <= top + fold && (fx - right + fold) <= (fy - top);
-            if flap {
-                blend(px, [120, 120, 124], page * coverage(beyond));
+            // Distance past the cut's diagonal, from (right - cut, top) to (right, top + cut).
+            let beyond = ((fx - right) - (fy - top) + cut) * std::f32::consts::FRAC_1_SQRT_2;
+            let page_d = rounded_rect_sdf(fx, fy, pcx, pcy, pw, ph, s * 0.02).max(beyond);
+            let circle_d = ((fx - ccx).powi(2) + (fy - ccy).powi(2)).sqrt() - cr;
+            blend(px, halo, coverage(page_d.min(circle_d) - rim));
+            blend(px, dark, coverage(page_d));
+            blend(px, paper, coverage(page_d + outline));
+            // Lines of text: a short heading, then two lines the badge partly covers.
+            for (lcy, len) in [(0.355, 0.165), (0.50, 0.35), (0.645, 0.35)] {
+                let half_len = s * len / 2.0;
+                let d = rounded_rect_sdf(fx, fy, s * 0.335 + half_len, s * lcy, half_len, s * 0.028, s * 0.006);
+                blend(px, dark, coverage(d));
             }
-            // Lines of text, the first one brightest.
-            let lines = [(-0.30, 1.0, [255, 255, 255]), (-0.05, 1.2, [200, 200, 202]), (0.20, 1.2, [200, 200, 202]), (0.45, 0.75, [200, 200, 202])];
-            for (dy, len, color) in lines {
-                let (half_len, lcy) = (pw * len / 2.0, pcy + ph * dy);
-                let lcx = pcx - pw * 0.6 + half_len;
-                let d = rounded_rect_sdf(fx, fy, lcx, lcy, half_len, s * 0.022, s * 0.022);
-                blend(px, color, coverage(d));
-            }
+            // The round badge at the bottom left.
+            blend(px, halo, coverage(circle_d - rim));
+            blend(px, dark, coverage(circle_d));
         }
     }
     img

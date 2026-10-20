@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use axum::extract::{Path, State};
 use axum::{Json, Router, routing};
-use note_core::api::{Access, CreatePage, Crumb, Id, MovePage, Page, PageDetail, PageLink, PageTree, SetFavorite, Topic, UpdatePage};
+use note_core::api::{Access, CreatePage, Crumb, Id, MovePage, Page, PageDetail, PageLink, PageTree, RestorePage, SetFavorite, Topic, UpdatePage};
 use note_core::position::{key_between, key_between_lenient};
 use rusqlite::{Connection, Transaction, params};
 
@@ -361,7 +361,8 @@ async fn trash(State(st): State<AppState>, user: AuthUser, Path(id): Path<Id>) -
     Ok(Json(()))
 }
 
-async fn restore(State(st): State<AppState>, user: AuthUser, Path(id): Path<Id>) -> ApiResult<Json<Page>> {
+async fn restore(State(st): State<AppState>, user: AuthUser, Path(id): Path<Id>, Json(opts): Json<Option<RestorePage>>) -> ApiResult<Json<Page>> {
+    let keep_parent_body = opts.unwrap_or_default().keep_parent_body;
     let (page, parent, separately) = st
         .db
         .write(move |tx| {
@@ -421,7 +422,7 @@ async fn restore(State(st): State<AppState>, user: AuthUser, Path(id): Path<Id>)
             Ok((load_page(tx, user.id, &user.email, id)?, parent, separately))
         })
         .await?;
-    if let Some(parent) = parent {
+    if let Some(parent) = parent.filter(|_| !keep_parent_body) {
         docs::add_subpage_block(&st, parent, id).await?;
     }
     for (parent, child) in separately {

@@ -868,8 +868,34 @@ impl State {
     }
 
     pub fn restore_page(&mut self, id: Id) {
+        self.restore_page_with(id, false);
+    }
+
+    /// Undo and redo in `parent`'s body brought back or took away the blocks of these
+    /// sub-pages: they come back from the trash or go to it with them. Pages elsewhere that
+    /// a block only showed are left as they are.
+    pub fn follow_history(&mut self, parent: Id, pages: Vec<(Id, bool)>) {
+        for (id, back) in pages {
+            let Some(page) = self.pages.get(&id).filter(|p| p.parent_id == Some(parent)) else { continue };
+            match (back, page.deleted_at.is_some()) {
+                (true, true) => {
+                    if let Some(p) = self.pages.get_mut(&id) {
+                        p.deleted_at = None;
+                    }
+                    self.regroup();
+                    self.restore_page_with(id, true);
+                }
+                (false, false) => self.trash_page(id),
+                _ => {}
+            }
+        }
+    }
+
+    /// `keep_parent_body`: the parent's body has the page's block already.
+    fn restore_page_with(&mut self, id: Id, keep_parent_body: bool) {
         let api = self.net.api.clone();
-        self.net.spawn_in_order(async move { api.post::<_, Page>(&format!("/api/pages/{id}/restore"), &()).await }, |st, res| match res {
+        let opts = note_core::api::RestorePage { keep_parent_body };
+        self.net.spawn_in_order(async move { api.post::<_, Page>(&format!("/api/pages/{id}/restore"), &opts).await }, |st, res| match res {
             Ok(_) => st.load_tree(false),
             Err(e) => st.fail(e),
         });

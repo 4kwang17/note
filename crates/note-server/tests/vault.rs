@@ -306,6 +306,25 @@ async fn calendar_and_health_logs() {
 }
 
 #[tokio::test]
+async fn settles_when_nothing_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = open(dir.path()).await;
+    v.user.page("Trip").await;
+    v.sync().await;
+    v.stop().await;
+    // Opened again: its first read finds the calendar and health sidecars.
+    let v = open_with(dir.path(), v.cache).await;
+    v.sync().await;
+    tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+    // What the vault last wrote of itself isn't read as a change: nothing is written again.
+    let times = || ["calendar.json", "health.json"].map(|f| std::fs::metadata(v.vault.join(".notes").join(f)).unwrap().modified().unwrap());
+    let before = times();
+    v.sync().await;
+    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    assert_eq!(times(), before);
+}
+
+#[tokio::test]
 async fn the_vault_alone_rebuilds_the_cache() {
     let dir = tempfile::tempdir().unwrap();
     let mut v = open(dir.path()).await;

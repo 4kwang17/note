@@ -358,6 +358,14 @@ pub struct MovePage {
     pub position: String,
 }
 
+/// How to bring a page back from the trash (the body may be `null`: the defaults).
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct RestorePage {
+    /// The parent's body shows the page already (an undo brought its block back): leave it.
+    #[serde(default)]
+    pub keep_parent_body: bool,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Crumb {
     pub id: Id,
