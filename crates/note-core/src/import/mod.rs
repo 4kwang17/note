@@ -362,6 +362,12 @@ fn kind_of(path: &str) -> Option<Kind> {
     }
 }
 
+/// Whether planning reads what's in the file (notes, tables, calendars, archives). Of other
+/// files it needs only the path, to see whether a page uses them.
+pub fn reads_contents(path: &str) -> bool {
+    kind_of(path).is_some() || matches!(ext_of(path).as_str(), "ics" | "zip")
+}
+
 /// A page to make: from a file, or for a folder (`kind` is `None`).
 struct Node {
     path: String,
@@ -476,9 +482,11 @@ pub fn plan_import(files: &[ImportFile], opts: &PlanOptions) -> ImportPlan {
         let n = nodes.len();
         nodes.push(Node { path: f.path.clone(), kind: Some(*kind), name: strip_notion_id(stem).to_owned(), order: *order });
         let dir = dir_of(&f.path);
-        // `Name/Name.md`, then `Name.md` beside `Name/`.
+        // `Name/Name.md`, then `Name.md` beside `Name/` (newer Notion exports leave the id
+        // off the folder: `Name 1a2b….md` beside `Name/`).
         let inside = dir.rsplit('/').next() == Some(stem) && !dir.is_empty();
         let beside = join(dir, stem);
+        let beside = if shape.notion && !dirs.contains(&beside) { join(dir, strip_notion_id(stem)) } else { beside };
         if inside && *kind != Kind::Csv {
             dir_page.insert(dir.to_owned(), n);
             folder_of.insert(n, dir.to_owned());

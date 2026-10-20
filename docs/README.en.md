@@ -100,6 +100,7 @@ Used Notes before vaults existed? Open **Settings → Server & account → Move 
 - **New page:** ⌘N, or **New page** in the sidebar.
 - **Add a block:** type `/` and choose, or use shortcuts as you type: `# ` for a heading, `- ` for a list, `[] ` for a to-do, `> ` for a quote.
 - **Format text:** select it to see the toolbar, or use ⌘B (bold), ⌘I (italic), ⌘U (underline), ⌘K (link).
+- **Select blocks:** drag from the empty space beside or below them; every block the box touches is selected. Then ⌫ deletes them, ⌘C copies them, and Tab nests them.
 - **Move a block:** drag the handle to its left, or press ⇧⌘↑ / ⇧⌘↓.
 - **Undo:** ⌘Z undoes only your own changes, even when others are editing.
 - **Daily note:** in the **Calendar**, click a day, then **Create daily note**.
@@ -173,7 +174,7 @@ To keep using an Obsidian vault or a folder of Markdown notes, just open it as a
 To put the imported pages inside an existing page, use **Import into this page…** in that page's ⋯ menu.
 
 - Importing the same pages twice makes two copies. Calendar events and health logs that are already there aren't added again.
-- Files over 10 MB are left out, and one import can be up to 100 MB in total.
+- Files over 10 MB are left out, and one import can be up to 1 GB in total.
 
 <p align="center"><img src="images/import.png" width="640" alt=""></p>
 
@@ -219,7 +220,7 @@ To put the imported pages inside an existing page, use **Import into this page�
 
 - A vault needs no account. Servers use an email and a password; there's no "Sign in with Google" and no email codes.
 - If you forget your password on someone's server, the person running it can reset it.
-- Emoji are shown in one colour, and equations as readable text (`E = mc²`) rather than typeset maths.
+- Emoji are shown in one colour. Equation blocks are typeset (fractions, roots, sums, matrices); equations inside a line of text are shown as readable text (`E = mc²`).
 - There's no phone or web version; everyone uses the Mac app.
 
 ---
@@ -342,7 +343,7 @@ cargo test -p note-app --release --test perf -- --nocapture             # frame 
 - Every change to the vault's notes re-reads all its Markdown files, which gets slower in vaults with many thousands of notes.
 - In a vault, only `.md` files are pages; other files are attachments. Obsidian's own data (canvases, plugin settings) is left alone and not shown.
 - Sessions on a server don't expire. Accounts are email and password only (no OAuth, passkeys or one-time codes).
-- Equations are rendered as Unicode, not KaTeX. Emoji use the monochrome [Noto Emoji](https://fonts.google.com/noto/specimen/Noto+Emoji) font (SIL Open Font License, in `crates/note-app/assets/fonts/`), because egui can't draw colour emoji.
+- Equation blocks are typeset by the app's own LaTeX layout (`crates/note-app/src/editor/math.rs`), not KaTeX, with a system maths font for symbols (Cambria Math, STIX Two Math or DejaVu Sans); inline equations are rendered as Unicode. Emoji use the monochrome [Noto Emoji](https://fonts.google.com/noto/specimen/Noto+Emoji) font (SIL Open Font License, in `crates/note-app/assets/fonts/`), because egui can't draw colour emoji.
 - Profile pictures on a server can be viewed by any signed-in user.
 - Moving a page under a page the server doesn't know returns 403 rather than 404.
 - Dragging a calendar event changes only its day, not its time.

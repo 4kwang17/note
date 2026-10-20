@@ -71,7 +71,7 @@ async fn read_form(form: &mut Multipart) -> ApiResult<(Vec<(String, Vec<u8>)>, I
     let mut uploads = Vec::new();
     let mut options = ImportOptions::default();
     let mut total = 0u64;
-    let too_large = || AppError::too_large("The import is larger than 100 MB");
+    let too_large = || AppError::too_large("The import is larger than 1 GB");
     while let Some(field) = form.next_field().await.map_err(|e| if e.status() == axum::http::StatusCode::PAYLOAD_TOO_LARGE { too_large() } else { AppError::bad_request(e.body_text()) })? {
         match field.name() {
             Some("file") => {

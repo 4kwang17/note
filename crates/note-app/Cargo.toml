@@ -41,6 +41,11 @@ webbrowser = "1"
 yrs.workspace = true
 iana-time-zone = "0.1"
 
+# build.rs: the exe's icon on Windows.
+[target.'cfg(windows)'.build-dependencies]
+image = { version = "0.25", default-features = false, features = ["png", "ico"] }
+winresource = "0.1"
+
 [dev-dependencies]
 egui_kittest = { version = "0.36", features = ["wgpu", "snapshot", "eframe"] }
 tempfile = "3"

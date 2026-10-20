@@ -8,6 +8,7 @@
 
 pub mod buffer;
 pub mod layout;
+pub mod math;
 pub mod session;
 pub mod view;
 
@@ -177,6 +178,8 @@ pub struct PageEditor {
     /// An image being resized and its width so far.
     pub(crate) ui_resizing: Option<String>,
     pub(crate) ui_resize_width: Option<f32>,
+    /// Where a box selection started, from the top left of the scrolled page.
+    pub(crate) ui_marquee: Option<egui::Vec2>,
 }
 
 impl PageEditor {
@@ -214,6 +217,7 @@ impl PageEditor {
             ui_pick_after: None,
             ui_resizing: None,
             ui_resize_width: None,
+            ui_marquee: None,
             scroll_to: None,
         }
     }

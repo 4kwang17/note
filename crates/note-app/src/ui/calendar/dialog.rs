@@ -249,7 +249,7 @@ fn draw(ui: &mut Ui, d: &mut EventDialog, p: &Palette, editable: bool, choices: 
         row(ui, "Page", p, |ui| {
             ui.add_enabled_ui(editable, |ui| page_field(ui, d, choices, linked, p));
             if let Some(page) = linked.filter(|pg| pg.known)
-                && ui.add(egui::Button::new(RichText::new("Open").font(font(13.0)).color(p.link)).frame(false)).on_hover_text(format!("Open {}", page.label())).clicked()
+                && ui.add(egui::Button::new(RichText::new("Open").font(font(13.0)).color(p.link)).frame_when_inactive(false)).on_hover_text(format!("Open {}", page.label())).clicked()
             {
                 outcome = Some(Outcome::OpenPage(page.id));
             }
@@ -260,7 +260,7 @@ fn draw(ui: &mut Ui, d: &mut EventDialog, p: &Palette, editable: bool, choices: 
         }
         ui.add_space(4.0);
         ui.horizontal(|ui| {
-            if editable && d.editing.is_some() && ui.add(egui::Button::new(RichText::new("Delete").font(font(13.5)).color(p.danger)).frame(false)).clicked() {
+            if editable && d.editing.is_some() && ui.add(egui::Button::new(RichText::new("Delete").font(font(13.5)).color(p.danger)).frame_when_inactive(false)).clicked() {
                 outcome = Some(Outcome::Delete);
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

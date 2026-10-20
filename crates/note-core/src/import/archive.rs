@@ -6,8 +6,8 @@ use std::io::Read;
 use super::ImportFile;
 
 /// Largest upload accepted, and the most it may unpack to.
-pub const MAX_ARCHIVE: u64 = 100 * 1024 * 1024;
-pub const MAX_UNPACKED: u64 = 300 * 1024 * 1024;
+pub const MAX_ARCHIVE: u64 = 1024 * 1024 * 1024;
+pub const MAX_UNPACKED: u64 = 2 * 1024 * 1024 * 1024;
 pub const MAX_ENTRIES: usize = 10_000;
 /// Zips inside zips are opened this deep.
 const MAX_NESTING: usize = 2;
@@ -65,7 +65,7 @@ impl Budget {
         self.bytes += bytes;
         self.entries += 1;
         if self.bytes > MAX_UNPACKED {
-            return Err(ArchiveError::TooLarge("The import unpacks to more than 300 MB".into()));
+            return Err(ArchiveError::TooLarge("The import unpacks to more than 2 GB".into()));
         }
         if self.entries > MAX_ENTRIES {
             return Err(ArchiveError::TooLarge("The import has more than 10,000 files".into()));

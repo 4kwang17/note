@@ -73,6 +73,9 @@ pub struct State {
     pub tree_loaded: bool,
     /// The latest page-tree request, and whether its answer should open the start page.
     tree_request: (u64, bool),
+    /// Counts workspace switches: a workspace list asked for before the latest switch may
+    /// not have the workspace now open yet.
+    switches: u64,
     pub route: Route,
     back: Vec<Route>,
     forward: Vec<Route>,
@@ -111,6 +114,7 @@ impl State {
             members: Vec::new(),
             tree_loaded: false,
             tree_request: (0, false),
+            switches: 0,
             route: Route::Home,
             back: Vec::new(),
             forward: Vec::new(),
@@ -449,6 +453,7 @@ impl State {
             return;
         }
         self.close_editor();
+        self.switches += 1;
         self.workspace = Some(id);
         self.prefs.last_workspace = Some(id);
         self.prefs.save();
@@ -486,7 +491,10 @@ impl State {
 
     pub fn load_workspaces(&mut self) {
         let api = self.net.api.clone();
-        self.net.spawn(async move { api.get::<Vec<Workspace>>("/api/workspaces").await }, |st, res| match res {
+        let switches = self.switches;
+        self.net.spawn(async move { api.get::<Vec<Workspace>>("/api/workspaces").await }, move |st, res| match res {
+            // Asked for before a switch (perhaps to a workspace just made): ask again.
+            Ok(_) if st.switches != switches => st.load_workspaces(),
             Ok(list) => {
                 st.workspaces = list;
                 if let Some(ws) = st.workspace

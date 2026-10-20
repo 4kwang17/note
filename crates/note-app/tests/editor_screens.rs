@@ -124,6 +124,18 @@ fn all_blocks() {
     h.run_steps(4);
     shot(&mut h, "11-gutter");
 
+    // Hover a code block (its language and copy button show) and a sub-page link (its row lights up).
+    for (kind, name) in [(BlockType::Code, "11b-code-hover"), (BlockType::Subpage, "11c-subpage-hover")] {
+        let rect = {
+            let ed = h.state().state.editor.as_ref().unwrap();
+            let i = ed.rows.iter().position(|r| r.block.kind == kind).unwrap();
+            ed.row_rects[i].1
+        };
+        h.hover_at(rect.left_center() + egui::vec2(50.0, 0.0));
+        h.run_steps(4);
+        shot(&mut h, name);
+    }
+
     // Select a word: the formatting toolbar.
     {
         let ed = h.state_mut().state.editor.as_mut().unwrap();
@@ -159,15 +171,24 @@ fn all_blocks() {
         ed.apply_cmds();
     }
 
-    // Block selection of a few blocks.
-    {
-        let ed = h.state_mut().state.editor.as_mut().unwrap();
-        ed.selected = ed.rows[5..8].iter().map(|r| r.block.id.clone()).collect();
-        ed.caret = None;
-    }
+    // Block selection of a few blocks: drag a box from the empty margin across them.
     h.ctx.memory_mut(|m| m.stop_text_input());
-    h.run_steps(4);
+    h.run_steps(2);
+    let (want, from, to) = {
+        let ed = h.state().state.editor.as_ref().unwrap();
+        let (r5, r7) = (ed.row_rects[5].1, ed.row_rects[7].1);
+        (ed.rows[5..8].iter().map(|r| r.block.id.clone()).collect::<Vec<_>>(), egui::pos2(r5.left() - 80.0, r5.top() + 2.0), egui::pos2(r7.left() + 160.0, r7.center().y))
+    };
+    h.drag_at(from);
+    h.run_steps(2);
+    for k in 1..=8 {
+        h.hover_at(from + (to - from) * (k as f32 / 8.0));
+        h.step();
+    }
     shot(&mut h, "13-block-selection");
+    h.drop_at(to);
+    h.run_steps(3);
+    assert_eq!(h.state().state.editor.as_ref().unwrap().selected, want, "the box selects the blocks it touches");
 
     // `[[` picker in the last paragraph.
     {

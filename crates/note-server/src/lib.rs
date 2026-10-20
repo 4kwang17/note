@@ -85,7 +85,7 @@ pub fn router(state: AppState) -> Router {
         .merge(ws::routes())
         .merge(landing::routes())
         // Uploads are capped at 10 MB; leave room for multipart framing.
-        .layer(DefaultBodyLimit::max(11 * 1024 * 1024))
+        .layer(DefaultBodyLimit::max(assets::MAX_UPLOAD_BODY as usize))
         .layer(axum::middleware::map_response(json_errors))
         .layer(TraceLayer::new_for_http())
         .with_state(state)

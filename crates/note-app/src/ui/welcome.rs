@@ -158,7 +158,7 @@ fn choose(ui: &mut Ui, st: &mut State) {
             ui.label(RichText::new("Recent vaults").size(12.5).color(p.muted));
             for path in recent.iter().take(4) {
                 let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.clone());
-                let resp = ui.add(egui::Button::new(RichText::new(format!("{}  {name}", ICON_FOLDER.codepoint)).size(14.5)).frame(false)).on_hover_text(short_path(std::path::Path::new(path)));
+                let resp = ui.add(egui::Button::new(RichText::new(format!("{}  {name}", ICON_FOLDER.codepoint)).size(14.5)).frame_when_inactive(false)).on_hover_text(short_path(std::path::Path::new(path)));
                 if resp.clicked() {
                     open(st, path.into());
                 }

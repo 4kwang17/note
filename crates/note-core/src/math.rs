@@ -39,6 +39,12 @@ const SYMBOLS: &[(&str, &str)] = &[
     ("left", ""), ("right", ""), ("big", ""), ("Big", ""), ("bigg", ""), ("Bigg", ""), ("displaystyle", ""), ("limits", ""),
 ];
 
+/// The Unicode for a `\command` that stands for a symbol (`symbol("alpha")` → `α`), without
+/// the backslash. Some layout commands map to an empty string.
+pub fn symbol(name: &str) -> Option<&'static str> {
+    SYMBOLS.iter().find(|(k, _)| *k == name).map(|(_, v)| *v)
+}
+
 fn superscript(c: char) -> Option<char> {
     Some(match c {
         '0' => '⁰', '1' => '¹', '2' => '²', '3' => '³', '4' => '⁴', '5' => '⁵', '6' => '⁶', '7' => '⁷', '8' => '⁸', '9' => '⁹',

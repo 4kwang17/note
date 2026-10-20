@@ -4,15 +4,16 @@
 //! Files are read and planned here first (with the same code the server uses), so the
 //! preview shows what an import will make before anything is uploaded.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use egui::{Align, Color32, ComboBox, Key, Layout, RichText, Sense, Ui, vec2};
 use egui_material_icons::MaterialIcon;
 use egui_material_icons::icons::*;
-use note_core::api::{Id, ImportOptions, ImportResult};
-use note_core::import::archive::{MAX_ARCHIVE, unpack};
-use note_core::import::{ImportSource, PlanOptions, plan_import};
+use note_core::api::{Id, ImportOptions, ImportResult, MAX_UPLOAD_BYTES};
+use note_core::import::archive::{MAX_ARCHIVE, clean_path, unpack};
+use note_core::import::{ImportSource, PlanOptions, plan_import, reads_contents};
 
 use crate::app::{Route, State};
 use crate::theme::{bold, font};
@@ -83,13 +84,18 @@ fn time_zone() -> Option<String> {
     iana_time_zone::get_timezone().ok()
 }
 
-/// Every file of `paths`, named by its path relative to the folder holding the picked items
-/// (a picked folder keeps its own name at the front). Hidden files are left out, except
-/// that an Obsidian vault keeps a mark of its `.obsidian` folder.
-pub fn collect(paths: &[PathBuf]) -> Result<Vec<(String, Vec<u8>)>, String> {
-    let mut out = Vec::new();
-    let mut total = 0u64;
-    let too_big = || "That's more than 100 MB to import. Try a smaller folder or fewer files.".to_owned();
+/// Files to upload: each one's path in the import and its bytes.
+pub type Uploads = Vec<(String, Vec<u8>)>;
+
+/// The files of `paths` the import uses, named by their path relative to the folder holding
+/// the picked items (a picked folder keeps its own name at the front), and what was left
+/// out, in words. Notes, tables, calendars and archives are read first; other files only
+/// when a page uses them and they're at most 10 MB (the server refuses larger ones), so
+/// pictures, videos and the like beside the notes don't count toward the 1 GB. Hidden
+/// files are left out, except that an Obsidian vault keeps a mark of its `.obsidian` folder.
+pub fn collect(paths: &[PathBuf]) -> Result<(Uploads, Vec<String>), String> {
+    // (name, file and its size; `None` for the vault mark)
+    let mut found: Vec<(String, Option<(PathBuf, u64)>)> = Vec::new();
     for path in paths {
         let base = path.parent().unwrap_or(Path::new(""));
         let mut stack = vec![path.clone()];
@@ -99,7 +105,7 @@ pub fn collect(paths: &[PathBuf]) -> Result<Vec<(String, Vec<u8>)>, String> {
             if p.is_dir() {
                 if name.starts_with('.') && p != *path {
                     if name == ".obsidian" {
-                        out.push((format!("{rel}/vault"), Vec::new()));
+                        found.push((format!("{rel}/vault"), None));
                     }
                     continue;
                 }
@@ -107,20 +113,61 @@ pub fn collect(paths: &[PathBuf]) -> Result<Vec<(String, Vec<u8>)>, String> {
                 entries.sort();
                 stack.extend(entries.into_iter().rev());
             } else if !name.starts_with('.') {
-                let len = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
-                total += len;
-                if total > MAX_ARCHIVE {
-                    return Err(too_big());
-                }
-                let data = std::fs::read(&p).map_err(|e| format!("Couldn't read {}: {e}", p.display()))?;
-                out.push((rel, data));
+                let len = std::fs::metadata(&p).map_err(|e| format!("Couldn't read {}: {e}", p.display()))?.len();
+                found.push((rel, Some((p, len))));
             }
         }
     }
-    if out.is_empty() {
+    if found.is_empty() {
         return Err("There are no files to import there.".into());
     }
-    Ok(out)
+
+    let mut total = 0u64;
+    let mut read = |p: &Path, len: u64| {
+        total += len;
+        if total > MAX_ARCHIVE {
+            return Err("That's more than 1 GB of notes and the files they use. Try a smaller folder or fewer files.".to_owned());
+        }
+        std::fs::read(p).map_err(|e| format!("Couldn't read {}: {e}", p.display()))
+    };
+    // What planning reads; other files stand in empty to see which ones pages use.
+    let mut uploads: Vec<(String, Vec<u8>)> = Vec::with_capacity(found.len());
+    for (rel, file) in &found {
+        let data = match file {
+            Some((p, len)) if reads_contents(rel) => read(p, *len)?,
+            _ => Vec::new(),
+        };
+        uploads.push((rel.clone(), data));
+    }
+    let files = unpack(uploads.clone()).map_err(|e| e.to_string())?;
+    let used: HashSet<String> = plan_import(&files, &PlanOptions { zone: None, now: chrono::Utc::now(), vault: false }).assets.into_iter().collect();
+
+    let (mut unused, mut large) = (Vec::new(), Vec::new());
+    let mut out = Vec::with_capacity(uploads.len());
+    for ((rel, file), upload) in found.iter().zip(uploads) {
+        match file {
+            Some((p, len)) if !reads_contents(rel) => {
+                let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                if !clean_path(rel).is_some_and(|c| used.contains(&c)) {
+                    unused.push(name);
+                } else if *len > MAX_UPLOAD_BYTES {
+                    large.push(name);
+                } else {
+                    out.push((rel.clone(), read(p, *len)?));
+                }
+            }
+            _ => out.push(upload),
+        }
+    }
+    let left_out = [(unused, "no page uses"), (large, "over 10 MB")].into_iter().filter(|(names, _)| !names.is_empty()).map(|(names, why)| left_out_line(&names, why)).collect();
+    Ok((out, left_out))
+}
+
+/// "2 files no page uses were left out: a.png, b.pdf".
+fn left_out_line(names: &[String], why: &str) -> String {
+    let more = if names.len() > 3 { format!(" and {} more", names.len() - 3) } else { String::new() };
+    let count = if names.len() == 1 { "1 file".to_owned() } else { format!("{} files", names.len()) };
+    format!("{count} {why} {} left out: {}{more}", if names.len() == 1 { "was" } else { "were" }, names[..names.len().min(3)].join(", "))
 }
 
 /// What the uploads would make.
@@ -160,7 +207,11 @@ fn read(st: &mut State, paths: Vec<PathBuf>) {
     let poster = st.net.poster();
     let zone = time_zone();
     std::thread::spawn(move || {
-        let result = collect(&paths).and_then(|uploads| summarize(&uploads, zone.as_deref()).map(|s| (uploads, s)));
+        let result = collect(&paths).and_then(|(uploads, left_out)| {
+            let mut summary = summarize(&uploads, zone.as_deref())?;
+            summary.warnings.extend(left_out);
+            Ok((uploads, summary))
+        });
         poster.post(move |st| {
             let suggested = result.as_ref().ok().and_then(|(_, s)| suggested_member(st, &s.health));
             let Some(d) = &mut st.ui.import else { return };
@@ -562,12 +613,32 @@ mod tests {
         std::fs::write(vault.join(".DS_Store"), "x").unwrap();
         std::fs::write(vault.join("Inbox.md"), "See [[Idea]]").unwrap();
         std::fs::write(vault.join("Notes/Idea.md"), "# Idea").unwrap();
-        let files = collect(&[vault]).unwrap();
+        let (files, left_out) = collect(&[vault]).unwrap();
+        assert!(left_out.is_empty());
         let names: Vec<&str> = files.iter().map(|(n, _)| n.as_str()).collect();
         assert_eq!(names, ["Vault/.obsidian/vault", "Vault/Inbox.md", "Vault/Notes/Idea.md"]);
         let s = summarize(&files, Some("Asia/Seoul")).unwrap();
         assert_eq!((s.source, s.pages), (ImportSource::Obsidian, 4));
         assert!(collect(&[dir.path().join("missing")]).is_err());
+    }
+
+    #[test]
+    fn reads_only_the_files_pages_use() {
+        let dir = tempfile::tempdir().unwrap();
+        let notes = dir.path().join("Notes");
+        std::fs::create_dir_all(&notes).unwrap();
+        std::fs::write(notes.join("Trip.md"), "![](photo.png)
+
+![](big.png)").unwrap();
+        std::fs::write(notes.join("photo.png"), b"PNG").unwrap();
+        // Sparse: sizes without the bytes. Neither is read.
+        std::fs::File::create(notes.join("big.png")).unwrap().set_len(MAX_UPLOAD_BYTES + 1).unwrap();
+        std::fs::File::create(notes.join("backup.iso")).unwrap().set_len(MAX_ARCHIVE + 1).unwrap();
+        let (files, left_out) = collect(&[notes]).unwrap();
+        let names: Vec<&str> = files.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, ["Notes/Trip.md", "Notes/photo.png"]);
+        assert_eq!(files[1].1, b"PNG");
+        assert_eq!(left_out, ["1 file no page uses was left out: backup.iso", "1 file over 10 MB was left out: big.png"]);
     }
 
     #[test]

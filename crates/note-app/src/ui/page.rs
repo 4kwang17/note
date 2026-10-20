@@ -31,6 +31,10 @@ pub fn show(ui: &mut Ui, st: &mut State, id: Id) {
     let mut events = Vec::new();
 
     ScrollArea::vertical().id_salt(("page-scroll", id)).auto_shrink([false, false]).show(ui, |ui| {
+        // Behind everything else: a drag from empty space selects blocks.
+        if let Some(editor) = st.editor.as_mut().filter(|e| e.page_id == id && e.synced) {
+            editor.marquee_ui(ui, ui.clip_rect(), &p);
+        }
         let full = ui.available_width();
         let column = COLUMN.min(full - 96.0).max(320.0);
         let side = ((full - column) / 2.0).max(48.0);
@@ -150,7 +154,7 @@ fn table_of_contents(ui: &mut Ui, st: &mut State, id: Id) {
                 ui.horizontal(|ui| {
                     ui.add_space(indent);
                     let label = RichText::new(crate::editor::view::truncate(text, 36)).font(font(13.0)).color(p.muted);
-                    if ui.add(egui::Button::new(label).frame(false)).clicked() {
+                    if ui.add(egui::Button::new(label).frame_when_inactive(false)).clicked() {
                         jump = Some(block.clone());
                     }
                 });
@@ -238,7 +242,7 @@ fn header(ui: &mut Ui, st: &mut State, id: Id) {
                 text = if has_emoji { format!("{text} ") } else { String::new() };
                 let title = if c.title.is_empty() { "Untitled".to_owned() } else { crate::editor::view::truncate(&c.title, 28) };
                 let label = RichText::new(format!("{text}{title}")).font(font(13.5)).color(if last { p.text } else { p.muted });
-                if ui.add(egui::Button::new(label).frame(false)).clicked() && !last {
+                if ui.add(egui::Button::new(label).frame_when_inactive(false)).clicked() && !last {
                     st.open_page(c.id);
                 }
             }
@@ -313,7 +317,7 @@ fn title_block(ui: &mut Ui, st: &mut State, page: &Page, editable: bool) {
     // Icon: big when set; "Add icon" on hover when not.
     let icon_id = EguiId::new(("page-icon-btn", id));
     if page.icon.is_some() {
-        let resp = ui.add(egui::Button::new(crate::editor::view::icon_text(page.icon.as_deref(), 54.0)).frame(false).sense(if editable { Sense::click() } else { Sense::hover() }));
+        let resp = ui.add(egui::Button::new(crate::editor::view::icon_text(page.icon.as_deref(), 54.0)).frame_when_inactive(false).sense(if editable { Sense::click() } else { Sense::hover() }));
         if editable && let Some(pick) = page_icon_popup(&resp, true) {
             match pick {
                 IconPick::Set(i) => st.set_icon(id, Some(i)),
@@ -403,7 +407,7 @@ fn backlinks(ui: &mut Ui, st: &mut State, id: Id) {
     ui.label(RichText::new(format!("Linked from {}", list.len())).size(12.5).color(p.muted));
     for c in list {
         let label = format!("{}{}", note_core::icons::emoji_prefix(c.icon.as_deref()), if c.title.is_empty() { "Untitled" } else { &c.title });
-        if ui.add(egui::Button::new(RichText::new(label).color(p.text)).frame(false)).clicked() {
+        if ui.add(egui::Button::new(RichText::new(label).color(p.text)).frame_when_inactive(false)).clicked() {
             st.open_page(c.id);
         }
     }
@@ -442,6 +446,9 @@ fn is_image(name: &str) -> bool {
 
 /// Uploads a file to the page, then runs `then` with the stored asset.
 fn upload(st: &mut State, page: Id, name: String, data: Vec<u8>, then: impl FnOnce(&mut State, Asset, Arc<[u8]>) + Send + 'static) {
+    if data.len() as u64 > note_core::api::MAX_UPLOAD_BYTES {
+        return st.error(format!("{name} is larger than 10 MB"));
+    }
     let api = st.net.api.clone();
     let bytes: Arc<[u8]> = Arc::from(data.clone());
     st.toast(format!("Uploading {name}…"));

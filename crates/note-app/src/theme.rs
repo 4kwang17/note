@@ -53,6 +53,15 @@ const MONO_FACES: &[Face] = &[
     Face { path: "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf", index: 0 },
 ];
 
+/// Maths symbols the text fonts lack (ℝ, ⟨ ⟩, ∅, ⊕…), for equations.
+const MATH_FACES: &[Face] = &[
+    Face { path: "/System/Library/Fonts/Supplemental/STIXTwoMath.otf", index: 0 },
+    Face { path: "/System/Library/Fonts/Apple Symbols.ttf", index: 0 },
+    Face { path: "C:\\Windows\\Fonts\\cambria.ttc", index: 1 },
+    Face { path: "C:\\Windows\\Fonts\\seguisym.ttf", index: 0 },
+    Face { path: "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", index: 0 },
+];
+
 fn load(faces: &[Face]) -> Option<FontData> {
     faces.iter().find_map(|f| {
         let bytes = std::fs::read(f.path).ok()?;
@@ -73,7 +82,7 @@ fn add_emoji(list: &mut Vec<String>) {
     list.insert(at, "ui-emoji".into());
 }
 
-/// egui's fonts plus system fonts with Hangul (and a bold face) and current emoji. Falls
+/// egui's fonts plus system fonts with Hangul (and a bold face), maths symbols and current emoji. Falls
 /// back to egui's own fonts where the system has none.
 pub fn fonts() -> FontDefinitions {
     let mut defs = FontDefinitions::default();
@@ -90,6 +99,13 @@ pub fn fonts() -> FontDefinitions {
     prop.extend(fallbacks.iter().cloned());
     defs.font_data.insert("ui-emoji".into(), Arc::new(FontData::from_static(EMOJI_FONT)));
     add_emoji(&mut prop);
+    // After the emoji font: egui draws missing glyphs with the first font that has `◻`, and
+    // reports a character as missing when that font is the one drawing it.
+    if let Some(data) = load(MATH_FACES) {
+        defs.font_data.insert("ui-math".into(), Arc::new(data));
+        let at = prop.iter().position(|f| f == "ui-emoji").map_or(prop.len(), |i| i + 1);
+        prop.insert(at, "ui-math".into());
+    }
     defs.families.insert(FontFamily::Proportional, prop.clone());
 
     let mut bold_list: Vec<String> = Vec::new();

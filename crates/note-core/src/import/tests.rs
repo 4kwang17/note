@@ -205,6 +205,30 @@ fn inline_images_become_files() {
 }
 
 #[test]
+fn nests_a_newer_notion_export_whose_folders_have_no_ids() {
+    let id = |n: u8| format!("{:032x}", n as u128 + 0xabc0);
+    let (week, course, lecture, deep) = (id(1), id(2), id(3), id(4));
+    let files = vec![
+        file(&format!("Week 10 {week}.md"), "# Week 10
+"),
+        file(&format!("Week 10/OS {course}.md"), "# OS
+"),
+        file(&format!("Week 10/OS/C {lecture}.md"), "# C
+"),
+        file(&format!("Week 10/OS/C/C Syntax {deep}.md"), "# C Syntax
+"),
+        file("Week 10/OS/C/image.png", "png"),
+    ];
+    let plan = planned(&files);
+    assert_eq!(plan.source, ImportSource::Notion);
+    let parent = |title: &str| page(&plan, title).1.parent.map(|p| plan.pages[p].title.clone());
+    assert_eq!(parent("Week 10"), None);
+    assert_eq!(parent("OS").as_deref(), Some("Week 10"));
+    assert_eq!(parent("C").as_deref(), Some("OS"));
+    assert_eq!(parent("C Syntax").as_deref(), Some("C"));
+}
+
+#[test]
 fn paths_and_names() {
     assert_eq!(resolve("a/b/c.md", "../d%20e.md").as_deref(), Some("a/d e.md"));
     assert_eq!(resolve("a.md", "../x.md"), None);

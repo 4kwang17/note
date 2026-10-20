@@ -37,7 +37,7 @@ Do **not** run `cargo fmt`: the code isn't formatted with default rustfmt settin
 - The app always talks to a note-server. Three modes (`prefs::ServerChoice`): `Vault { path }` (default on the start screen; in-process server with `Config::for_vault`, one implicit user, no sign-in, sharing/members/invites hidden), `Local` ("Host a server on this computer for others…": in-process server with accounts; network sharing binds it to all interfaces after a restart), `Remote { url }`.
 - Vaults: files are the source of truth, the SQLite database in `<NOTES_HOME>/vaults/<hash>/` is a cache. A page's file is rewritten only when its rendered Markdown differs from the `rendered_hash` recorded at the last read/write, so text written in other apps keeps its form until edited in Notes. Layout: `Title.md` with sub-pages in `Title/` beside it (`Title/Title.md` inside is kept when found); uploads in `assets/`; `Calendar.md` and `Health/*.md` in the export's format; `.notes/` sidecars hold exact blocks, icons, positions, ids, events, health logs, foods, favorites; `.trash/` for trashed pages. Pages made in Notes always get a file; folders that came without a note stay file-less until their page gets text.
 - Accounts (server modes) are email + password only.
-- Equations render as Unicode; emoji use the bundled monochrome Noto Emoji font (egui can't draw colour emoji).
+- Equation blocks are typeset by `editor/math.rs` (TeX-style boxes, a system maths font loaded after the emoji font in `theme.rs`, since egui treats glyphs of the font holding `◻` as missing); inline equations render as Unicode (`note_core::math`). Emoji use the bundled monochrome Noto Emoji font (egui can't draw colour emoji).
 - Import plans first (`note_core::import::plan_import`, pure), then the server writes the plan in one transaction. Events and health rows are deduplicated; pages are not. Health logs can only be imported as the importing user's own.
 
 ## Known limitations
@@ -47,4 +47,4 @@ Do **not** run `cargo fmt`: the code isn't formatted with default rustfmt settin
 - Moving a page under an unknown page returns 403, not 404.
 - Avatars are viewable by any signed-in user.
 - Dragging a calendar event changes only its day.
-- Import limits: 100 MB per import, 10 MB per file, 1,000 CSV rows, recurring events up to 1 year ahead and 500 per series. Notion icons are lost in Markdown exports; HTML import drops image widths and images in table cells.
+- Import limits: 1 GB per import (2 GB unpacked), 10 MB per file, 1,000 CSV rows, recurring events up to 1 year ahead and 500 per series. Notion icons are lost in Markdown exports; HTML import drops image widths and images in table cells.

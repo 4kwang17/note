@@ -140,7 +140,24 @@ fn icon(i: egui_material_icons::MaterialIcon, size: f32) -> egui::RichText {
 
 /// A small frameless icon button.
 fn icon_button(ui: &mut Ui, i: egui_material_icons::MaterialIcon, size: f32, color: Color32, tip: &str) -> Response {
-    ui.add(egui::Button::new(icon(i, size).color(color)).frame(false).min_size(vec2(size + 6.0, size + 6.0))).on_hover_text(tip)
+    ui.add(egui::Button::new(icon(i, size).color(color)).frame_when_inactive(false).min_size(vec2(size + 6.0, size + 6.0))).on_hover_text(tip)
+}
+
+/// A typeset equation, centred; one wider than the column scrolls sideways.
+fn equation(ui: &mut Ui, id: &str, source: &str, size: f32, color: Color32) {
+    if super::math::measure(ui.ctx(), source, size).x > ui.available_width() {
+        egui::ScrollArea::horizontal().id_salt(("equation-scroll", id)).show(ui, |ui| super::math::show(ui, source, size, color));
+    } else {
+        ui.vertical_centered(|ui| super::math::show(ui, source, size, color));
+    }
+}
+
+/// Shades a clickable box a little while it is pointed at.
+fn hover_shade(ui: &Ui, resp: &Response, p: &Palette) {
+    if resp.hovered() {
+        let shade = if p.dark { Color32::from_white_alpha(8) } else { Color32::from_black_alpha(10) };
+        ui.painter().rect_filled(resp.rect, CornerRadius::same(6), shade);
+    }
 }
 
 impl PageEditor {
@@ -203,7 +220,7 @@ impl PageEditor {
 
             // The hover gutter: ＋ adds a block below, ⋮⋮ opens the menu or drags.
             let show_gutter = editable && (hovered_row.as_deref() == Some(id.as_str()) || self.menu_for.as_deref() == Some(id.as_str()));
-            if show_gutter && self.drag.is_none() {
+            if show_gutter && self.drag.is_none() && self.ui_marquee.is_none() {
                 self.gutter_ui(ui, i, rect, indent, cx, &mut events);
             }
             i += 1;
@@ -369,6 +386,9 @@ impl PageEditor {
             BlockType::Bullet | BlockType::Numbered | BlockType::Todo | BlockType::Toggle => {
                 let (rect, resp) = ui.allocate_exact_size(vec2(MARKER, row_h), Sense::click());
                 let c = rect.center();
+                if matches!(kind, BlockType::Todo | BlockType::Toggle) && resp.hovered() {
+                    ui.painter().rect_filled(Rect::from_center_size(c, vec2(22.0, 22.0)), CornerRadius::same(4), p.hover);
+                }
                 match kind {
                     BlockType::Bullet => {
                         let r = 2.8;
@@ -447,7 +467,7 @@ impl PageEditor {
                     ui.set_width(content_width - 24.0);
                     ui.horizontal_top(|ui| {
                         let emoji = if props.emoji.is_empty() { "💡".to_owned() } else { props.emoji.clone() };
-                        let btn = ui.add(egui::Button::new(egui::RichText::new(&emoji).size(18.0)).frame(false));
+                        let btn = ui.add(egui::Button::new(egui::RichText::new(&emoji).size(18.0)).frame_when_inactive(false));
                         if editable {
                             let picked = crate::ui::emoji::picker_popup(&btn);
                             if let Some(e) = picked {
@@ -472,6 +492,8 @@ impl PageEditor {
                     Some(pg) => (format!("{} (in trash)", pg.display_title()), icon_text(pg.icon.as_deref(), 17.0), p.muted, true),
                     None => ("No access".into(), icon(ICON_LOCK, 17.0), p.muted, false),
                 };
+                // The whole row lights up on hover, behind the icon and title.
+                let bg = ui.painter().add(egui::Shape::Noop);
                 let resp = ui
                     .horizontal(|ui| {
                         ui.set_min_height(row_h + 4.0);
@@ -484,6 +506,10 @@ impl PageEditor {
                     })
                     .inner
                     .on_hover_cursor(egui::CursorIcon::PointingHand);
+                if resp.hovered() {
+                    let row = Rect::from_min_size(resp.rect.min - vec2(4.0, 0.0), vec2(content_width + 4.0, resp.rect.height()));
+                    ui.painter().set(bg, egui::Shape::rect_filled(row, CornerRadius::same(4), p.hover));
+                }
                 if resp.clicked()
                     && let Some(pid) = page
                     && found.is_some()
@@ -1493,6 +1519,46 @@ impl PageEditor {
         }
     }
 
+    /// Notion's box selection: a drag from empty space around the blocks selects every block
+    /// the box touches, and a click there clears the selection. Call it before the page is
+    /// drawn, so that texts, handles and buttons drawn over `area` keep their own drags.
+    pub fn marquee_ui(&mut self, ui: &mut Ui, area: Rect, palette: &Palette) {
+        let resp = ui.interact(area, EguiId::new(("marquee", self.page_id)), Sense::click_and_drag());
+        // The page scrolls under the box: keep its start fixed to the page, not the screen.
+        let origin = ui.max_rect().min;
+        if resp.clicked() {
+            self.selected.clear();
+        }
+        if resp.drag_started()
+            && let Some(pos) = resp.interact_pointer_pos()
+        {
+            self.ui_marquee = Some(pos - origin);
+            self.selected.clear();
+            self.caret = None;
+            if let Some(f) = ui.memory(|m| m.focused()) {
+                ui.memory_mut(|m| m.surrender_focus(f));
+            }
+        }
+        let Some(start) = self.ui_marquee else { return };
+        if !resp.dragged() {
+            self.ui_marquee = None;
+            return;
+        }
+        let Some(pos) = ui.ctx().pointer_interact_pos() else { return };
+        let rect = Rect::from_two_pos(origin + start, pos);
+        self.selected = self.row_rects.iter().filter(|(_, r)| r.intersects(rect)).map(|(id, _)| id.clone()).collect();
+        self.select_anchor = self.selected.first().cloned();
+        let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, EguiId::new(("marquee-box", self.page_id)))).with_clip_rect(area);
+        painter.rect(rect, CornerRadius::same(2), palette.block_selection, Stroke::new(1.0, palette.accent.gamma_multiply(0.6)), egui::StrokeKind::Inside);
+        // Near the top or bottom edge, scroll to reach blocks out of view.
+        let edge = 40.0;
+        let speed = if pos.y > area.bottom() - edge { -(pos.y - (area.bottom() - edge)).min(edge) / 2.0 } else if pos.y < area.top() + edge { ((area.top() + edge) - pos.y).min(edge) / 2.0 } else { 0.0 };
+        if speed != 0.0 {
+            ui.scroll_with_delta(vec2(0.0, speed));
+            ui.ctx().request_repaint();
+        }
+    }
+
     /// Drop position while dragging blocks by the handle.
     fn drag_ui(&mut self, ui: &mut Ui, cx: &mut EditorCtx) {
         let Some(mut drag) = self.drag.take() else { return };
@@ -1624,24 +1690,35 @@ impl PageEditor {
         Frame::new().fill(p.code_bg).corner_radius(CornerRadius::same(6)).inner_margin(Margin { left: 16, right: 16, top: 30, bottom: 14 }).show(ui, |ui| {
             ui.set_width(width - 32.0);
             let top = ui.max_rect().left_top();
-            // Language picker in the corner.
-            let lang_rect = Rect::from_min_size(top - vec2(4.0, 24.0), vec2(140.0, 20.0));
-            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(lang_rect));
-            let shown = if lang.is_empty() { "Plain text".to_owned() } else { lang.clone() };
-            if editable {
-                egui::ComboBox::from_id_salt(("lang", &id)).selected_text(egui::RichText::new(shown).size(11.5).color(p.muted)).width(120.0).show_ui(&mut child, |ui| {
-                    for l in CODE_LANGUAGES {
-                        if ui.selectable_label(lang == *l, if l.is_empty() { "Plain text" } else { l }).clicked() {
-                            self.cmds.push(Cmd::SetStr { id: id.clone(), prop: "language", value: (*l).to_owned() });
-                        }
-                    }
-                });
-            } else {
-                child.label(egui::RichText::new(shown).size(11.5).color(p.muted));
-            }
-            // The text itself, highlighted.
             let target = TextTarget::block(&id);
             let egui_id = self.text_id(&target);
+            // The language and the copy button show while the block is pointed at or edited.
+            let pointer = ui.ctx().pointer_hover_pos();
+            let menu_open = egui::Popup::is_id_open(ui.ctx(), EguiId::new(("lang", &id)));
+            let active = menu_open || ui.memory(|m| m.has_focus(egui_id)) || self.row_rects.iter().any(|(r, rect)| *r == id && pointer.is_some_and(|q| rect.contains(q)));
+            // Language picker in the corner.
+            let lang_rect = Rect::from_min_size(top - vec2(8.0, 26.0), vec2(160.0, 22.0));
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(lang_rect));
+            let shown = if lang.is_empty() { "Plain text".to_owned() } else { lang.clone() };
+            if editable && active {
+                let label = egui::RichText::new(format!("{shown} {}", ICON_EXPAND_MORE.codepoint)).size(11.5).color(p.muted);
+                let btn = child.add(egui::Button::new(label).frame_when_inactive(false).min_size(vec2(0.0, 20.0)));
+                egui::Popup::menu(&btn).id(EguiId::new(("lang", &id))).show(|ui| {
+                    ui.set_min_width(140.0);
+                    egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
+                        for l in CODE_LANGUAGES {
+                            if ui.selectable_label(lang == *l, if l.is_empty() { "Plain text" } else { l }).clicked() {
+                                self.cmds.push(Cmd::SetStr { id: id.clone(), prop: "language", value: (*l).to_owned() });
+                                ui.close();
+                            }
+                        }
+                    });
+                });
+            } else if !editable || !lang.is_empty() {
+                child.add_space(4.0);
+                child.label(egui::RichText::new(shown).size(11.5).color(p.faint));
+            }
+            // The text itself, highlighted.
             self.focus_requests(ui, &target, egui_id);
             let focused_before = ui.memory(|m| m.has_focus(egui_id));
             let before = TextEditState::load(ui.ctx(), egui_id).and_then(|s| s.cursor.char_range());
@@ -1676,11 +1753,16 @@ impl PageEditor {
                 self.selected.clear();
             }
             // Copy button.
-            let copy_rect = Rect::from_min_size(pos2(ui.max_rect().right() - 20.0, top.y - 24.0), vec2(22.0, 20.0));
-            let copy = ui.interact(copy_rect, EguiId::new(("copy-code", &id)), Sense::click()).on_hover_text("Copy code");
-            ui.painter().text(copy_rect.center(), Align2::CENTER_CENTER, ICON_CONTENT_COPY.codepoint, egui::FontId::new(15.0, ICON_CONTENT_COPY.font_family()), if copy.hovered() { p.text } else { p.faint });
-            if copy.clicked() {
-                ui.ctx().copy_text(self.rows[i].block.text.as_str().to_owned());
+            if active {
+                let copy_rect = Rect::from_min_size(pos2(ui.max_rect().right() - 18.0, top.y - 26.0), vec2(24.0, 22.0));
+                let copy = ui.interact(copy_rect, EguiId::new(("copy-code", &id)), Sense::click()).on_hover_text("Copy code");
+                if copy.hovered() {
+                    ui.painter().rect_filled(copy_rect, CornerRadius::same(4), p.hover);
+                }
+                ui.painter().text(copy_rect.center(), Align2::CENTER_CENTER, ICON_CONTENT_COPY.codepoint, egui::FontId::new(15.0, ICON_CONTENT_COPY.font_family()), if copy.hovered() { p.text } else { p.muted });
+                if copy.clicked() {
+                    ui.ctx().copy_text(self.rows[i].block.text.as_str().to_owned());
+                }
             }
         });
     }
@@ -1691,31 +1773,32 @@ impl PageEditor {
         let target = TextTarget::block(&id);
         let editing = self.caret.as_ref().is_some_and(|(t, _, _)| *t == target) || self.pending_focus.as_ref().is_some_and(|(t, _)| *t == target);
         let source = self.rows[i].block.text.as_str().to_owned();
-        let rendered = note_core::math::latex_to_unicode(&source);
-        let frame = Frame::new().fill(p.code_bg.gamma_multiply(0.7)).corner_radius(CornerRadius::same(6)).inner_margin(Margin::symmetric(14, 10));
+        let frame = Frame::new().corner_radius(CornerRadius::same(6)).inner_margin(Margin::symmetric(14, 10));
         if editing || source.trim().is_empty() {
-            // The LaTeX source, with a live preview under it.
-            frame.show(ui, |ui| {
+            // The LaTeX source, with the typeset equation under it.
+            frame.fill(p.code_bg.gamma_multiply(0.7)).show(ui, |ui| {
                 ui.set_width(width - 28.0);
                 ui.horizontal_top(|ui| {
                     ui.label(icon(ICON_FUNCTIONS, 18.0).color(p.muted)).on_hover_text("LaTeX equation");
                     self.text_ui(ui, i, target.clone(), style, width - 70.0, "E = mc^2", editable, p, galleys, events);
                 });
-                if !rendered.is_empty() {
-                    ui.label(egui::RichText::new(&rendered).font(crate::theme::font(17.0)).color(p.muted));
+                if !source.trim().is_empty() {
+                    ui.add_space(8.0);
+                    equation(ui, &id, &source, 17.0, p.text);
                 }
             });
         } else {
-            // Read mode: the equation, centred; click to edit.
+            // Read mode: the equation, centred, shaded on hover; click to edit.
             let resp = frame
                 .show(ui, |ui| {
                     ui.set_width(width - 28.0);
-                    ui.vertical_centered(|ui| {
-                        ui.label(egui::RichText::new(&rendered).font(crate::theme::font(19.0)).color(p.text));
-                    });
+                    equation(ui, &id, &source, 19.0, p.text);
                 })
                 .response;
             let click = ui.interact(resp.rect, EguiId::new(("equation", &id)), Sense::click()).on_hover_text(&source);
+            if editable {
+                hover_shade(ui, &click, p);
+            }
             if click.clicked() && editable {
                 self.pending_focus = Some((target, CursorReq::End));
             }
@@ -1735,7 +1818,8 @@ impl PageEditor {
                         ui.label(egui::RichText::new(if editable { "Add an image" } else { "Empty image" }).color(p.muted));
                     });
                 });
-                let click = ui.interact(resp.response.rect, EguiId::new(("img-add", &id)), Sense::click());
+                let click = ui.interact(resp.response.rect, EguiId::new(("img-add", &id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                hover_shade(ui, &click, &p);
                 if click.clicked() && editable {
                     events.push(EditorEvent::PickFile { block: id.clone(), image: true });
                 }
@@ -1816,6 +1900,7 @@ impl PageEditor {
             });
         });
         let click = ui.interact(resp.response.rect, EguiId::new(("file", &id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        hover_shade(ui, &click, p);
         if click.clicked() {
             if !props.asset.is_empty() {
                 events.push(EditorEvent::SaveAsset { asset: props.asset.clone(), name: props.name.clone() });
@@ -1874,10 +1959,10 @@ impl PageEditor {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     let small = |t: &str| egui::RichText::new(t).size(12.0).color(p.muted);
-                    if ui.add(egui::Button::new(small("+ Row")).frame(false)).clicked() {
+                    if ui.add(egui::Button::new(small("+ Row")).frame_when_inactive(false)).clicked() {
                         self.cmds.push(Cmd::TableRow { id: id.clone(), at: rows, insert: true });
                     }
-                    if ui.add(egui::Button::new(small("+ Column")).frame(false)).clicked() {
+                    if ui.add(egui::Button::new(small("+ Column")).frame_when_inactive(false)).clicked() {
                         self.cmds.push(Cmd::TableCol { id: id.clone(), at: cols, insert: true });
                     }
                     // Row/column of the caret.
@@ -1885,10 +1970,10 @@ impl PageEditor {
                         && t.block == id
                         && let Some((cr, cc)) = t.cell
                     {
-                        if rows > 1 && ui.add(egui::Button::new(small("− Row")).frame(false)).on_hover_text("Delete the caret's row").clicked() {
+                        if rows > 1 && ui.add(egui::Button::new(small("− Row")).frame_when_inactive(false)).on_hover_text("Delete the caret's row").clicked() {
                             self.cmds.push(Cmd::TableRow { id: id.clone(), at: cr, insert: false });
                         }
-                        if cols > 1 && ui.add(egui::Button::new(small("− Column")).frame(false)).on_hover_text("Delete the caret's column").clicked() {
+                        if cols > 1 && ui.add(egui::Button::new(small("− Column")).frame_when_inactive(false)).on_hover_text("Delete the caret's column").clicked() {
                             self.cmds.push(Cmd::TableCol { id: id.clone(), at: cc, insert: false });
                         }
                     }

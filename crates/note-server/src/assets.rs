@@ -2,10 +2,12 @@
 
 use axum::body::Body;
 use axum::extract::multipart::MultipartError;
-use axum::extract::{Multipart, Path, State};
+use axum::extract::{Multipart, Path, Request, State};
 use axum::http::{HeaderValue, StatusCode, header};
-use axum::response::Response;
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
 use axum::{Json, Router, routing};
+use futures_util::StreamExt;
 use note_core::api::{Asset, Id, MAX_UPLOAD_BYTES, User};
 use note_core::export::safe_name;
 use rusqlite::params;
@@ -18,9 +20,31 @@ use crate::error::{ApiResult, AppError};
 
 pub fn routes() -> Router<AppState> {
     Router::new()
-        .route("/api/pages/{id}/assets", routing::post(upload))
+        .route("/api/pages/{id}/assets", routing::post(upload).layer(middleware::from_fn(refuse_oversized)))
         .route("/api/assets/{id}", routing::get(download))
-        .route("/api/me/avatar", routing::post(upload_avatar))
+        .route("/api/me/avatar", routing::post(upload_avatar).layer(middleware::from_fn(refuse_oversized)))
+}
+
+/// Largest request body: a 10 MB file and room for multipart framing.
+pub const MAX_UPLOAD_BODY: u64 = MAX_UPLOAD_BYTES + 1024 * 1024;
+/// How much of an oversized upload is read (and dropped) before refusing it.
+const DRAIN_LIMIT: u64 = 64 * 1024 * 1024;
+
+/// Refuses an upload that says it is over the limit, after reading its body: a server that
+/// answers without reading closes the connection on the unread bytes, and the client (on
+/// Windows especially) then loses the answer and sees a dropped connection.
+async fn refuse_oversized(req: Request, next: Next) -> Response {
+    let declared = req.headers().get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()?.parse::<u64>().ok());
+    match declared {
+        Some(n) if n > MAX_UPLOAD_BODY => {
+            if n <= DRAIN_LIMIT {
+                let mut body = req.into_body().into_data_stream();
+                while let Some(Ok(_)) = body.next().await {}
+            }
+            AppError::too_large("File is larger than 10 MB").into_response()
+        }
+        _ => next.run(req).await,
+    }
 }
 
 const IMAGE_TYPES: [&str; 4] = ["image/png", "image/jpeg", "image/gif", "image/webp"];

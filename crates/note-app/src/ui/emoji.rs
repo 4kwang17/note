@@ -85,7 +85,7 @@ fn emoji_grid(ui: &mut Ui, query: &str, cols: usize) -> Option<String> {
     ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
         egui::Grid::new("emoji-grid").spacing(vec2(2.0, 2.0)).show(ui, |ui| {
             for (k, e) in search(query).into_iter().enumerate() {
-                if ui.add(egui::Button::new(egui::RichText::new(e).size(20.0)).frame(false).min_size(vec2(32.0, 32.0))).clicked() {
+                if ui.add(egui::Button::new(egui::RichText::new(e).size(20.0)).frame_when_inactive(false).min_size(vec2(32.0, 32.0))).clicked() {
                     picked = Some(e.to_owned());
                 }
                 if (k + 1) % cols == 0 {
@@ -154,7 +154,7 @@ pub fn page_icon_popup(button: &Response, has_icon: bool) -> Option<IconPick> {
                     // A few hundred at a time keeps the popup quick.
                     for (k, (name, glyph)) in icons::search(&q).into_iter().take(400).enumerate() {
                         let text = egui::RichText::new(glyph).family(egui_material_icons::icons::ICON_DESCRIPTION.font_family()).size(22.0);
-                        if ui.add(egui::Button::new(text).frame(false).min_size(vec2(34.0, 34.0))).on_hover_text(name.replace('_', " ")).clicked() {
+                        if ui.add(egui::Button::new(text).frame_when_inactive(false).min_size(vec2(34.0, 34.0))).on_hover_text(name.replace('_', " ")).clicked() {
                             out = Some(IconPick::Set(format!("ms:{name}")));
                         }
                         if (k + 1) % 8 == 0 {
