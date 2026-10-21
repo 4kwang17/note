@@ -21,8 +21,11 @@ use crate::ui::images::{ImageCache, ImageState};
 /// Width of the text column.
 pub const COLUMN: f32 = 720.0;
 const GUTTER: f32 = 52.0;
-const INDENT: f32 = 26.0;
 const MARKER: f32 = 26.0;
+/// Between a list marker and its text.
+const MARKER_GAP: f32 = 8.0;
+/// One level in: blocks inside a list item start where its text does.
+const INDENT: f32 = MARKER + MARKER_GAP;
 
 /// What the editor needs from the app.
 pub struct EditorCtx<'a> {
@@ -242,6 +245,7 @@ impl PageEditor {
             let selected = self.selected.contains(&id);
 
             let resp = ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = MARKER_GAP;
                 ui.add_space(indent);
                 self.row_ui(ui, i, editable, cx, &mut galleys, &mut events);
             });
@@ -540,14 +544,14 @@ impl PageEditor {
                 if toggle_empty {
                     // Nothing inside an open toggle yet: a hint to start one.
                     ui.vertical(|ui| {
-                        self.text_ui(ui, i, TextTarget::block(&id), style, content_width - MARKER, hint, editable, &p, galleys, events);
+                        self.text_ui(ui, i, TextTarget::block(&id), style, content_width - INDENT, hint, editable, &p, galleys, events);
                         let label = egui::RichText::new(if editable { "Empty toggle. Click to add a block inside." } else { "Empty toggle." }).size(13.5).color(p.faint);
                         if ui.add(egui::Label::new(label).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::Text).clicked() && editable {
                             self.cmds.push(Cmd::InsertChild { parent: id.clone(), block: NewBlock::new(BlockType::Paragraph) });
                         }
                     });
                 } else {
-                    self.text_ui(ui, i, TextTarget::block(&id), style, content_width - MARKER, hint, editable, &p, galleys, events);
+                    self.text_ui(ui, i, TextTarget::block(&id), style, content_width - INDENT, hint, editable, &p, galleys, events);
                 }
             }
             BlockType::Quote => {

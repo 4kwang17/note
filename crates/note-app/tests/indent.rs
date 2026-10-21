@@ -11,7 +11,7 @@ use note_app::NotesApp;
 use note_app::app::State;
 use note_app::editor::{Cmd, CursorReq};
 use note_core::api::{AuthResponse, Me, SignupRequest};
-use note_core::doc::NewBlock;
+use note_core::doc::{BlockType, NewBlock, TextTarget};
 use note_core::rich::RichText;
 
 fn wait(h: &mut Harness<'_, NotesApp>, what: &str, cond: impl Fn(&State) -> bool) {
@@ -43,6 +43,13 @@ fn caret_in(h: &mut Harness<'_, NotesApp>, text: &str, at: usize) {
     let id = ed.rows.iter().find(|r| r.block.text.as_str() == text).unwrap().block.id.clone();
     ed.focus(&id, CursorReq::At(at));
     h.run_steps(4);
+}
+
+/// Where the text of the block showing `text` starts, left to right.
+fn text_x(h: &Harness<'_, NotesApp>, text: &str) -> f32 {
+    let ed = h.state().state.editor.as_ref().unwrap();
+    let id = &ed.rows.iter().find(|r| r.block.text.as_str() == text).unwrap().block.id;
+    ed.galleys[&TextTarget::block(id)].1.x
 }
 
 fn caret(h: &Harness<'_, NotesApp>) -> Option<(String, usize)> {
@@ -119,5 +126,30 @@ fn tab_indents_the_block_being_typed_in() {
     h.key_press_modifiers(Modifiers::SHIFT, Key::Tab);
     h.run_steps(4);
     assert_eq!(outline(&h)[2], ("eggs".into(), 0), "⇧Tab takes it out, not further in");
+
+    // Blocks inside a list item start where its text does, a level further in each time.
+    h.state_mut().state.editor.as_mut().unwrap().selected.clear();
+    {
+        let ed = h.state_mut().state.editor.as_mut().unwrap();
+        let after = ed.rows.last().map(|r| r.block.id.clone());
+        let item = |kind, text: &str, inside: &str| NewBlock::new(kind).with_text(RichText::plain(text)).with_children(vec![NewBlock::paragraph(RichText::plain(inside))]);
+        let blocks = vec![
+            NewBlock::new(BlockType::Bullet).with_text(RichText::plain("Fruit")).with_children(vec![
+                NewBlock::paragraph(RichText::plain("in season")),
+                NewBlock::new(BlockType::Bullet).with_text(RichText::plain("apples")).with_children(vec![NewBlock::paragraph(RichText::plain("crisp"))]),
+            ]),
+            item(BlockType::Numbered, "Wash", "under cold water"),
+            item(BlockType::Todo, "Buy", "from the market"),
+        ];
+        ed.cmds.push(Cmd::InsertAfter { after, blocks, focus: false });
+    }
+    h.run_steps(5);
+    shot(&mut h, "indent-lists");
+    for (item, inside) in [("Fruit", "in season"), ("apples", "crisp"), ("Wash", "under cold water"), ("Buy", "from the market")] {
+        assert!((text_x(&h, inside) - text_x(&h, item)).abs() < 0.5, "{inside:?} lines up with {item:?}: {} vs {}", text_x(&h, inside), text_x(&h, item));
+    }
+    let step = text_x(&h, "Fruit") - text_x(&h, "Groceries");
+    assert!((text_x(&h, "apples") - text_x(&h, "Fruit") - step).abs() < 0.5, "the same step each level");
+    assert!((text_x(&h, "miklk") - text_x(&h, "Groceries") - step).abs() < 0.5, "under a paragraph too");
     h.state_mut().state.shutdown();
 }
