@@ -48,8 +48,9 @@ fn long_page_frame_time() {
                 b
             })
             .collect();
+        let doc = ed.session.blocks.clone();
         let mut txn = ed.session.txn();
-        ed.session.blocks.insert_many(&mut txn, &blocks, &Placement::End(ROOT.into()));
+        doc.insert_many(&mut txn, &blocks, &Placement::End(ROOT.into()));
         drop(txn);
         ed.mark_dirty();
         ed.flush(&st.net);

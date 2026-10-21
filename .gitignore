@@ -7,6 +7,8 @@
 /NOTE/
 # Programs Notes downloads to open attached files (PdfCraft, GridCraft, DeckCraft).
 /programs/
+# Pictures and videos the Gallery shows (GALLERY/ in the Notes folder).
+/GALLERY/
 
 # API keys for asking AI (see .env.example).
 .env

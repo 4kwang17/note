@@ -237,6 +237,11 @@ fn shortcuts(ui: &mut Ui, st: &mut State) {
     if matches!(st.route, Route::Page(_)) && ui.input_mut(|i| i.consume_key(cmd, Key::J)) {
         ask::toggle(st);
     }
+    // Tab on selected blocks indents them (the editor takes it): egui would move the focus to
+    // the first button in the sidebar instead.
+    if matches!(st.route, Route::Page(_)) && st.editor.as_ref().is_some_and(|e| !e.selected.is_empty()) && ui.memory(|m| m.focused().is_none()) && ui.input(|i| i.key_pressed(Key::Tab)) {
+        ui.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+    }
     let (search, sidebar, new_page, back, fwd, zin, zout, zreset) = ui.input_mut(|i| {
         (
             !text_selected && i.consume_key(cmd, Key::K),

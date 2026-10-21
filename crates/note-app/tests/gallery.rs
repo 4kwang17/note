@@ -1,20 +1,19 @@
-//! The gallery after Health: the pictures and videos on one's pages as tiles, filtered by
-//! kind; a picture opens large, steps to the next with →, and leads to its page:
-//! `cargo test -p note-app --test gallery -- --nocapture` (screenshots go to
+//! The gallery after Health: the pictures and videos in the GALLERY folder as tiles, filtered
+//! by kind, picking up files added to the folder; a picture opens large and ← / → step
+//! through them: `cargo test -p note-app --test gallery -- --nocapture` (screenshots go to
 //! target/tmp/screens; NOTES_SCREENS=dir overrides).
 
 use std::io::Cursor;
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use egui::Key;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use note_app::NotesApp;
 use note_app::app::{Route, State};
-use note_app::editor::Cmd;
-use note_core::api::{Asset, AuthResponse, CreatePage, Id, Me, MediaKind, Page, SignupRequest};
-use note_core::doc::{BlockProps, BlockType, NewBlock};
+use note_app::ui::gallery::Kind;
+use note_core::api::{AuthResponse, Me, SignupRequest};
 
 fn wait(h: &mut Harness<'_, NotesApp>, what: &str, cond: impl Fn(&State) -> bool) {
     let start = Instant::now();
@@ -45,32 +44,34 @@ fn picture(w: u32, h: u32, from: [u8; 3], to: [u8; 3]) -> Vec<u8> {
     out.into_inner()
 }
 
-/// Uploads files to `page` and shows each at the end of its body (the page open meanwhile).
-fn add_files(h: &mut Harness<'_, NotesApp>, page: Id, files: Vec<(&str, Vec<u8>)>) {
-    h.state_mut().state.open_page(page);
-    wait(h, "the page open", |st| st.editor.as_ref().is_some_and(|e| e.page_id == page && e.synced));
-    let st = &mut h.state_mut().state;
-    let api = st.net.api.clone();
-    let mut blocks = Vec::new();
-    for (name, data) in files {
-        let mime = if name.ends_with(".png") { "image/png" } else { "application/octet-stream" };
-        let asset: Asset = st.net.rt.block_on(api.upload(&format!("/api/pages/{page}/assets"), name, mime, data)).unwrap();
-        let kind = if mime == "image/png" { BlockType::Image } else { BlockType::File };
-        blocks.push(NewBlock::new(kind).with_props(BlockProps { asset: asset.id.to_string(), name: name.into(), ..Default::default() }));
-    }
-    let ed = st.editor.as_mut().unwrap();
-    let after = ed.rows.last().map(|r| r.block.id.clone());
-    ed.cmds.push(Cmd::InsertAfter { after, blocks, focus: false });
-    h.run_steps(5);
+/// Writes a file into the folder, changed `age` seconds ago.
+fn put(dir: &std::path::Path, rel: &str, data: &[u8], age: u64) {
+    let path = dir.join(rel);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, data).unwrap();
+    std::fs::File::options().write(true).open(&path).unwrap().set_modified(SystemTime::now() - Duration::from_secs(age)).unwrap();
+}
+
+fn names(st: &State) -> Vec<String> {
+    st.ui.gallery.items().iter().map(|m| m.name.clone()).collect()
 }
 
 #[test]
-fn the_gallery_shows_pictures_and_videos_from_pages() {
+fn the_gallery_shows_the_gallery_folder() {
     let home = tempfile::tempdir().unwrap();
+    let gallery = tempfile::tempdir().unwrap();
     // SAFETY: the only test in this binary.
-    unsafe { std::env::set_var("NOTES_HOME", home.path()) };
+    unsafe {
+        std::env::set_var("NOTES_HOME", home.path());
+        std::env::set_var("NOTES_GALLERY", gallery.path());
+    }
+    put(gallery.path(), "sunset.png", &picture(320, 180, [250, 140, 60], [120, 40, 140]), 300);
+    put(gallery.path(), "Garden/tulips.png", &picture(160, 240, [230, 70, 110], [250, 220, 90]), 200);
+    put(gallery.path(), "clip.mp4", b"\0\0\0\x18ftypmp42", 100);
+    put(gallery.path(), "notes.txt", b"not a picture", 50);
+
     let mut h = Harness::builder().with_size([1200.0, 760.0]).with_theme(egui::Theme::Light).build_eframe(|cc| NotesApp::new(cc));
-    let (trip, garden) = {
+    {
         let st = &mut h.state_mut().state;
         st.prefs.local_port = 0;
         st.start_local().unwrap();
@@ -79,45 +80,27 @@ fn the_gallery_shows_pictures_and_videos_from_pages() {
         let auth: AuthResponse = st.net.rt.block_on(api.post("/api/auth/signup", &req)).unwrap();
         api.set_token(Some(auth.token));
         let me: Me = st.net.rt.block_on(api.get("/api/me")).unwrap();
-        let ws = me.workspaces[0].id;
-        let mut ids = Vec::new();
-        for title in ["Trip", "Garden"] {
-            let page: Page = st.net.rt.block_on(api.post("/api/pages", &CreatePage { workspace_id: ws, title: title.into(), add_block: true, ..Default::default() })).unwrap();
-            ids.push(page.id);
-        }
         st.signed_in(me);
-        (ids[0], ids[1])
-    };
-    wait(&mut h, "the tree", |st| st.tree_loaded && st.pages.contains_key(&garden));
-    add_files(&mut h, trip, vec![("sunset.png", picture(320, 180, [250, 140, 60], [120, 40, 140])), ("clip.mp4", b"\0\0\0\x18ftypmp42".to_vec()), ("notes.txt", b"just text".to_vec())]);
-    add_files(&mut h, garden, vec![("tulips.png", picture(160, 240, [230, 70, 110], [250, 220, 90])), ("fern.png", picture(200, 200, [40, 120, 70], [180, 220, 120]))]);
+    }
+    wait(&mut h, "the tree", |st| st.tree_loaded);
 
     // Gallery is in the sidebar after Health.
-    let (health, gallery, settings) = (h.get_by_label("Health").rect(), h.get_by_label("Gallery").rect(), h.get_by_label("Settings").rect());
-    assert!(health.top() < gallery.top() && gallery.top() < settings.top(), "after Health");
+    let (health, entry, settings) = (h.get_by_label("Health").rect(), h.get_by_label("Gallery").rect(), h.get_by_label("Settings").rect());
+    assert!(health.top() < entry.top() && entry.top() < settings.top(), "after Health");
     h.get_by_label("Gallery").click();
-    h.run_steps(2);
-    assert_eq!(h.state().state.route, Route::Gallery);
-    // The bodies reach the server a moment after they change: look again until all are there.
-    let start = Instant::now();
-    while h.state().state.ui.gallery.items().len() < 4 {
-        if h.state().state.ui.gallery.is_loaded() {
-            h.state_mut().state.ui.gallery.invalidate();
-        }
-        h.step();
-        std::thread::sleep(Duration::from_millis(20));
-        assert!(start.elapsed() < Duration::from_secs(30), "the gallery's files");
-    }
-    wait(&mut h, "the pictures", |st| st.ui.gallery.is_loaded());
+    wait(&mut h, "the folder read", |st| st.route == Route::Gallery && st.ui.gallery.is_loaded());
+    // Newest first; only pictures and videos, from folders inside it too.
+    assert_eq!(names(&h.state().state), ["clip.mp4", "Garden/tulips.png", "sunset.png"]);
+    assert_eq!(h.state().state.ui.gallery.items()[0].kind, Kind::Video);
     h.run_steps(10);
-    let items = h.state().state.ui.gallery.items().to_vec();
-    let mut names: Vec<&str> = items.iter().map(|m| m.file_name.as_str()).collect();
-    names.sort();
-    assert_eq!(names, ["clip.mp4", "fern.png", "sunset.png", "tulips.png"], "pictures and videos, not other files");
-    assert_eq!(items.iter().find(|m| m.file_name == "clip.mp4").map(|m| (m.kind, m.page_id)), Some((MediaKind::Video, trip)));
-    for name in names {
+    for name in ["clip.mp4", "Garden/tulips.png", "sunset.png"] {
         h.get_by_label(name);
     }
+
+    // A picture put in the folder shows up while the gallery is open.
+    put(gallery.path(), "fern.png", &picture(200, 200, [40, 120, 70], [180, 220, 120]), 0);
+    wait(&mut h, "the new picture", |st| names(st).first().is_some_and(|n| n == "fern.png"));
+    h.run_steps(10);
     shot(&mut h, "gallery");
 
     // Only videos, then all again.
@@ -127,38 +110,25 @@ fn the_gallery_shows_pictures_and_videos_from_pages() {
     h.get_by_label("All  4").click();
     h.run_steps(3);
 
-    // A picture opens large; ← and → step through the pictures.
-    h.get_by_label("sunset.png").click();
+    // A picture opens large; ← and → step through the pictures (newest first), Esc closes.
+    h.get_by_label("Garden/tulips.png").click();
     h.run_steps(5);
-    let sunset = items.iter().find(|m| m.file_name == "sunset.png").unwrap().clone();
-    assert_eq!(h.state().state.ui.gallery.viewing(), Some(sunset.asset));
+    let path = |name: &str| gallery.path().join(name);
+    assert_eq!(h.state().state.ui.gallery.viewing(), Some(path("Garden/tulips.png").as_path()));
     shot(&mut h, "gallery-viewer");
-    // Newest first: the sunset came first, so it is last.
-    let pictures: Vec<Id> = items.iter().filter(|m| m.kind == MediaKind::Image).map(|m| m.asset).collect();
-    assert_eq!(pictures.last(), Some(&sunset.asset));
-    h.key_press(Key::ArrowLeft);
-    h.run_steps(3);
-    assert_eq!(h.state().state.ui.gallery.viewing(), Some(pictures[pictures.len() - 2]));
     h.key_press(Key::ArrowRight);
     h.run_steps(3);
-    assert_eq!(h.state().state.ui.gallery.viewing(), Some(sunset.asset));
-
-    // "Open page" goes to the page, at the picture.
-    h.get_by_label_contains("Open page").click();
+    assert_eq!(h.state().state.ui.gallery.viewing(), Some(path("sunset.png").as_path()));
+    h.key_press(Key::ArrowLeft);
+    h.key_press(Key::ArrowLeft);
     h.run_steps(3);
-    assert_eq!(h.state().state.route, Route::Page(trip));
-    assert_eq!(h.state().state.ui.gallery.viewing(), None);
-    wait(&mut h, "Trip's body", |st| st.editor.as_ref().is_some_and(|e| e.synced && e.page_id == trip));
-    assert_eq!(h.state().state.editor.as_ref().unwrap().selected, vec![sunset.block_id.clone()], "the picture is picked out");
-
-    // Esc closes the viewer.
-    h.state_mut().state.navigate(Route::Gallery);
-    wait(&mut h, "the gallery again", |st| st.ui.gallery.is_loaded());
-    h.get_by_label("fern.png").click();
-    h.run_steps(3);
-    assert!(h.state().state.ui.gallery.viewing().is_some());
+    assert_eq!(h.state().state.ui.gallery.viewing(), Some(path("fern.png").as_path()));
     h.key_press(Key::Escape);
     h.run_steps(3);
     assert_eq!(h.state().state.ui.gallery.viewing(), None);
+
+    // A picture taken out of the folder goes from the gallery.
+    std::fs::remove_file(path("sunset.png")).unwrap();
+    wait(&mut h, "the picture gone", |st| !names(st).contains(&"sunset.png".to_owned()));
     h.state_mut().state.shutdown();
 }

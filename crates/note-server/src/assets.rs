@@ -1,8 +1,5 @@
 //! Uploaded images and files (stored under `data/assets/`, or in the vault), replacing a
-//! file's contents (saved in another app), profile pictures, and the gallery's list of the
-//! pictures and videos on pages.
-
-use std::collections::HashSet;
+//! file's contents (saved in another app), and profile pictures.
 
 use axum::body::Body;
 use axum::extract::multipart::MultipartError;
@@ -12,81 +9,21 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router, routing};
 use futures_util::StreamExt;
-use note_core::api::{Asset, Id, MAX_UPLOAD_BYTES, MediaItem, MediaKind, Page, User, is_video_name};
-use note_core::doc::{BlockDoc, BlockType};
+use note_core::api::{Asset, Id, MAX_UPLOAD_BYTES, User};
 use note_core::export::safe_name;
 use rusqlite::params;
-use yrs::Transact;
 
 use crate::AppState;
-use crate::access::{self, require_edit, require_view};
+use crate::access::{require_edit, require_view};
 use crate::auth::{AuthUser, load_user};
 use crate::db::{self, id_str, optional};
 use crate::error::{ApiResult, AppError};
-use crate::workspaces::require_member;
 
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/pages/{id}/assets", routing::post(upload).layer(middleware::from_fn(refuse_oversized)))
         .route("/api/assets/{id}", routing::get(download).put(replace).layer(middleware::from_fn(refuse_oversized)))
         .route("/api/me/avatar", routing::post(upload_avatar).layer(middleware::from_fn(refuse_oversized)))
-        .route("/api/workspaces/{id}/media", routing::get(media))
-}
-
-/// The gallery: the pictures and videos on the live pages the caller sees here, newest first
-/// (in page order when uploaded together). Read from the page bodies, so a vault's files, which
-/// aren't tied to a page, come with the page showing them.
-async fn media(State(st): State<AppState>, user: AuthUser, Path(workspace): Path<Id>) -> ApiResult<Json<Vec<MediaItem>>> {
-    let u = user.clone();
-    let pages = st
-        .db
-        .run(move |c| {
-            require_member(c, workspace, u.id)?;
-            let mut pages: Vec<Page> = access::visible_pages(c, u.id, &u.email, workspace)?.into_iter().filter(|p| p.is_live()).collect();
-            pages.sort_by(note_core::tree::compare_pages);
-            Ok(pages)
-        })
-        .await?;
-    let visible: HashSet<Id> = pages.iter().map(|p| p.id).collect();
-    let mut shown: Vec<(Id, String, Id)> = Vec::new();
-    for page in &pages {
-        let state = st.docs.read_state(&st, page.id).await?;
-        let doc = crate::docs::doc_from_state(state.as_deref());
-        let view = BlockDoc::new(&doc).read(&doc.transact());
-        for (b, _) in view.walk() {
-            if matches!(b.kind, BlockType::Image | BlockType::File)
-                && let Ok(asset) = b.props.asset.parse::<Id>()
-            {
-                shown.push((asset, b.id.clone(), page.id));
-            }
-        }
-    }
-    let items = st
-        .db
-        .run(move |c| {
-            let mut stmt = c.prepare_cached("SELECT page_id, file_name, mime, size, created_at FROM assets WHERE id = ?")?;
-            let mut out = Vec::new();
-            let mut seen = HashSet::new();
-            for (asset, block_id, page_id) in shown {
-                let Some((owner, file_name, mime, size, created_at)) = optional(stmt.query_row([id_str(asset)], |r| Ok((db::get_opt_id(r, "page_id")?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, i64>(3)?, db::get_ts(r, "created_at")?))))? else { continue };
-                // Only files the caller may download, each once.
-                if owner.is_some_and(|p| !visible.contains(&p)) || !seen.insert(asset) {
-                    continue;
-                }
-                let kind = if is_video_name(&file_name) {
-                    MediaKind::Video
-                } else if IMAGE_TYPES.contains(&mime.as_str()) {
-                    MediaKind::Image
-                } else {
-                    continue;
-                };
-                out.push(MediaItem { asset, page_id, block_id, file_name, kind, size: size as u64, created_at });
-            }
-            out.sort_by_key(|m| std::cmp::Reverse(m.created_at));
-            Ok(out)
-        })
-        .await?;
-    Ok(Json(items))
 }
 
 /// Largest request body: a 10 MB file and room for multipart framing.

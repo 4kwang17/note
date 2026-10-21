@@ -83,8 +83,9 @@ fn add_links(h: &mut H<'_>, source: Id, targets: &[(Id, &str)]) {
             }
             segments.push(((*title).to_owned(), Marks { page: Some(id.to_string()), ..Default::default() }));
         }
+        let doc = ed.session.blocks.clone();
         let mut txn = ed.session.txn();
-        ed.session.blocks.insert(&mut txn, &NewBlock::paragraph(RichText::from_segments(segments)), &Placement::End(ROOT.into()));
+        doc.insert(&mut txn, &NewBlock::paragraph(RichText::from_segments(segments)), &Placement::End(ROOT.into()));
     }
     ed.mark_dirty();
     ed.flush(&st.net);

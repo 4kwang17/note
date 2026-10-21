@@ -474,26 +474,6 @@ pub struct Asset {
 /// Largest upload.
 pub const MAX_UPLOAD_BYTES: u64 = 10 * 1024 * 1024;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum MediaKind {
-    Image,
-    Video,
-}
-
-/// A picture (image block) or video (file block of a video file) on a page, as the gallery
-/// lists them.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct MediaItem {
-    pub asset: Id,
-    pub page_id: Id,
-    pub block_id: String,
-    pub file_name: String,
-    pub kind: MediaKind,
-    pub size: u64,
-    pub created_at: DateTime<Utc>,
-}
-
 /// Whether a file is a video, by its name.
 pub fn is_video_name(name: &str) -> bool {
     const VIDEO: [&str; 11] = ["mp4", "m4v", "mov", "webm", "mkv", "avi", "wmv", "mpg", "mpeg", "3gp", "ogv"];

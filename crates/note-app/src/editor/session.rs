@@ -1,6 +1,7 @@
 //! A page body on this side: the Yjs document, what to send to the server, and undo.
 
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use note_core::doc::BlockDoc;
 use yrs::undo::{Options as UndoOptions, UndoManager};
@@ -12,12 +13,18 @@ use yrs::{Doc, Origin, ReadTxn, StateVector, Transact, TransactionMut, Update};
 pub const LOCAL: &str = "local";
 /// Origin of updates from the server (neither undone nor sent back).
 pub const REMOTE: &str = "remote";
+/// Edits after a pause this long start a new undo step.
+const PAUSE: Duration = Duration::from_millis(600);
 
 pub struct DocSession {
     pub doc: Doc,
     pub blocks: BlockDoc,
     pub undo: UndoManager<()>,
     outbox: Arc<Mutex<Vec<Vec<u8>>>>,
+    last_edit: Option<Instant>,
+    /// An input method is composing a character: its in-between forms (ㅎ → 하 → 한) are
+    /// written as they come, and must not end up in undo steps of their own.
+    pub composing: bool,
 }
 
 impl DocSession {
@@ -32,14 +39,21 @@ impl DocSession {
                 queue.lock().expect("outbox").push(e.update.clone());
             }
         });
-        let mut undo = UndoManager::with_options(UndoOptions { capture_timeout_millis: 600, ..Default::default() });
+        // Steps end where `txn` says, not after yrs's own time window.
+        let mut undo = UndoManager::with_options(UndoOptions { capture_timeout_millis: u64::MAX, ..Default::default() });
         undo.expand_scope(&doc, blocks.map());
         undo.include_origin(LOCAL);
-        DocSession { doc, blocks, undo, outbox }
+        DocSession { doc, blocks, undo, outbox, last_edit: None, composing: false }
     }
 
-    /// A transaction for a local edit.
-    pub fn txn(&self) -> TransactionMut<'_> {
+    /// A transaction for a local edit. After a pause in editing it starts a new undo step,
+    /// except in the middle of an input method's composition.
+    pub fn txn(&mut self) -> TransactionMut<'_> {
+        let now = Instant::now();
+        if !self.composing && self.last_edit.is_some_and(|t| now - t > PAUSE) {
+            self.undo.reset();
+        }
+        self.last_edit = Some(now);
         self.doc.transact_mut_with(LOCAL)
     }
 
@@ -94,10 +108,11 @@ mod tests {
     #[test]
     fn local_edits_are_queued_and_undone_remote_ones_are_not() {
         let mut a = DocSession::new();
-        let b = DocSession::new();
+        let mut b = DocSession::new();
         {
+            let blocks = a.blocks.clone();
             let mut txn = a.txn();
-            a.blocks.insert(&mut txn, &NewBlock::paragraph(RichText::plain("mine")), &Placement::End(ROOT.into()));
+            blocks.insert(&mut txn, &NewBlock::paragraph(RichText::plain("mine")), &Placement::End(ROOT.into()));
         }
         let update = a.take_outbox().expect("queued");
         b.apply_remote(&update).unwrap();
@@ -106,8 +121,9 @@ mod tests {
 
         // A remote block survives a local undo.
         {
+            let blocks = b.blocks.clone();
             let mut txn = b.txn();
-            b.blocks.insert(&mut txn, &NewBlock::paragraph(RichText::plain("theirs")), &Placement::End(ROOT.into()));
+            blocks.insert(&mut txn, &NewBlock::paragraph(RichText::plain("theirs")), &Placement::End(ROOT.into()));
         }
         a.apply_remote(&b.take_outbox().unwrap()).unwrap();
         assert!(a.undo.undo_blocking());
@@ -115,5 +131,30 @@ mod tests {
         assert_eq!(view.blocks.len(), 1);
         assert_eq!(view.blocks[0].text.as_str(), "theirs");
         assert!(a.take_outbox().is_some(), "the undo itself is sent");
+    }
+
+    #[test]
+    fn a_pause_ends_an_undo_step_but_not_inside_a_composition() {
+        let mut s = DocSession::new();
+        let add = |s: &mut DocSession, text: &str| {
+            let blocks = s.blocks.clone();
+            let mut txn = s.txn();
+            blocks.insert(&mut txn, &NewBlock::paragraph(RichText::plain(text)), &Placement::End(ROOT.into()));
+        };
+        let count = |s: &DocSession| s.blocks.read(&s.doc.transact()).walk().len();
+        add(&mut s, "a");
+        add(&mut s, "b");
+        std::thread::sleep(PAUSE + Duration::from_millis(50));
+        // Composing (known once its first form is in, as the editor learns it): the pause
+        // inside doesn't split it.
+        add(&mut s, "ㅎ");
+        s.composing = true;
+        std::thread::sleep(PAUSE + Duration::from_millis(50));
+        add(&mut s, "한");
+        s.composing = false;
+        assert!(s.undo.undo_blocking());
+        assert_eq!(count(&s), 2, "the composition went in one step");
+        assert!(s.undo.undo_blocking());
+        assert_eq!(count(&s), 0, "the quick edits before the pause were one step");
     }
 }

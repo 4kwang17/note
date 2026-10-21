@@ -211,6 +211,11 @@ impl PageEditor {
         if !ui.input(|i| i.pointer.primary_down()) {
             self.ui_handle_pressed = None;
         }
+        // A composition ends with its text's focus.
+        if self.composing && ui.memory(|m| m.focused().is_none()) {
+            self.composing = false;
+            self.session.composing = false;
+        }
         self.handle_global_keys(ui, editable, &mut events);
 
         let pointer = ui.ctx().pointer_hover_pos();
@@ -376,7 +381,7 @@ impl PageEditor {
         }
         // Block selection mode.
         let roots = self.selection_roots();
-        let (del, esc, enter, up, down, sup, sdown, tab, stab, dup, copy, cut, mup, mdown) = ui.input_mut(|i| {
+        let (del, esc, enter, up, down, sup, sdown, stab, tab, dup, copy, cut, mup, mdown) = ui.input_mut(|i| {
             (
                 i.consume_key(Modifiers::NONE, Key::Backspace) || i.consume_key(Modifiers::NONE, Key::Delete),
                 i.consume_key(Modifiers::NONE, Key::Escape),
@@ -385,8 +390,9 @@ impl PageEditor {
                 i.consume_key(Modifiers::NONE, Key::ArrowDown),
                 i.consume_key(Modifiers::SHIFT, Key::ArrowUp),
                 i.consume_key(Modifiers::SHIFT, Key::ArrowDown),
-                i.consume_key(Modifiers::NONE, Key::Tab),
+                // ⇧Tab first: a plain Tab pattern takes ⇧Tab too.
                 i.consume_key(Modifiers::SHIFT, Key::Tab),
+                i.consume_key(Modifiers::NONE, Key::Tab),
                 i.consume_key(cmd, Key::D),
                 i.events.iter().any(|e| matches!(e, egui::Event::Copy)),
                 i.events.iter().any(|e| matches!(e, egui::Event::Cut)),
@@ -810,7 +816,9 @@ impl PageEditor {
                     CCursorRange::one(pos.unwrap_or(CCursor::new(if matches!(req, CursorReq::Above(_)) { len } else { 0 })))
                 }
             };
-            let mut state = TextEditState::load(ui.ctx(), egui_id).unwrap_or_default();
+            // A fresh state: one left from before (an undo, say) may still hold an input
+            // method's unfinished character, whose place in the text is gone.
+            let mut state = TextEditState::default();
             state.cursor.set_char_range(Some(range));
             state.store(ui.ctx(), egui_id);
             self.caret = Some((target.clone(), range.primary.index.0, range.secondary.index.0));
@@ -838,6 +846,7 @@ impl PageEditor {
                 }
             }
         });
+        self.session.composing = self.composing;
     }
 
     /// Structural keys, taken before the text field sees them. Returns true if one was.
@@ -919,8 +928,8 @@ impl PageEditor {
         if let Some((r, c)) = target.cell {
             let rows = self.rows[row].block.rows.len();
             let cols = self.rows[row].block.columns();
-            let (tab, stab, enter) = ui.input_mut(|i| {
-                (i.consume_key(Modifiers::NONE, Key::Tab), i.consume_key(Modifiers::SHIFT, Key::Tab), !self.composing && i.consume_key(Modifiers::NONE, Key::Enter))
+            let (stab, tab, enter) = ui.input_mut(|i| {
+                (i.consume_key(Modifiers::SHIFT, Key::Tab), i.consume_key(Modifiers::NONE, Key::Tab), !self.composing && i.consume_key(Modifiers::NONE, Key::Enter))
             });
             if tab || stab || enter {
                 let (nr, nc) = if tab {
@@ -938,7 +947,8 @@ impl PageEditor {
             }
         }
 
-        let (tab, stab, esc) = ui.input_mut(|i| (i.consume_key(Modifiers::NONE, Key::Tab), i.consume_key(Modifiers::SHIFT, Key::Tab), i.consume_key(Modifiers::NONE, Key::Escape)));
+        // ⇧Tab first: a plain Tab pattern takes ⇧Tab too.
+        let (stab, tab, esc) = ui.input_mut(|i| (i.consume_key(Modifiers::SHIFT, Key::Tab), i.consume_key(Modifiers::NONE, Key::Tab), i.consume_key(Modifiers::NONE, Key::Escape)));
         if target.cell.is_none() {
             if tab {
                 self.cmds.push(Cmd::Indent(vec![id.clone()]));

@@ -103,8 +103,20 @@ pub fn programs_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("NOTES_PROGRAMS") {
         return PathBuf::from(dir);
     }
-    let exe_dir = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)).unwrap_or_else(|| PathBuf::from("."));
-    notes_folder(&exe_dir).join("programs")
+    notes_folder(&exe_dir()).join("programs")
+}
+
+/// The pictures and videos the Gallery shows: `GALLERY/` in the Notes folder (as for
+/// [`programs_dir`]). `NOTES_GALLERY` names another folder.
+pub fn gallery_dir() -> PathBuf {
+    if let Some(dir) = std::env::var_os("NOTES_GALLERY") {
+        return PathBuf::from(dir);
+    }
+    notes_folder(&exe_dir()).join("GALLERY")
+}
+
+fn exe_dir() -> PathBuf {
+    std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)).unwrap_or_else(|| PathBuf::from("."))
 }
 
 fn notes_folder(exe_dir: &Path) -> PathBuf {
@@ -343,23 +355,6 @@ impl State {
         if let Err(e) = std::process::Command::new(exe).arg(file).spawn() {
             self.error(format!("Couldn't start {}: {e}", program.name()));
         }
-    }
-
-    /// Opens a page's file (a video) in the app the computer uses for it, from a copy: Notes
-    /// doesn't play videos itself.
-    pub fn open_in_default_app(&mut self, asset: Id, name: String) {
-        let path = working_copy(asset, &name);
-        let api = self.net.api.clone();
-        self.net.spawn(async move { api.download(&format!("/api/assets/{asset}")).await }, move |st, res| {
-            let data = match res {
-                Ok((data, _)) => data,
-                Err(e) => return st.fail(e),
-            };
-            match path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&path, data)) {
-                Ok(()) => crate::ui::sidebar::reveal(&path),
-                Err(e) => st.error(format!("Couldn't open \u{201c}{name}\u{201d}: {e}")),
-            }
-        });
     }
 
     /// A working copy was saved: its contents become the page's file.

@@ -1,17 +1,23 @@
-//! The gallery: every picture and video on the pages one can see in the workspace, newest
-//! first, as a grid of tiles. A picture opens large (←/→ step through them, Esc closes) with
-//! a way to its page; a video opens in the computer's own player (egui can't play one).
+//! The gallery: the pictures and videos in the `GALLERY` folder (in the Notes folder, see
+//! [`crate::open_with::gallery_dir`]) as a grid of tiles, newest first. The folder is read
+//! again every few seconds while the view is open. A picture opens large (←/→ step through
+//! them, Esc closes); a video opens in the computer's own player (egui can't play one).
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime};
 
 use egui::load::TexturePoll;
 use egui::{Align, Align2, Color32, CornerRadius, Key, Layout, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, Ui, Vec2, WidgetInfo, WidgetType, pos2, vec2};
 use egui_material_icons::icons::*;
-use note_core::api::{Id, MediaItem, MediaKind};
+use note_core::api::is_video_name;
 
 use crate::app::State;
+use crate::open_with::gallery_dir;
 use crate::theme::{Palette, bold, font};
 use crate::ui::images::ImageState;
+use crate::ui::sidebar::reveal;
 use crate::ui::widgets;
 
 /// Widest the grid gets, and the least room beside it.
@@ -20,6 +26,27 @@ const SIDE: f32 = 40.0;
 /// Tiles are about this wide, as many to a row as fit.
 const TILE: f32 = 180.0;
 const GAP: f32 = 8.0;
+/// How often the open view reads the folder again.
+const RESCAN: Duration = Duration::from_secs(2);
+/// How deep into folders inside the gallery folder files are looked for.
+const MAX_DEPTH: usize = 4;
+const PICTURES: [&str; 6] = ["png", "jpg", "jpeg", "gif", "webp", "bmp"];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Kind {
+    Image,
+    Video,
+}
+
+/// A file in the gallery folder.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Item {
+    pub path: PathBuf,
+    /// Its path inside the folder, as shown.
+    pub name: String,
+    pub kind: Kind,
+    pub modified: SystemTime,
+}
 
 /// Which of the files the grid shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -41,64 +68,98 @@ impl Filter {
         }
     }
 
-    fn keeps(self, item: &MediaItem) -> bool {
+    fn keeps(self, item: &Item) -> bool {
         match self {
             Filter::All => true,
-            Filter::Images => item.kind == MediaKind::Image,
-            Filter::Videos => item.kind == MediaKind::Video,
+            Filter::Images => item.kind == Kind::Image,
+            Filter::Videos => item.kind == Kind::Video,
         }
     }
 }
 
 #[derive(Default)]
 pub struct GalleryState {
-    items: Vec<MediaItem>,
-    /// The workspace `items` belong to (`None` before the first answer).
-    items_for: Option<Id>,
-    /// The request in flight.
-    fetching: Option<u64>,
-    stale: bool,
-    error: Option<String>,
+    items: Vec<Item>,
+    /// When the folder was last read (`None`: never, or it should be read now).
+    scanned: Option<Instant>,
+    scanning: bool,
     filter: Filter,
     /// The picture open large.
-    viewing: Option<Id>,
+    viewing: Option<PathBuf>,
+    /// Pictures read from disk, with the time they were changed when read.
+    pictures: HashMap<PathBuf, (SystemTime, ImageState)>,
 }
 
 impl GalleryState {
-    /// Fetch the list again (the view was opened: pages may have changed since).
+    /// Read the folder again now (the view was opened).
     pub fn invalidate(&mut self) {
-        self.stale = true;
+        self.scanned = None;
     }
 
-    pub fn items(&self) -> &[MediaItem] {
+    pub fn items(&self) -> &[Item] {
         &self.items
     }
 
     pub fn is_loaded(&self) -> bool {
-        self.items_for.is_some() && self.fetching.is_none()
+        self.scanned.is_some() && !self.scanning
     }
 
     /// The picture open large.
-    pub fn viewing(&self) -> Option<Id> {
-        self.viewing
+    pub fn viewing(&self) -> Option<&Path> {
+        self.viewing.as_deref()
     }
 
-    fn shown(&self) -> Vec<&MediaItem> {
+    fn shown(&self) -> Vec<&Item> {
         self.items.iter().filter(|m| self.filter.keeps(m)).collect()
     }
 }
 
+/// The pictures and videos in `dir` and the folders in it, newest first (then by name).
+pub fn scan(dir: &Path) -> Vec<Item> {
+    fn walk(root: &Path, dir: &Path, depth: usize, out: &mut Vec<Item>) {
+        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(meta) = entry.metadata() else { continue };
+            let file_name = entry.file_name().to_string_lossy().into_owned();
+            if file_name.starts_with('.') {
+                continue;
+            }
+            if meta.is_dir() {
+                if depth < MAX_DEPTH {
+                    walk(root, &path, depth + 1, out);
+                }
+                continue;
+            }
+            let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+            let kind = if PICTURES.contains(&ext.as_str()) {
+                Kind::Image
+            } else if is_video_name(&file_name) {
+                Kind::Video
+            } else {
+                continue;
+            };
+            let name = path.strip_prefix(root).unwrap_or(&path).to_string_lossy().replace('\\', "/");
+            out.push(Item { path, name, kind, modified: meta.modified().unwrap_or(SystemTime::UNIX_EPOCH) });
+        }
+    }
+    let mut out = Vec::new();
+    walk(dir, dir, 0, &mut out);
+    out.sort_by(|a, b| b.modified.cmp(&a.modified).then_with(|| a.name.cmp(&b.name)));
+    out
+}
+
 enum Act {
     Filter(Filter),
-    View(Id),
+    View(PathBuf),
     Close,
-    OpenPage(Id, String),
-    Play(Id, String),
-    Retry,
+    Open(PathBuf),
+    ShowFolder(PathBuf),
 }
 
 pub fn show(ui: &mut Ui, st: &mut State) {
     refresh(st);
+    ui.ctx().request_repaint_after(RESCAN);
     let p = st.palette;
     widgets::top_bar(ui, st, |ui, st| {
         ui.label(ICON_PHOTO_LIBRARY.rich_text().size(16.0).color(p.muted));
@@ -127,66 +188,56 @@ pub fn show(ui: &mut Ui, st: &mut State) {
     }
 }
 
-/// Fetches the list when it's missing, stale or for another workspace.
+/// Reads the folder (off the UI thread) when it's due.
 fn refresh(st: &mut State) {
-    let Some(ws) = st.workspace else { return };
     let g = &mut st.ui.gallery;
-    if (g.stale || g.items_for != Some(ws)) && g.fetching.is_none() {
-        fetch(st, ws);
+    if g.scanning || g.scanned.is_some_and(|t| t.elapsed() < RESCAN) {
+        return;
     }
-}
-
-fn fetch(st: &mut State, ws: Id) {
-    static NEXT: AtomicU64 = AtomicU64::new(1);
-    let request = NEXT.fetch_add(1, Ordering::Relaxed);
-    st.ui.gallery.stale = false;
-    st.ui.gallery.fetching = Some(request);
-    let api = st.net.api.clone();
-    st.net.spawn(async move { api.get::<Vec<MediaItem>>(&format!("/api/workspaces/{ws}/media")).await }, move |st, res| {
+    g.scanning = true;
+    let dir = gallery_dir();
+    st.net.spawn(async move { tokio::task::spawn_blocking(move || scan(&dir)).await.unwrap_or_default() }, |st, items| {
         let g = &mut st.ui.gallery;
-        // An answer for another workspace, or overtaken by a newer request.
-        if st.workspace != Some(ws) || g.fetching != Some(request) {
-            return;
+        g.scanning = false;
+        g.scanned = Some(Instant::now());
+        if g.viewing.as_ref().is_some_and(|v| !items.iter().any(|m| m.path == *v)) {
+            g.viewing = None;
         }
-        g.fetching = None;
-        match res {
-            Ok(items) => {
-                g.items = items;
-                g.items_for = Some(ws);
-                g.error = None;
-                if g.viewing.is_some_and(|v| !g.items.iter().any(|m| m.asset == v)) {
-                    g.viewing = None;
-                }
-            }
-            Err(e) => g.error = Some(e.to_string()),
-        }
+        // Forget pictures that went from the folder.
+        g.pictures.retain(|path, _| items.iter().any(|m| m.path == *path));
+        g.items = items;
     });
 }
 
 fn apply(st: &mut State, act: Act) {
     match act {
         Act::Filter(f) => st.ui.gallery.filter = f,
-        Act::View(asset) => st.ui.gallery.viewing = Some(asset),
+        Act::View(path) => st.ui.gallery.viewing = Some(path),
         Act::Close => st.ui.gallery.viewing = None,
-        Act::OpenPage(page, block) => {
-            st.ui.gallery.viewing = None;
-            st.open_page(page);
-            // The page's body arrives later: it scrolls to the picture once drawn.
-            if let Some(ed) = st.editor.as_mut().filter(|e| e.page_id == page) {
-                ed.scroll_to = Some(block.clone());
-                ed.selected = vec![block];
+        Act::Open(path) => reveal(&path),
+        Act::ShowFolder(dir) => {
+            if let Err(e) = std::fs::create_dir_all(&dir) {
+                st.error(format!("Couldn't make the folder {}: {e}", dir.display()));
+                return;
             }
+            reveal(&dir);
         }
-        Act::Play(asset, name) => st.open_in_default_app(asset, name),
-        Act::Retry => st.ui.gallery.invalidate(),
     }
 }
 
 fn content(ui: &mut Ui, st: &mut State, acts: &mut Vec<Act>) {
     let p = st.palette;
+    let dir = gallery_dir();
     ui.add_space(28.0);
-    ui.label(RichText::new("Gallery").font(bold(28.0)).color(p.text));
-    ui.label(RichText::new("Pictures and videos from your pages, newest first.").size(13.0).color(p.muted));
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Gallery").font(bold(28.0)).color(p.text));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if ui.button(format!("{}  Open folder", ICON_FOLDER_OPEN.codepoint)).on_hover_text(dir.display().to_string()).clicked() {
+                acts.push(Act::ShowFolder(dir.clone()));
+            }
+        });
+    });
+    ui.label(RichText::new("Pictures and videos in the GALLERY folder, newest first.").size(13.0).color(p.muted));
     ui.add_space(14.0);
     let g = &st.ui.gallery;
     let count = |f: Filter| g.items.iter().filter(|m| f.keeps(m)).count();
@@ -207,23 +258,12 @@ fn content(ui: &mut Ui, st: &mut State, acts: &mut Vec<Act>) {
     ui.painter().hline(left..=left + width, row.inner, Stroke::new(1.0, p.border));
     ui.add_space(16.0);
 
-    if let Some(err) = &g.error {
-        ui.vertical_centered(|ui| {
-            ui.label(RichText::new("Couldn't load the gallery").font(bold(15.0)).color(p.text));
-            ui.label(RichText::new(err).size(13.0).color(p.muted));
-            ui.add_space(8.0);
-            if ui.button("Try again").clicked() {
-                acts.push(Act::Retry);
-            }
-        });
-        return;
-    }
-    if g.items_for.is_none() {
+    if g.scanned.is_none() && g.items.is_empty() {
         ui.add_space(24.0);
         ui.vertical_centered(|ui| ui.spinner());
         return;
     }
-    let shown: Vec<MediaItem> = g.shown().into_iter().cloned().collect();
+    let shown: Vec<Item> = g.shown().into_iter().cloned().collect();
     if shown.is_empty() {
         ui.add_space(48.0);
         ui.vertical_centered(|ui| {
@@ -235,7 +275,11 @@ fn content(ui: &mut Ui, st: &mut State, acts: &mut Vec<Act>) {
                 Filter::Videos => "No videos yet",
             };
             ui.label(RichText::new(what).font(bold(16.0)).color(p.muted));
-            ui.label(RichText::new("Images and video files you add to pages show up here.").size(13.0).color(p.muted));
+            ui.label(RichText::new("Put pictures and videos in the GALLERY folder to see them here.").size(13.0).color(p.muted));
+            ui.add_space(8.0);
+            if ui.button("Open the folder").clicked() {
+                acts.push(Act::ShowFolder(dir.clone()));
+            }
         });
         return;
     }
@@ -266,9 +310,14 @@ fn columns(width: f32) -> (usize, f32) {
     (n, (width - GAP * (n - 1) as f32) / n as f32)
 }
 
+/// Where a tile's top-left corner is in a grid of `n` columns of `side`.
+fn tile_at(k: usize, n: usize, side: f32) -> Pos2 {
+    pos2((k % n) as f32 * (side + GAP), (k / n) as f32 * (side + GAP))
+}
+
 /// The tiles, square, as many to a row as fit. Only the ones in view are drawn (and their
-/// pictures fetched).
-fn grid(ui: &mut Ui, st: &mut State, items: &[MediaItem], acts: &mut Vec<Act>) {
+/// pictures read).
+fn grid(ui: &mut Ui, st: &mut State, items: &[Item], acts: &mut Vec<Act>) {
     let (n, side) = columns(ui.available_width());
     let rows = items.len().div_ceil(n);
     let height = rows as f32 * side + rows.saturating_sub(1) as f32 * GAP;
@@ -282,20 +331,15 @@ fn grid(ui: &mut Ui, st: &mut State, items: &[MediaItem], acts: &mut Vec<Act>) {
     }
 }
 
-fn page_title(st: &State, page: Id) -> String {
-    st.pages.get(&page).map_or_else(|| "Untitled".to_owned(), |p| p.display_title().to_owned())
-}
-
-fn tile(ui: &mut Ui, st: &mut State, item: &MediaItem, rect: Rect, acts: &mut Vec<Act>) {
+fn tile(ui: &mut Ui, st: &mut State, item: &Item, rect: Rect, acts: &mut Vec<Act>) {
     let p = st.palette;
-    let resp = ui.interact(rect, egui::Id::new(("gallery-tile", item.asset)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-    resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, &item.file_name));
+    let resp = ui.interact(rect, egui::Id::new(("gallery-tile", &item.path)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, &item.name));
     let radius = CornerRadius::same(6);
-    let page = page_title(st, item.page_id);
     match item.kind {
-        MediaKind::Image => {
+        Kind::Image => {
             ui.painter().rect_filled(rect, radius, p.code_bg);
-            match picture(ui, st, item.asset, rect.size()) {
+            match picture(ui, st, item, rect.size()) {
                 Some(Ok((texture, size))) => {
                     egui::Image::from_texture((texture, size)).uv(cover_uv(size, rect.size())).corner_radius(radius).paint_at(ui, rect);
                 }
@@ -307,20 +351,20 @@ fn tile(ui: &mut Ui, st: &mut State, item: &MediaItem, rect: Rect, acts: &mut Ve
                 }
             }
             if resp.hovered() {
-                caption(ui, rect, &item.file_name, &page);
+                caption(ui, rect, &item.name);
             }
             if resp.clicked() {
-                acts.push(Act::View(item.asset));
+                acts.push(Act::View(item.path.clone()));
             }
         }
-        MediaKind::Video => {
+        Kind::Video => {
             let fill = if p.dark { Color32::from_gray(28) } else { Color32::from_gray(48) };
             ui.painter().rect_filled(rect, radius, fill);
             let play = if resp.hovered() { Color32::WHITE } else { Color32::from_gray(210) };
-            ui.painter().text(rect.center() - vec2(0.0, 10.0), Align2::CENTER_CENTER, ICON_PLAY_CIRCLE.codepoint, egui::FontId::new(48.0, ICON_PLAY_CIRCLE.font_family()), play);
-            caption(ui, rect, &item.file_name, &page);
+            ui.painter().text(rect.center() - vec2(0.0, 8.0), Align2::CENTER_CENTER, ICON_PLAY_CIRCLE.codepoint, egui::FontId::new(48.0, ICON_PLAY_CIRCLE.font_family()), play);
+            caption(ui, rect, &item.name);
             if resp.clicked() {
-                acts.push(Act::Play(item.asset, item.file_name.clone()));
+                acts.push(Act::Open(item.path.clone()));
             }
         }
     }
@@ -328,57 +372,49 @@ fn tile(ui: &mut Ui, st: &mut State, item: &MediaItem, rect: Rect, acts: &mut Ve
         ui.painter().rect_stroke(rect, radius, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
     }
     resp.on_hover_text(match item.kind {
-        MediaKind::Image => format!("{} · on \u{201c}{page}\u{201d}", item.file_name),
-        MediaKind::Video => format!("{} · on \u{201c}{page}\u{201d}\nClick to play", item.file_name),
+        Kind::Image => item.name.clone(),
+        Kind::Video => format!("{}\nClick to play", item.name),
     });
 }
 
-/// The file's name and its page across the foot of a tile.
-fn caption(ui: &Ui, rect: Rect, name: &str, page: &str) {
-    let band = Rect::from_min_max(pos2(rect.left(), rect.bottom() - 42.0), rect.max);
+/// The file's name across the foot of a tile.
+fn caption(ui: &Ui, rect: Rect, name: &str) {
+    let band = Rect::from_min_max(pos2(rect.left(), rect.bottom() - 28.0), rect.max);
     ui.painter().rect_filled(band, CornerRadius { nw: 0, ne: 0, sw: 6, se: 6 }, Color32::from_black_alpha(150));
-    let width = rect.width() - 16.0;
-    let name = elided(ui, name, font(12.5), Color32::WHITE, width);
-    let page = elided(ui, page, font(11.5), Color32::from_gray(200), width);
-    ui.painter().galley(pos2(band.left() + 8.0, band.top() + 5.0), name, Color32::WHITE);
-    ui.painter().galley(pos2(band.left() + 8.0, band.top() + 22.0), page, Color32::from_gray(200));
+    let mut job = egui::text::LayoutJob::simple_singleline(name.to_owned(), font(12.5), Color32::WHITE);
+    job.wrap = egui::text::TextWrapping { max_width: (rect.width() - 16.0).max(12.0), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+    let galley = ui.painter().layout_job(job);
+    ui.painter().galley(pos2(band.left() + 8.0, band.center().y - galley.size().y / 2.0), galley, Color32::WHITE);
 }
 
-fn elided(ui: &Ui, text: &str, font_id: egui::FontId, color: Color32, max_width: f32) -> std::sync::Arc<egui::Galley> {
-    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font_id, color);
-    job.wrap = egui::text::TextWrapping { max_width: max_width.max(12.0), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
-    ui.painter().layout_job(job)
-}
-
-/// A picture's texture and size once downloaded and decoded (`None` while on its way).
-fn picture(ui: &Ui, st: &mut State, asset: Id, size: Vec2) -> Option<Result<(egui::TextureId, Vec2), ()>> {
-    let key = asset.to_string();
-    let bytes = match st.ui.images.get(&key) {
-        ImageState::Ready(bytes) => bytes,
-        ImageState::Failed => return Some(Err(())),
-        ImageState::Loading => {
-            fetch_images(st);
+/// A picture's texture and size once read and decoded (`None` while on its way). It is read
+/// again when the file changed.
+fn picture(ui: &Ui, st: &mut State, item: &Item, size: Vec2) -> Option<Result<(egui::TextureId, Vec2), ()>> {
+    let g = &mut st.ui.gallery;
+    let bytes = match g.pictures.get(&item.path) {
+        Some((when, ImageState::Ready(bytes))) if *when == item.modified => bytes.clone(),
+        Some((when, ImageState::Failed)) if *when == item.modified => return Some(Err(())),
+        Some((when, ImageState::Loading)) if *when == item.modified => return None,
+        _ => {
+            g.pictures.insert(item.path.clone(), (item.modified, ImageState::Loading));
+            let (path, modified) = (item.path.clone(), item.modified);
+            st.net.spawn(async move { (tokio::fs::read(&path).await, path) }, move |st, (res, path)| {
+                // Only for the version of the file it was read for.
+                if st.ui.gallery.pictures.get(&path).is_some_and(|(when, _)| *when == modified) {
+                    let state = res.map_or(ImageState::Failed, |bytes| ImageState::Ready(Arc::from(bytes)));
+                    st.ui.gallery.pictures.insert(path, (modified, state));
+                }
+            });
             return None;
         }
     };
-    // The same address as the page's image block: one texture for both.
-    let image = egui::Image::from_bytes(format!("bytes://asset/{key}"), bytes);
+    // A new address when the file changes, so its texture is made again.
+    let stamp = item.modified.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let image = egui::Image::from_bytes(format!("bytes://gallery/{}?{stamp}", item.path.display()), bytes);
     match image.load_for_size(ui.ctx(), size) {
         Ok(TexturePoll::Ready { texture }) => Some(Ok((texture.id, texture.size))),
         Ok(TexturePoll::Pending { .. }) => None,
         Err(_) => Some(Err(())),
-    }
-}
-
-/// Downloads the pictures asked for.
-fn fetch_images(st: &mut State) {
-    for asset in st.ui.images.take_wanted() {
-        let api = st.net.api.clone();
-        let a = asset.clone();
-        st.net.spawn(async move { api.download(&format!("/api/assets/{a}")).await }, move |st, res| match res {
-            Ok((bytes, _)) => st.ui.images.set(&asset, ImageState::Ready(std::sync::Arc::from(bytes))),
-            Err(_) => st.ui.images.set(&asset, ImageState::Failed),
-        });
     }
 }
 
@@ -400,25 +436,24 @@ fn contain(size: Vec2, room: Vec2) -> Vec2 {
     size * scale
 }
 
-/// The picture open large over the window, with its name, its page and the ones beside it.
+/// The picture open large over the window, with its name and the ones beside it.
 fn viewer(ui: &mut Ui, st: &mut State, acts: &mut Vec<Act>) {
-    let Some(asset) = st.ui.gallery.viewing else { return };
-    let pictures: Vec<MediaItem> = st.ui.gallery.shown().into_iter().filter(|m| m.kind == MediaKind::Image).cloned().collect();
-    let Some(at) = pictures.iter().position(|m| m.asset == asset) else {
+    let Some(open) = st.ui.gallery.viewing.clone() else { return };
+    let pictures: Vec<Item> = st.ui.gallery.shown().into_iter().filter(|m| m.kind == Kind::Image).cloned().collect();
+    let Some(at) = pictures.iter().position(|m| m.path == open) else {
         acts.push(Act::Close);
         return;
     };
     let item = pictures[at].clone();
-    let (prev, next) = (at.checked_sub(1).map(|k| pictures[k].asset), pictures.get(at + 1).map(|m| m.asset));
+    let (prev, next) = (at.checked_sub(1).map(|k| pictures[k].path.clone()), pictures.get(at + 1).map(|m| m.path.clone()));
     let (esc, left, right) = ui.input_mut(|i| (i.consume_key(egui::Modifiers::NONE, Key::Escape), i.consume_key(egui::Modifiers::NONE, Key::ArrowLeft), i.consume_key(egui::Modifiers::NONE, Key::ArrowRight)));
     if esc {
         acts.push(Act::Close);
-    } else if let Some(to) = prev.filter(|_| left) {
+    } else if let Some(to) = prev.clone().filter(|_| left) {
         acts.push(Act::View(to));
-    } else if let Some(to) = next.filter(|_| right) {
+    } else if let Some(to) = next.clone().filter(|_| right) {
         acts.push(Act::View(to));
     }
-    let page = page_title(st, item.page_id);
     let screen = ui.ctx().content_rect();
     egui::Area::new(egui::Id::new("gallery-viewer")).order(egui::Order::Foreground).fixed_pos(screen.min).show(ui.ctx(), |ui| {
         ui.set_min_size(screen.size());
@@ -429,7 +464,7 @@ fn viewer(ui: &mut Ui, st: &mut State, acts: &mut Vec<Act>) {
         }
         // The picture, fitted between the bars.
         let room = Rect::from_min_max(screen.min + vec2(72.0, 64.0), screen.max - vec2(72.0, 48.0));
-        match picture(ui, st, item.asset, room.size()) {
+        match picture(ui, st, &item, room.size()) {
             Some(Ok((texture, size))) => {
                 let rect = Rect::from_center_size(room.center(), contain(size, room.size()));
                 egui::Image::from_texture((texture, size)).corner_radius(CornerRadius::same(4)).paint_at(ui, rect);
@@ -442,20 +477,19 @@ fn viewer(ui: &mut Ui, st: &mut State, acts: &mut Vec<Act>) {
             None => egui::Spinner::new().color(Color32::WHITE).paint_at(ui, Rect::from_center_size(room.center(), Vec2::splat(28.0))),
         }
 
-        // The top bar: name and page, then "Open page" and ✕.
+        // The top bar: the name, then "Show in folder" and ✕.
         let bar = Rect::from_min_max(screen.min + vec2(20.0, 12.0), pos2(screen.right() - 20.0, screen.top() + 52.0));
         let mut top = ui.new_child(egui::UiBuilder::new().max_rect(bar).layout(Layout::left_to_right(Align::Center)));
-        top.vertical(|ui| {
-            ui.label(RichText::new(&item.file_name).font(bold(15.0)).color(Color32::WHITE));
-            ui.label(RichText::new(format!("on \u{201c}{page}\u{201d}")).size(12.5).color(Color32::from_gray(190)));
-        });
+        top.label(RichText::new(&item.name).font(bold(15.0)).color(Color32::WHITE));
         top.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             if dark_button(ui, ICON_CLOSE.codepoint, "Close  Esc").clicked() {
                 acts.push(Act::Close);
             }
-            if dark_button(ui, &format!("{}  Open page", ICON_OPEN_IN_NEW.codepoint), "Go to the page showing this picture").clicked() {
-                acts.push(Act::OpenPage(item.page_id, item.block_id.clone()));
+            if dark_button(ui, &format!("{}  Show in folder", ICON_FOLDER_OPEN.codepoint), "The folder holding this picture").clicked()
+                && let Some(dir) = item.path.parent()
+            {
+                acts.push(Act::ShowFolder(dir.to_owned()));
             }
         });
 
@@ -484,14 +518,30 @@ fn dark_button(ui: &mut Ui, label: &str, tip: &str) -> egui::Response {
     ui.add(egui::Button::new(text).fill(Color32::from_white_alpha(28)).stroke(Stroke::NONE).corner_radius(CornerRadius::same(6)).min_size(vec2(32.0, 30.0))).on_hover_text(tip)
 }
 
-/// Where a tile's top-left corner is in a grid of `n` columns of `side`.
-fn tile_at(k: usize, n: usize, side: f32) -> Pos2 {
-    pos2((k % n) as f32 * (side + GAP), (k / n) as f32 * (side + GAP))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_folder_gives_pictures_and_videos_newest_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |secs: u64| SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000 + secs);
+        let put = |rel: &str, when: SystemTime| {
+            let path = dir.path().join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, b"x").unwrap();
+            std::fs::File::options().write(true).open(&path).unwrap().set_modified(when).unwrap();
+        };
+        put("old.png", at(1));
+        put("Trip/new.JPG", at(3));
+        put("clip.mp4", at(2));
+        put("notes.txt", at(4));
+        put(".hidden.png", at(5));
+        let items = scan(dir.path());
+        let got: Vec<(&str, Kind)> = items.iter().map(|m| (m.name.as_str(), m.kind)).collect();
+        assert_eq!(got, [("Trip/new.JPG", Kind::Image), ("clip.mp4", Kind::Video), ("old.png", Kind::Image)]);
+        assert!(scan(&dir.path().join("missing")).is_empty(), "no folder, no files");
+    }
 
     #[test]
     fn rows_hold_as_many_tiles_as_fit() {

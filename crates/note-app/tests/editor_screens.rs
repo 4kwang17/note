@@ -105,12 +105,13 @@ fn all_blocks() {
             NewBlock::new(BlockType::File),
         ];
         {
+            let doc = ed.session.blocks.clone();
             let mut txn = ed.session.txn();
-            let existing: Vec<String> = ed.session.blocks.children_of(&txn, ROOT).into_iter().map(|(id, _)| id).collect();
+            let existing: Vec<String> = doc.children_of(&txn, ROOT).into_iter().map(|(id, _)| id).collect();
             for id in existing {
-                ed.session.blocks.remove(&mut txn, &id);
+                doc.remove(&mut txn, &id);
             }
-            ed.session.blocks.insert_many(&mut txn, &blocks, &Placement::End(ROOT.into()));
+            doc.insert_many(&mut txn, &blocks, &Placement::End(ROOT.into()));
         }
         ed.mark_dirty();
         ed.flush(&st.net);

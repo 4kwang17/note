@@ -904,12 +904,12 @@ impl PageEditor {
                 blocks.set_header(&mut txn, &id, on);
             }
             Cmd::Undo => {
-                let before = self.subpage_ids();
+                let before = (self.subpage_ids(), self.caret_text());
                 self.session.undo.undo_blocking();
                 self.after_history(before);
             }
             Cmd::Redo => {
-                let before = self.subpage_ids();
+                let before = (self.subpage_ids(), self.caret_text());
                 self.session.undo.redo_blocking();
                 self.after_history(before);
             }
@@ -922,16 +922,26 @@ impl PageEditor {
         note_core::doc::extract::subpage_blocks(&view).into_iter().filter_map(|(_, page)| page.parse().ok()).collect()
     }
 
-    fn after_history(&mut self, subpages_before: HashSet<Id>) {
+    /// The text the caret is in.
+    fn caret_text(&self) -> Option<String> {
+        self.caret.as_ref().map(|(target, _, _)| self.text_of(target).as_str().to_owned())
+    }
+
+    fn after_history(&mut self, (subpages_before, text_before): (HashSet<Id>, Option<String>)) {
         let after = self.subpage_ids();
         self.history_pages.extend(after.difference(&subpages_before).map(|p| (*p, true)));
         self.history_pages.extend(subpages_before.difference(&after).map(|p| (*p, false)));
         self.dirty = true;
         self.rebuild();
-        // Keep editing where we were, if that text still exists.
+        // Keep editing in that text, where it changed (after text that came back, where text
+        // went), so what is typed next doesn't land inside what came back.
         if let Some((target, a, _)) = self.caret.clone() {
-            let len = self.text_of(&target).char_len();
-            self.pending_focus = Some((target, CursorReq::At(a.min(len))));
+            let now = self.text_of(&target);
+            let at = match text_before {
+                Some(before) if before != now.as_str() => changed_end(&before, now.as_str()),
+                _ => a.min(now.char_len()),
+            };
+            self.pending_focus = Some((target, CursorReq::At(at)));
         }
     }
 
@@ -1257,6 +1267,16 @@ fn inline_text(md: &str) -> RichText {
     }
 }
 
+/// Where `before` became `after` (in characters, in `after`): the end of what came in, or
+/// where what went was.
+fn changed_end(before: &str, after: &str) -> usize {
+    let (b, a): (Vec<char>, Vec<char>) = (before.chars().collect(), after.chars().collect());
+    let prefix = b.iter().zip(&a).take_while(|(x, y)| x == y).count();
+    let room = b.len().min(a.len()) - prefix;
+    let suffix = b.iter().rev().zip(a.iter().rev()).take(room).take_while(|(x, y)| x == y).count();
+    a.len() - suffix
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1265,9 +1285,10 @@ mod tests {
         let mut ed = PageEditor::new(Id::nil(), Some(Access::Full));
         ed.synced = true;
         {
+            let blocks = ed.session.blocks.clone();
             let mut txn = ed.session.txn();
             for (t, k) in texts {
-                ed.session.blocks.insert(&mut txn, &NewBlock::new(*k).with_text(RichText::plain(t)), &Placement::End(ROOT.into()));
+                blocks.insert(&mut txn, &NewBlock::new(*k).with_text(RichText::plain(t)), &Placement::End(ROOT.into()));
             }
         }
         ed.mark_dirty();
@@ -1337,6 +1358,24 @@ mod tests {
     }
 
     #[test]
+    fn after_an_undo_the_caret_goes_where_the_text_changed() {
+        // Deleted text back: after it. New text gone: where it was.
+        assert_eq!(changed_end("hello", "hello world"), 11);
+        assert_eq!(changed_end("hello day world", "hello world"), 6);
+        assert_eq!(changed_end("안녕하세요나다 세계", "안녕하세요나 세계"), 6);
+        assert_eq!(changed_end("aaa", "aaaa"), 4, "repeated letters: the end of the run");
+        let mut ed = editor_with(&[("hello", BlockType::Paragraph)]);
+        let target = TextTarget::block(&id(&ed, 0));
+        ed.session.undo_boundary();
+        ed.cmds.push(Cmd::Replace { target: target.clone(), range: 3..5, with: RichText::plain(""), caret: None });
+        ed.apply_cmds();
+        ed.caret = Some((target.clone(), 3, 3));
+        ed.cmds.push(Cmd::Undo);
+        ed.apply_cmds();
+        assert_eq!(ed.pending_focus, Some((target, CursorReq::At(5))), "after the restored “lo”");
+    }
+
+    #[test]
     fn undo_reverts_a_split_and_redo_reapplies_it() {
         let mut ed = editor_with(&[("hello world", BlockType::Paragraph)]);
         ed.session.undo_boundary();
@@ -1379,8 +1418,9 @@ mod tests {
         b.mark_dirty();
         b.rebuild();
         {
+            let blocks = b.session.blocks.clone();
             let mut txn = b.session.txn();
-            b.session.blocks.apply_text_ops(&mut txn, &TextTarget::block(&block), &[TextOp::Insert { byte: 0, text: "hello ".into(), marks: Marks::default() }]);
+            blocks.apply_text_ops(&mut txn, &TextTarget::block(&block), &[TextOp::Insert { byte: 0, text: "hello ".into(), marks: Marks::default() }]);
         }
         a.caret = Some((TextTarget::block(&block), 3, 5));
         a.on_remote_update(&b.session.take_outbox().unwrap());
