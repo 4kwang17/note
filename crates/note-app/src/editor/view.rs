@@ -31,6 +31,8 @@ pub struct EditorCtx<'a> {
     pub images: &'a mut ImageCache,
     /// The open page's workspace allows creating pages here.
     pub can_create_pages: bool,
+    /// A page dragged from the sidebar, and whether it was let go this frame.
+    pub page_drag: Option<(Id, bool)>,
 }
 
 /// Things only the app can do, asked for by the editor.
@@ -47,11 +49,17 @@ pub enum EditorEvent {
     HistoryPages(Vec<(Id, bool)>),
     /// Pasted or duplicated sub-page blocks: (page, copy) to make.
     CopyPages(Vec<(Id, Id)>),
+    /// The caret goes up to the page's title (at its end).
+    FocusTitle,
+    /// A page from the sidebar was dropped here: it becomes a sub-page, its block at `to`.
+    DropPage { page: Id, to: Placement },
     /// Pick a file for an image or file block.
     PickFile { block: String, image: bool },
     /// Files dropped on the page.
     UploadFiles { after: Option<String>, files: Vec<(String, Vec<u8>)> },
     SaveAsset { asset: String, name: String },
+    /// Open a file in the program for it (PdfCraft…).
+    OpenAsset { asset: String, name: String, editable: bool },
     OpenUrl(String),
     /// Fetch AI suggestion `id` (see [`PageEditor::suggestion_answered`]).
     Suggest { id: u64, ask: Ask },
@@ -236,6 +244,17 @@ impl PageEditor {
             if selected {
                 ui.painter().rect_filled(rect.expand2(vec2(4.0, 1.0)), CornerRadius::same(4), cx.palette.block_selection);
             }
+            // Selected blocks move when dragged from anywhere on them, as by the handle; a click
+            // still reaches the text under it.
+            if selected && editable && self.drag.is_none() {
+                let body = Rect::from_min_max(pos2(rect.left() + indent, rect.top()), rect.max);
+                if ui.interact(body, EguiId::new(("grab", &id)), Sense::drag()).drag_started() {
+                    self.drag = Some(Drag { ids: self.selection_roots(), target: None });
+                    self.menu_for = None;
+                    self.caret = None;
+                    ui.memory_mut(|m| m.stop_text_input());
+                }
+            }
             rects.push((id.clone(), rect));
             if self.scroll_to.as_deref() == Some(id.as_str()) {
                 self.scroll_to = None;
@@ -270,6 +289,16 @@ impl PageEditor {
         ui.allocate_rect(below, Sense::hover());
 
         self.drag_ui(ui, cx);
+        if editable {
+            self.page_drop_ui(ui, cx, &mut events);
+            // A page moved here from the sidebar: its block goes where it was dropped.
+            if let Some((page, to)) = self.pending_place.clone()
+                && let Some(block) = self.subpage_block(page)
+            {
+                self.pending_place = None;
+                self.cmds.push(Cmd::Move { ids: vec![block], to });
+            }
+        }
         self.remote_cursors_ui(ui, cx);
         if editable {
             self.slash_ui(ui, cx, &mut events);
@@ -284,6 +313,11 @@ impl PageEditor {
         }
         if self.apply_cmds() {
             ui.ctx().request_repaint();
+        }
+        if std::mem::take(&mut self.ui_to_title) {
+            self.caret = None;
+            ui.memory_mut(|m| m.stop_text_input());
+            events.push(EditorEvent::FocusTitle);
         }
         // "Continue writing" from the `/` menu asks once its command left the text.
         if let Some(after) = self.ui_continue_after.take() {
@@ -1070,6 +1104,11 @@ impl PageEditor {
                 }
                 return false;
             }
+            // From the very start of the body up to the title.
+            if (up || left) && self.index(&id) == Some(0) {
+                self.ui_to_title = true;
+                return true;
+            }
             if up {
                 return self.focus_neighbour(&id, false, CursorReq::Above(x));
             }
@@ -1847,7 +1886,9 @@ impl PageEditor {
         if let Some(pos) = pos {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
             let mut target = None;
-            for (id, r) in &self.row_rects {
+            // Over the sidebar the drop is the sidebar's (sub-page blocks move their pages).
+            let over_page = ui.clip_rect().contains(pos);
+            for (id, r) in self.row_rects.iter().filter(|_| over_page) {
                 if pos.y >= r.top() && pos.y < r.bottom() && !drag.ids.contains(id) {
                     let depth = self.row(id).map_or(0, |row| row.depth) as f32;
                     let content_left = r.left() + depth * INDENT;
@@ -1867,7 +1908,12 @@ impl PageEditor {
             }
             drag.target = target;
             // Ghost of what is moving.
-            let label = if drag.ids.len() == 1 { self.row(&drag.ids[0]).map(|r| truncate(r.block.text.as_str(), 40)).unwrap_or_default() } else { format!("{} blocks", drag.ids.len()) };
+            let label = match self.row(&drag.ids[0]) {
+                Some(r) if drag.ids.len() == 1 && r.block.kind == BlockType::Subpage => r.block.props.page.parse().ok().and_then(|p: Id| cx.pages.get(&p)).map(|p| truncate(p.display_title(), 40)).unwrap_or_default(),
+                Some(r) if drag.ids.len() == 1 => truncate(r.block.text.as_str(), 40),
+                _ if drag.ids.len() == 1 => String::new(),
+                _ => format!("{} blocks", drag.ids.len()),
+            };
             egui::Area::new(EguiId::new("drag-ghost")).order(egui::Order::Tooltip).fixed_pos(pos + vec2(14.0, 6.0)).show(ui.ctx(), |ui| {
                 Frame::popup(ui.style()).show(ui, |ui| {
                     ui.label(if label.is_empty() { "Block".to_owned() } else { label });
@@ -1889,6 +1935,27 @@ impl PageEditor {
             return;
         }
         self.drag = Some(drag);
+    }
+
+    /// A page dragged from the sidebar over the body: a line where its block would go.
+    fn page_drop_ui(&mut self, ui: &mut Ui, cx: &mut EditorCtx, events: &mut Vec<EditorEvent>) {
+        let Some((page, released)) = cx.page_drag else { return };
+        let Some(pos) = ui.ctx().pointer_interact_pos().filter(|p| ui.clip_rect().contains(*p)) else { return };
+        // Between top-level blocks: by the row under the pointer, or after the last one.
+        let top: Vec<&(String, Rect)> = self.row_rects.iter().filter(|(id, _)| self.row(id).is_some_and(|r| r.depth == 0)).collect();
+        let Some(last) = top.last() else { return };
+        let hit = top.iter().find(|(_, r)| pos.y < r.bottom());
+        let (to, y) = match hit {
+            Some((id, r)) if pos.y < r.center().y => (Placement::Before(id.clone()), r.top() - 1.0),
+            Some((id, r)) => (Placement::After(id.clone()), r.bottom() + 1.0),
+            None => (Placement::After(last.0.clone()), last.1.bottom() + 1.0),
+        };
+        ui.painter().line_segment([pos2(last.1.left(), y), pos2(last.1.right(), y)], Stroke::new(3.0, cx.palette.selection.gamma_multiply(2.5)));
+        if released {
+            events.push(EditorEvent::DropPage { page, to });
+        } else {
+            ui.ctx().request_repaint();
+        }
     }
 
     fn remote_cursors_ui(&mut self, ui: &mut Ui, cx: &mut EditorCtx) {
@@ -2120,7 +2187,9 @@ impl PageEditor {
             };
             match source {
                 Some(img) => {
-                    let resp = ui.add(img.max_width(w).corner_radius(CornerRadius::same(4)).sense(Sense::click()));
+                    // Its own size, narrowed to the column: not fitted to the space left in the
+                    // row, which is a line high (the picture would shrink to nothing).
+                    let resp = ui.add(img.fit_to_original_size(1.0).max_width(w).corner_radius(CornerRadius::same(4)).sense(Sense::click()));
                     // Drag the right edge to resize.
                     if editable && resp.hovered() || self.ui_resizing.as_deref() == Some(id.as_str()) {
                         let handle = Rect::from_center_size(pos2(resp.rect.right() - 6.0, resp.rect.center().y), vec2(6.0, (resp.rect.height() * 0.3).max(24.0)));
@@ -2165,23 +2234,47 @@ impl PageEditor {
     fn file_ui(&mut self, ui: &mut Ui, i: usize, width: f32, editable: bool, p: &Palette, events: &mut Vec<EditorEvent>) {
         let id = self.rows[i].block.id.clone();
         let props = self.rows[i].block.props.clone();
+        // PDFs, spreadsheets and decks open in their program (saving there updates the file).
+        let program = (!props.asset.is_empty()).then(|| crate::open_with::Program::for_file(&props.name)).flatten();
+        let glyph = match program {
+            Some(crate::open_with::Program::Pdf) => ICON_PICTURE_AS_PDF,
+            Some(crate::open_with::Program::Sheet) => ICON_TABLE_CHART,
+            Some(crate::open_with::Program::Deck) => ICON_SLIDESHOW,
+            None => ICON_ATTACH_FILE,
+        };
+        let mut download = None;
         let resp = Frame::new().fill(p.code_bg).corner_radius(CornerRadius::same(6)).inner_margin(Margin::symmetric(12, 9)).show(ui, |ui| {
             ui.set_width(width - 24.0);
             ui.horizontal(|ui| {
-                ui.label(icon(ICON_ATTACH_FILE, 18.0).color(p.muted));
+                ui.label(icon(glyph, 18.0).color(p.muted));
                 if props.asset.is_empty() && props.url.is_empty() {
                     ui.label(egui::RichText::new(if editable { "Upload a file" } else { "Empty file" }).color(p.muted));
                 } else {
                     let name = if props.name.is_empty() { "File".to_owned() } else { props.name.clone() };
                     ui.label(egui::RichText::new(name).color(p.text));
-                    ui.label(egui::RichText::new("· click to download").size(12.0).color(p.faint));
+                    let hint = match program {
+                        Some(program) => format!("· click to open in {}", program.name()),
+                        None => "· click to download".to_owned(),
+                    };
+                    ui.label(egui::RichText::new(hint).size(12.0).color(p.faint));
+                    if program.is_some() {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            download = Some(ui.add(egui::Button::new(icon(ICON_DOWNLOAD, 17.0).color(p.muted)).frame(false)).on_hover_text("Download"));
+                        });
+                    }
                 }
             });
         });
         let click = ui.interact(resp.response.rect, EguiId::new(("file", &id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         hover_shade(ui, &click, p);
-        if click.clicked() {
-            if !props.asset.is_empty() {
+        // The block's own click covers the button too: a click there is the button's.
+        let download = download.is_some_and(|d: egui::Response| d.clicked() || (click.clicked() && d.hovered()));
+        if download {
+            events.push(EditorEvent::SaveAsset { asset: props.asset.clone(), name: props.name.clone() });
+        } else if click.clicked() {
+            if program.is_some() {
+                events.push(EditorEvent::OpenAsset { asset: props.asset.clone(), name: props.name.clone(), editable });
+            } else if !props.asset.is_empty() {
                 events.push(EditorEvent::SaveAsset { asset: props.asset.clone(), name: props.name.clone() });
             } else if !props.url.is_empty() {
                 events.push(EditorEvent::OpenUrl(props.url.clone()));

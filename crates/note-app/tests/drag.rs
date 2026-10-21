@@ -1,5 +1,6 @@
 //! Dragging blocks by their handle, one or a box selection of several, with the pointer
-//! leaving the row before the drag starts; clicking a divider selects it:
+//! leaving the row before the drag starts; selected blocks dragged by their text too; clicking
+//! a divider selects it:
 //! `cargo test -p note-app --test drag`.
 
 use std::time::{Duration, Instant};
@@ -106,6 +107,22 @@ fn blocks_move_by_their_handle_and_a_click_selects_a_divider() {
     drag_by_handle(&mut h, "two", "one");
     assert_eq!(texts(&h), ["four", "one", "two", "three"]);
     assert_eq!(h.state().state.editor.as_ref().unwrap().selected.len(), 2, "the moved blocks stay selected");
+
+    // Selected blocks also move when dragged by their text, not only by the handle.
+    let (three, four) = (rect_of(&h, "three"), rect_of(&h, "four"));
+    drag(&mut h, pos2(three.left() + 12.0, three.center().y), pos2(four.left() + 10.0, four.top() + 3.0));
+    assert_eq!(texts(&h), ["two", "three", "four", "one"]);
+    let ed = h.state().state.editor.as_ref().unwrap();
+    assert_eq!((ed.selected.len(), ed.caret.is_none()), (2, true), "still selected, no text selection");
+    // Once they are not selected, a drag over text selects text again.
+    h.state_mut().state.editor.as_mut().unwrap().selected.clear();
+    h.run_steps(2);
+    let one = rect_of(&h, "one");
+    drag(&mut h, pos2(one.left() + 1.0, one.center().y), pos2(one.left() + 30.0, one.center().y));
+    assert_eq!(texts(&h), ["two", "three", "four", "one"]);
+    assert!(h.state().state.editor.as_ref().unwrap().caret.as_ref().is_some_and(|(_, a, b)| a != b), "a text selection");
+    h.ctx.memory_mut(|m| m.stop_text_input());
+    h.run_steps(2);
 
     // A click on a divider selects it; ⌫ deletes it.
     let (divider, rect) = {

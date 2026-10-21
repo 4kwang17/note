@@ -167,15 +167,20 @@ async fn notion_obsidian_and_calendar_files() {
     ]);
     let outer = zip_of(&[("Export-1-Part-1.zip", &inner)]);
     let r = ann.api.import(ws, vec![("Export-1.zip", outer)], &ImportOptions::default()).await.unwrap();
-    assert_eq!((r.pages, r.files), (3, 1), "{r:?}");
+    assert_eq!((r.pages, r.files), (3, 2), "the picture and the database's spreadsheet: {r:?}");
     let tree = ann.tree(ws).await;
     let home_page = by_title(&tree.pages, ws, "Home");
     let tasks = by_title(&tree.pages, ws, "Tasks");
     let row = by_title(&tree.pages, ws, "Write docs");
     assert_eq!((tasks.parent_id, row.parent_id), (Some(home_page.id), Some(tasks.id)));
     assert_eq!(server.body(&ann, home_page.id).await.subpages(), vec![tasks.id]);
-    let links = ann.links(ws).await.unwrap();
-    assert!(links.iter().any(|l| l.source == tasks.id && l.target == row.id), "the table links its rows: {links:?}");
+    // The database: its spreadsheet file, then its rows.
+    let body = server.body(&ann, tasks.id).await;
+    assert_eq!(body.subpages(), vec![row.id]);
+    let sheet = body.view().blocks.into_iter().find(|b| b.kind == BlockType::File).expect("the spreadsheet");
+    assert_eq!(sheet.props.name, "Tasks.xlsx");
+    let file = ann.api.download(&format!("/api/assets/{}", sheet.props.asset)).await.unwrap();
+    assert!(file.bytes.starts_with(b"PK") && file.disposition.contains("Tasks.xlsx"));
 
     // An Obsidian vault picked as a folder: one field per file.
     let r = ann

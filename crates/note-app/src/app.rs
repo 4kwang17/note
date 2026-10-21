@@ -1,6 +1,6 @@
 //! The app's state and the actions that change it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use note_core::api::{
@@ -97,6 +97,10 @@ pub struct State {
     pong_at: Option<Instant>,
     /// API keys for asking AI (from the environment or `.env`).
     pub ai_keys: crate::ai::Keys,
+    /// Files open in another program whose saves go back to their page.
+    pub watched_files: HashSet<Id>,
+    /// Programs being downloaded into the Notes folder.
+    pub installing: HashMap<crate::open_with::Program, crate::open_with::Progress>,
     ai_client: reqwest::Client,
 }
 
@@ -138,6 +142,8 @@ impl State {
             refetch: HashMap::new(),
             pong_at: None,
             ai_keys: crate::ai::Keys::load(),
+            watched_files: HashSet::new(),
+            installing: HashMap::new(),
             // Answers that think for a while take time; the default would cut them off.
             ai_client: reqwest::Client::builder().timeout(Duration::from_secs(300)).build().unwrap_or_default(),
         }
@@ -1025,6 +1031,29 @@ impl State {
         self.net.spawn_in_order(async move { api.delete::<()>(&format!("/api/pages/{id}")).await }, |st, res| match res {
             Ok(()) => st.load_tree(false),
             Err(e) => st.fail(e),
+        });
+    }
+
+    /// Deletes the pages of the trash (each with its sub-pages and files) for good. One that
+    /// fails doesn't stop the rest; one already gone (from another device) isn't an error.
+    pub fn empty_trash(&mut self, ids: Vec<Id>) {
+        let api = self.net.api.clone();
+        let fut = async move {
+            let mut first_err = None;
+            for id in ids {
+                if let Err(e) = api.delete::<()>(&format!("/api/pages/{id}")).await
+                    && e.status != 404
+                {
+                    first_err.get_or_insert(e);
+                }
+            }
+            first_err
+        };
+        self.net.spawn_in_order(fut, |st, err| {
+            st.load_tree(false);
+            if let Some(e) = err {
+                st.fail(e);
+            }
         });
     }
 

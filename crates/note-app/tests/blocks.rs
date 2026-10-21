@@ -1,5 +1,6 @@
-//! Backspace deletes blocks, pasted sub-page blocks show copies that outlive the original, and
-//! a page opened again shows at once: `cargo test -p note-app --test blocks`.
+//! Backspace deletes blocks, pasted sub-page blocks show copies that outlive the original, a
+//! page opened again shows at once, and a picture shows at its size:
+//! `cargo test -p note-app --test blocks`.
 
 use std::time::{Duration, Instant};
 
@@ -133,5 +134,23 @@ fn backspace_copy_paste_and_reopening() {
     assert_eq!(st.ancestors(copy).iter().map(|c| c.id).collect::<Vec<_>>(), vec![parent], "breadcrumbs come from the tree");
     wait(&mut h, "the parent synced", |st| st.editor.as_ref().is_some_and(|e| e.synced && !e.preview));
     assert_eq!(subpages(&h.state().state), vec![copy]);
+
+    // A picture 400 × 240 pixels: as big as it is (a row is only a line high, and the
+    // picture used to be fitted into that).
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(400, 240, image::Rgba([200, 60, 60, 255])).write_to(&mut png, image::ImageFormat::Png).unwrap();
+    let api = h.state().state.net.api.clone();
+    let asset: note_core::api::Asset = h.state().state.net.rt.block_on(api.upload(&format!("/api/pages/{parent}/assets"), "red.png", "image/png", png.into_inner())).expect("upload");
+    {
+        let ed = h.state_mut().state.editor.as_mut().unwrap();
+        let block = NewBlock::new(BlockType::Image).with_props(note_core::doc::BlockProps { asset: asset.id.to_string(), ..Default::default() });
+        ed.cmds.push(Cmd::InsertAfter { after: None, blocks: vec![block], focus: false });
+    }
+    let image_height = |st: &State| {
+        let ed = st.editor.as_ref().unwrap();
+        let id = ed.rows.iter().find(|r| r.block.kind == BlockType::Image).map(|r| r.block.id.clone());
+        ed.row_rects.iter().find(|(i, _)| Some(i) == id.as_ref()).map_or(0.0, |(_, r)| r.height())
+    };
+    wait(&mut h, "the picture drawn", |st| image_height(st) > 200.0);
     h.state_mut().state.shutdown();
 }

@@ -8,7 +8,7 @@
 //! page is edited here. There is one user and one workspace, made on first use; the app
 //! signs in with [`local_token`].
 
-mod files;
+pub(crate) mod files;
 mod ingest;
 mod write;
 

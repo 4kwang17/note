@@ -27,10 +27,11 @@ egui_extras = { version = "0.36", features = ["image", "gif", "webp", "syntect"]
 egui_material_icons = "0.8"
 futures-util = "0.3"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "multipart"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "multipart", "stream"] }
 rfd = "0.17"
 serde.workspace = true
 serde_json.workspace = true
+sha2 = "0.10"
 thiserror.workspace = true
 tokio.workspace = true
 tokio-tungstenite = { version = "0.27", features = ["rustls-tls-webpki-roots"] }
@@ -40,6 +41,8 @@ uuid.workspace = true
 webbrowser = "1"
 yrs.workspace = true
 iana-time-zone = "0.1"
+# Unpacking the programs that open attached files (open_with.rs).
+zip = { version = "8.6", default-features = false, features = ["deflate"] }
 
 # build.rs: the exe's icon on Windows.
 [target.'cfg(windows)'.build-dependencies]
@@ -49,4 +52,3 @@ winresource = "0.1"
 [dev-dependencies]
 egui_kittest = { version = "0.36", features = ["wgpu", "snapshot", "eframe"] }
 tempfile = "3"
-zip = { version = "8.6", default-features = false, features = ["deflate"] }

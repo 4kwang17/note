@@ -1,4 +1,5 @@
-//! Uploaded images and files (stored under `data/assets/`), and profile pictures.
+//! Uploaded images and files (stored under `data/assets/`, or in the vault), replacing a
+//! file's contents (saved in another app), and profile pictures.
 
 use axum::body::Body;
 use axum::extract::multipart::MultipartError;
@@ -21,7 +22,7 @@ use crate::error::{ApiResult, AppError};
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/pages/{id}/assets", routing::post(upload).layer(middleware::from_fn(refuse_oversized)))
-        .route("/api/assets/{id}", routing::get(download))
+        .route("/api/assets/{id}", routing::get(download).put(replace).layer(middleware::from_fn(refuse_oversized)))
         .route("/api/me/avatar", routing::post(upload_avatar).layer(middleware::from_fn(refuse_oversized)))
 }
 
@@ -215,6 +216,56 @@ async fn download(State(st): State<AppState>, user: AuthUser, Path(id): Path<Id>
         headers.insert(header::CONTENT_DISPOSITION, v);
     }
     Ok(res)
+}
+
+/// New contents for a page's file, under the same id and name (the app sends a file back
+/// after it was saved in another program). Needs edit rights on the page.
+async fn replace(State(st): State<AppState>, user: AuthUser, Path(id): Path<Id>, form: Multipart) -> ApiResult<Json<Asset>> {
+    let (page, path, file_name) = st
+        .db
+        .run(move |c| {
+            let row: Option<(Option<Id>, Option<Id>, String, String)> = optional(c.query_row(
+                "SELECT workspace_id, page_id, path, file_name FROM assets WHERE id = ?",
+                [id_str(id)],
+                |r| Ok((db::get_opt_id(r, "workspace_id")?, db::get_opt_id(r, "page_id")?, r.get(2)?, r.get(3)?)),
+            ))?;
+            let (workspace, page, path, name) = row.ok_or_else(|| AppError::not_found("File not found"))?;
+            match (workspace, page) {
+                (_, Some(page)) => {
+                    require_view(c, user.id, &user.email, page).map_err(|_| AppError::not_found("File not found"))?;
+                    require_edit(c, user.id, &user.email, page)?;
+                }
+                // A vault's file no page was tied to yet: the workspace's editors'.
+                (Some(ws), None) => match crate::workspaces::role_of(c, ws, user.id)? {
+                    Some(role) if role.can_edit() => {}
+                    Some(_) => return Err(AppError::forbidden("You can't change this file")),
+                    None => return Err(AppError::not_found("File not found")),
+                },
+                // Profile pictures are changed by uploading a new one.
+                (None, None) => return Err(AppError::not_found("File not found")),
+            }
+            Ok((page, path, name))
+        })
+        .await?;
+    let up = read_file(form).await?;
+    validate_upload(&file_name, &up.declared, up.data.len())?;
+    if path.split('/').any(|part| part == "..") {
+        return Err(AppError::not_found("File not found"));
+    }
+    let mime = sniff_image(&up.data).unwrap_or("application/octet-stream").to_owned();
+    let size = up.data.len() as u64;
+    let root = st.config.assets_dir();
+    let rel = path.clone();
+    // Through a file beside it and a rename: other apps (and downloads) never see half of it.
+    tokio::task::spawn_blocking(move || crate::vault::files::write(&root, &rel, &up.data)).await.map_err(|e| AppError::internal(e.to_string()))??;
+    let mime2 = mime.clone();
+    st.db
+        .write(move |tx| {
+            tx.execute("UPDATE assets SET mime = ?, size = ? WHERE id = ?", params![mime2, size as i64, id_str(id)])?;
+            Ok(())
+        })
+        .await?;
+    Ok(Json(Asset { id, page_id: page, file_name, mime, size }))
 }
 
 /// Deletes stored files (after their rows are gone); failures are only logged.

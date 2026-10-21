@@ -33,7 +33,7 @@ It is a desktop app for the Mac, written entirely in Rust.
 
 - **Keep notes as files.** Every page is a Markdown file in your vault folder. Open them in Obsidian, VS Code or any text editor; Notes picks up the changes.
 - **Write in pages.** Type text, headings, lists, to-do lists, toggles, quotes, callouts, code, tables, equations, images and files. Type `/` for a menu of everything you can add.
-- **Organise pages in a tree.** Put pages inside other pages (they become folders), drag them around in the sidebar, give them an emoji or icon, and mark favourites. Deleted pages go to the Trash first.
+- **Organise pages in a tree.** Put pages inside other pages (they become folders), drag them around in the sidebar, give them an emoji or icon, and mark favourites. Deleted pages go to the Trash first; restore them from there, or delete them for good one by one or all at once with **Empty trash**.
 - **Link pages.** Type `[[` to link another page. A page shows which pages link to it, and the **Graph** shows all links as a map.
 - **Find anything.** Press ⌘K to search page titles and text, in any language.
 - **Keep a calendar.** Add events by month or week, link them to pages, and drag them to another day. Each day can have its own daily note.
@@ -112,8 +112,10 @@ Used Notes before vaults existed? Open **Settings → Server & account → Move 
 - **Add a block:** type `/` and choose, or use shortcuts as you type: `# ` for a heading, `- ` for a list, `[] ` for a to-do, `> ` for a quote.
 - **Format text:** select it to see the toolbar, or use ⌘B (bold), ⌘I (italic), ⌘U (underline), ⌘K (link). The toolbar starts with the block's type (such as **Text** or **Heading 1**); click it to turn the block into another type.
 - **Select blocks:** drag from the empty space beside or below them; every block the box touches is selected. A click on an image or a divider selects it too. Then ⌫ deletes them, ⌘C copies them, and Tab nests them. ⌫ at the start of a line selects the image, divider or page above it; ⌫ again deletes it.
-- **Move blocks:** drag the handle to the left of a block, or press ⇧⌘↑ / ⇧⌘↓. With several blocks selected, dragging the handle of any of them moves them all.
+- **Move blocks:** drag the handle to the left of a block, or press ⇧⌘↑ / ⇧⌘↓. Selected blocks move together when you drag the handle of any of them, or drag the blocks themselves.
 - **Copy a page:** pasting or duplicating (⌘D) a sub-page block makes a copy of the page, with its sub-pages and files. Deleting the original later leaves the copy alone.
+- **Move pages by dragging:** drag a page from the sidebar into the open page to make it a sub-page right where you let go. Drag a sub-page block out of the page by its ⋮⋮ handle onto the **Private** heading to put it at the top level, or onto a page in the sidebar to move it in there.
+- **Open PDFs, spreadsheets and slide decks:** click one on a page to open it in [PdfCraft](https://github.com/storytold/pdfcraft), [GridCraft](https://github.com/storytold/gridcraft) or [DeckCraft](https://github.com/storytold/deckcraft) (PDFs from a Notion import too). Saving there puts the file back into the page. The ⤓ button on the block downloads it instead. The first time, Notes offers to download the program into the `programs` folder beside Notes (nothing is installed in Program Files); **Settings → Files** downloads, updates or chooses them.
 - **Undo:** ⌘Z (Ctrl+Z on Windows) undoes only your own changes, even when others are editing. Undoing the deletion of sub-page blocks brings their pages back from the Trash.
 - **Daily note:** in the **Calendar**, click a day, then **Create daily note**.
 - **Another vault:** click the vault's name at the top of the sidebar to switch to a recent one, open another or **Close vault**.
@@ -212,6 +214,7 @@ To keep using an Obsidian vault or a folder of Markdown notes, just open it as a
 
 To put the imported pages inside an existing page, use **Import into this page…** in that page's ⋯ menu.
 
+- A Notion database becomes a page holding the database as a spreadsheet, `Name.xlsx`, with every row; click it to open it in GridCraft. Its rows are the page's sub-pages.
 - Importing the same pages twice makes two copies. Calendar events and health logs that are already there aren't added again.
 - Files over 10 MB are left out, and one import can be up to 1 GB in total.
 
@@ -251,6 +254,7 @@ To put the imported pages inside an existing page, use **Import into this page�
 | Esc | Select the block (then ↑/↓, ⇧↑/⇧↓, ⌫, ⌘C, ⌘D, Tab…) |
 | ⌘A ⌘A | Select every block |
 | ⇧Return | New line inside a block |
+| ↑ or ⌫ at the start of the page | Back up to the title (↓ or Return goes down again) |
 | ⌘+ / ⌘− | Bigger / smaller text |
 
 </details>
@@ -305,7 +309,8 @@ crates/
                 WebSocket, search (FTS5 trigram), files, export/import, calendar, health,
                 and keeping a vault (vault/)
   note-app/     egui desktop app: networking (net.rs), state and actions (app.rs), the block
-                editor (editor/), screens (ui/), asking Claude or Gemini (ai.rs)
+                editor (editor/), screens (ui/), asking Claude or Gemini (ai.rs), opening
+                attached files in other programs (open_with.rs)
 scripts/
   bundle-macos.sh   builds Notes.app (the icon is drawn by the app itself) and note-server
   wifi.sh           runs the app with its hosted server open to the local network
@@ -320,6 +325,8 @@ scripts/
 - **Live sync.** One WebSocket per session. Subscribing to a page exchanges state vectors, so each side sends exactly what the other lacks; edits are then relayed as Yjs updates. The server keeps open pages in memory, saves them every second, and derives search text and `[[link]]` rows from them. Change notices ("pages changed", "calendar changed"…) on the same socket keep sidebars and views fresh. Offline edits are kept and sent when the connection returns.
 - **Access.** The access rules (who may view, edit or share which page) live in `note_core::tree`. The server applies them on every request and subscription, and re-checks open pages as soon as a share changes.
 - **AI** (`note-app/src/ai.rs`) calls the providers from the app itself, never through a note-server: Claude's Messages API over HTTP (Rust has no official SDK; Sonnet requests opt into `fallbacks: "default"`, so a request its safeguards decline is answered by Anthropic's recommended fallback model), and Gemini's `generateContent`. Keys come from the environment or `.env` files (the app's data folder, the working folder, the executable's folder and those above it); `ANTHROPIC_BASE_URL` and `GEMINI_BASE_URL` point the calls elsewhere, as `tests/ai_screens.rs` does with a stand-in server. Usage and settings are kept in the app's preferences; the keys never are.
+- **Opening attached files** (`note-app/src/open_with.rs`, **Settings → Files**): a PDF, spreadsheet or slide deck on a page opens in PdfCraft, GridCraft or DeckCraft, either chosen in Settings or downloaded by Notes into `programs/` in the Notes folder (beside the executable, or the project above `target/` for a build; `NOTES_PROGRAMS` overrides). Downloads take the latest release's Windows portable zip, checked against its `SHA256SUMS.txt`, unpacked beside the old copy and then swapped in (`NOTES_RELEASES_URL` points at a stand-in in `tests/open_files.rs`); elsewhere the release page opens. The app downloads the file to `<NOTES_HOME>/open/<id>/`, starts the program on it, and watches the copy: once a save has settled it sends the file back with `PUT /api/assets/{id}`, which keeps the file's id and name and needs edit rights on its page. In a vault that rewrites the vault's own file.
+- **Notion databases** become an `.xlsx` file (`note_core::import::xlsx`: one sheet, header frozen and bold, plain numbers as numbers, links to row pages as their names) from the database's `_all.csv` with every row, plus the row pages as sub-pages.
 - **Import** (`note_core::import`) turns the uploaded files into a plan — pages, assets, events, health rows and warnings — without touching the database. The server (`import_api.rs`) then writes the plan in one transaction, skipping events and health rows that already exist.
 
 <a name="vault-internals"></a>

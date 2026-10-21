@@ -123,6 +123,47 @@ fn body_state(blocks: &[NewBlock]) -> NewBody {
     (doc.transact().encode_state_as_update_v1(&StateVector::default()), extract::plain_text(&view), extract::page_links(&view))
 }
 
+/// The id a file Notes stored is named after (`assets/<id>-name.png`).
+fn id_of_file(path: &str) -> Option<Id> {
+    let name = path.rsplit('/').next()?;
+    name.get(..36).filter(|_| name.as_bytes().get(36) == Some(&b'-')).and_then(|id| id.parse().ok())
+}
+
+/// Files in sidecar blocks that the cache doesn't know (a cache made afresh gave the files
+/// new ids): the file's links name them, in the same order.
+fn relink_assets(blocks: &mut [Block], from_file: &[NewBlock], assets: &HashMap<String, Id>) {
+    fn paths(blocks: &[NewBlock], out: &mut Vec<String>) {
+        for b in blocks {
+            if !b.props.asset.is_empty() {
+                out.push(b.props.asset.strip_prefix(note_core::import::ASSET_REF).unwrap_or_default().to_owned());
+            }
+            paths(&b.children, out);
+        }
+    }
+    fn count(blocks: &[Block]) -> usize {
+        blocks.iter().map(|b| usize::from(!b.props.asset.is_empty()) + count(&b.children)).sum()
+    }
+    fn relink(blocks: &mut [Block], linked: &mut std::vec::IntoIter<String>, known: &HashSet<String>, assets: &HashMap<String, Id>) {
+        for b in blocks {
+            if !b.props.asset.is_empty() {
+                let path = linked.next();
+                if !known.contains(&b.props.asset)
+                    && let Some(id) = path.and_then(|p| assets.get(&p))
+                {
+                    b.props.asset = id_str(*id);
+                }
+            }
+            relink(&mut b.children, linked, known, assets);
+        }
+    }
+    let mut linked = Vec::new();
+    paths(from_file, &mut linked);
+    if linked.len() == count(blocks) {
+        let known: HashSet<String> = assets.values().map(|id| id_str(*id)).collect();
+        relink(blocks, &mut linked.into_iter(), &known, assets);
+    }
+}
+
 /// Puts a changed file's blocks into a page's body, keeping the blocks that didn't change.
 async fn apply(st: &AppState, page: Id, merged: Vec<Merged>) -> ApiResult<()> {
     st.docs
@@ -251,6 +292,7 @@ async fn pages(st: &AppState, vault: &Vault, s: &mut Synced, now: &HashMap<Strin
     let new_assets: Vec<(String, Id)> = plan.assets.iter().filter(|p| !assets.contains_key(*p)).map(|p| (p.clone(), owner.get(p).copied().unwrap_or(ids[0]))).collect();
     if !new_assets.is_empty() {
         let root = vault.root.clone();
+        let mut taken: HashSet<Id> = assets.values().copied().collect();
         let rows: Vec<(Id, Id, String, String, String, i64)> = tokio::task::spawn_blocking(move || {
             new_assets
                 .into_iter()
@@ -262,7 +304,10 @@ async fn pages(st: &AppState, vault: &Vault, s: &mut Synced, now: &HashMap<Strin
                     let mime = crate::assets::sniff_image(&head).map(str::to_owned).unwrap_or_else(|| mime_guess::from_path(&name).first_or_octet_stream().essence_str().to_owned());
                     // Never served as something that runs (the app shows only safe images).
                     crate::assets::validate_upload(&name, &mime, 0).ok()?;
-                    Some((Id::new_v4(), page, path, name, mime, size as i64))
+                    // A file Notes stored is named after its id, which blocks saved in the
+                    // sidecars use: it gets that id again (a cache made afresh still shows it).
+                    let id = id_of_file(&path).filter(|id| taken.insert(*id)).unwrap_or_else(Id::new_v4);
+                    Some((id, page, path, name, mime, size as i64))
                 })
                 .collect()
         })
@@ -281,6 +326,15 @@ async fn pages(st: &AppState, vault: &Vault, s: &mut Synced, now: &HashMap<Strin
                     let _ = page;
                 }
                 Ok(())
+            })
+            .await?;
+        // What the database has (a path it knew under another spelling kept its row).
+        assets = st
+            .db
+            .run(move |c| {
+                let mut stmt = c.prepare("SELECT path, id FROM assets WHERE workspace_id = ?")?;
+                let rows = stmt.query_map([id_str(ws)], |r| Ok((r.get::<_, String>(0)?, db::get_id(r, "id")?)))?.collect::<Result<_, _>>()?;
+                Ok(rows)
             })
             .await?;
         let tie: Vec<(Id, Id)> = owner.iter().filter_map(|(p, page)| assets.get(p).map(|a| (*a, *page))).collect();
@@ -314,7 +368,9 @@ async fn pages(st: &AppState, vault: &Vault, s: &mut Synced, now: &HashMap<Strin
         let title = known.map_or_else(|| p.title.clone(), |m| m.title.clone());
         let icon = meta.and_then(|m| m.icon.clone()).or_else(|| p.icon.clone());
         let body = if meta.is_some_and(|m| m.file_hash == file_hash && m.has_file == has_file) {
-            Body::Exact(meta.map(|m| m.blocks.iter().map(SavedBlock::to_block).collect()).unwrap_or_default())
+            let mut blocks: Vec<Block> = meta.map(|m| m.blocks.iter().map(SavedBlock::to_block).collect()).unwrap_or_default();
+            relink_assets(&mut blocks, &p.blocks, &assets);
+            Body::Exact(blocks)
         } else {
             Body::Merge(p.blocks.iter().map(|b| crate::import_api::resolve_block(b, &ids, &assets)).filter(|b| b.kind != BlockType::Subpage || !b.props.page.is_empty()).collect())
         };

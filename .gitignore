@@ -5,6 +5,8 @@
 *.sqlite3-*
 # A vault of real notes kept inside the checkout.
 /NOTE/
+# Programs Notes downloads to open attached files (PdfCraft, GridCraft, DeckCraft).
+/programs/
 
 # API keys for asking AI (see .env.example).
 .env

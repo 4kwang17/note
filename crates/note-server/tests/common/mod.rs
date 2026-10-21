@@ -276,6 +276,12 @@ impl Api {
         Self::finish(self.req(Method::POST, path).multipart(reqwest::multipart::Form::new().part("file", part))).await
     }
 
+    /// New contents for a stored file, as the app sends a file saved in another program.
+    pub async fn replace<T: DeserializeOwned>(&self, path: &str, file_name: &str, mime: &str, data: Vec<u8>) -> ApiResult<T> {
+        let part = reqwest::multipart::Part::bytes(data).file_name(file_name.to_owned()).mime_str(mime).expect("mime type");
+        Self::finish(self.req(Method::PUT, path).multipart(reqwest::multipart::Form::new().part("file", part))).await
+    }
+
     /// An import: each file as a `file` field named by its path, plus the options.
     pub async fn import(&self, ws: Id, files: Vec<(&str, Vec<u8>)>, options: &note_core::api::ImportOptions) -> ApiResult<note_core::api::ImportResult> {
         let mut form = reqwest::multipart::Form::new().text("options", serde_json::to_string(options).expect("options"));

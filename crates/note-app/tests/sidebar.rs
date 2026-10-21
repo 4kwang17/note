@@ -1,6 +1,8 @@
-//! The page tree: drag a page into another, rename it, trash and restore it.
-//! `cargo test -p note-app --test sidebar -- --nocapture`
+//! The page tree: drag a page into another, rename it, trash and restore it, empty the trash.
+//! `cargo test -p note-app --test sidebar -- --nocapture` (a screenshot goes to
+//! target/tmp/screens; NOTES_SCREENS=dir overrides).
 
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use egui_kittest::Harness;
@@ -17,6 +19,15 @@ fn wait(h: &mut Harness<'_, NotesApp>, what: &str, cond: impl Fn(&State) -> bool
         assert!(start.elapsed() < Duration::from_secs(30), "timed out waiting for {what}");
     }
     h.run_steps(3);
+}
+
+fn shot(h: &mut Harness<'_, NotesApp>, name: &str) {
+    let dir = std::env::var("NOTES_SCREENS").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("screens"));
+    std::fs::create_dir_all(&dir).unwrap();
+    h.run_steps(3);
+    let path = dir.join(format!("{name}.png"));
+    h.render().expect("render").save(&path).unwrap();
+    println!("screenshot: {}", path.display());
 }
 
 fn page_by_title(st: &State, title: &str) -> Option<Page> {
@@ -39,7 +50,7 @@ fn drag_rename_trash_restore() {
         api.set_token(Some(auth.token));
         let me: Me = st.net.rt.block_on(api.get("/api/me")).unwrap();
         let ws = me.workspaces[0].id;
-        for title in ["Alpha page", "Beta page"] {
+        for title in ["Alpha page", "Beta page", "Gamma page"] {
             let _: Page = st.net.rt.block_on(api.post("/api/pages", &CreatePage { workspace_id: ws, title: title.into(), ..Default::default() })).unwrap();
         }
         st.signed_in(me);
@@ -78,5 +89,20 @@ fn drag_rename_trash_restore() {
     assert!(beta.deleted_at.is_some(), "sub-pages go to the trash too");
     h.state_mut().state.restore_page(alpha);
     wait(&mut h, "restored", |st| st.pages.get(&alpha).is_some_and(|p| p.is_live()) && page_by_title(st, "Beta page").is_some_and(|p| p.is_live()));
+
+    // Empty the trash: Alpha (with Beta) and Gamma are gone for good, after confirming.
+    let gamma = page_by_title(&h.state().state, "Gamma page").unwrap().id;
+    h.state_mut().state.trash_page(alpha);
+    h.state_mut().state.trash_page(gamma);
+    wait(&mut h, "two pages in the trash", |st| st.groups.trash.len() == 2);
+    h.state_mut().state.toasts.clear();
+    shot(&mut h, "sidebar-trash");
+    h.get_by_label("Empty trash").click();
+    h.run_steps(3);
+    let confirm = h.state_mut().state.ui.confirm.take().expect("a confirmation");
+    assert_eq!(confirm.body, "All 2 pages in the trash, with their sub-pages and files, will be gone for good.");
+    (confirm.action)(&mut h.state_mut().state);
+    wait(&mut h, "the trash empty", |st| st.groups.trash.is_empty() && !st.pages.contains_key(&alpha) && !st.pages.contains_key(&gamma) && page_by_title(st, "Beta page").is_none());
+    assert!(h.query_by_label("Empty trash").is_none(), "nothing left to empty");
     h.state_mut().state.shutdown();
 }

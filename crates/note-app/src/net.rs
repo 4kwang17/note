@@ -119,9 +119,18 @@ impl Api {
 
     /// Uploads a file as multipart field `file`.
     pub async fn upload<T: DeserializeOwned>(&self, path: &str, file_name: &str, mime: &str, data: Vec<u8>) -> ApiResult<T> {
+        self.send_file(reqwest::Method::POST, path, file_name, mime, data).await
+    }
+
+    /// New contents for a stored file, the same way.
+    pub async fn replace<T: DeserializeOwned>(&self, path: &str, file_name: &str, mime: &str, data: Vec<u8>) -> ApiResult<T> {
+        self.send_file(reqwest::Method::PUT, path, file_name, mime, data).await
+    }
+
+    async fn send_file<T: DeserializeOwned>(&self, method: reqwest::Method, path: &str, file_name: &str, mime: &str, data: Vec<u8>) -> ApiResult<T> {
         let part = reqwest::multipart::Part::bytes(data).file_name(file_name.to_owned()).mime_str(mime).map_err(|e| ApiErr { status: 0, message: e.to_string() })?;
         let form = reqwest::multipart::Form::new().part("file", part);
-        Self::finish(self.with_auth(self.client.post(self.url(path))).multipart(form).send().await).await
+        Self::finish(self.with_auth(self.client.request(method, self.url(path))).multipart(form).send().await).await
     }
 
     /// Imports files (named by their paths) into a workspace; big uploads get ten minutes.

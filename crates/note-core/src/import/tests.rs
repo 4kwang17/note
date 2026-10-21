@@ -121,22 +121,56 @@ fn reads_a_notion_export() {
     let callout = home_page.blocks.iter().find(|b| b.kind == BlockType::Callout).expect("callout");
     assert_eq!((callout.props.emoji.as_str(), callout.text.as_str()), ("💡", "Remember"));
     assert!(home_page.blocks.iter().any(|b| b.kind == BlockType::Image && b.props.asset.ends_with("Untitled.png")));
-    // The database: a table linking its rows, which need no sub-page blocks.
+    // The database: a spreadsheet file (every row of the _all CSV, links as names), then its
+    // rows as sub-pages.
     let (_, db) = page(&plan, "Tasks");
     assert_eq!(db.parent, Some(0));
-    let table = &db.blocks[0];
-    assert_eq!(table.kind, BlockType::Table);
-    assert_eq!(table.rows.len(), 3, "the _all CSV, header included");
-    assert_eq!(table.rows[2][2].segments().find_map(|s| s.marks.page.clone()), Some(r(3)));
-    assert_eq!(table.rows[1][0].segments().find_map(|s| s.marks.page.clone()), Some(r(3)), "titles link their rows");
-    assert_eq!(table.rows[2][0].segments().find_map(|s| s.marks.page.clone()), Some(r(4)));
-    assert!(subpages(&db.blocks).is_empty());
+    let sheet = &db.blocks[0];
+    assert_eq!((sheet.kind, sheet.props.name.as_str(), sheet.props.asset.as_str()), (BlockType::File, "Tasks.xlsx", "import-asset:inline/database-3/Tasks.xlsx"));
+    assert!(plan.assets.contains(&"inline/database-3/Tasks.xlsx".to_owned()));
+    let cells = xlsx_cells(plan.file(&files, "inline/database-3/Tasks.xlsx").expect("the workbook"));
+    assert_eq!(cells, vec!["Name", "Status", "Blocked by", "Task one", "Done", "Task two", "Todo", "Task one"]);
+    assert_eq!(subpages(&db.blocks), vec![r(3), r(4)]);
+    assert_eq!(db.blocks.len(), 3);
     // Rows: properties as a table, then the body.
     let (_, row) = page(&plan, "Task one");
     assert_eq!(row.parent, Some(2));
     assert_eq!(row.blocks[0].kind, BlockType::Table);
     assert_eq!(row.blocks[0].rows[0][1].as_str(), "Done");
     assert_eq!(row.blocks[1].text.as_str(), "Do the thing");
+}
+
+/// The text of a workbook's cells, in order.
+fn xlsx_cells(book: &[u8]) -> Vec<String> {
+    use std::io::Read;
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(book)).unwrap();
+    let mut sheet = String::new();
+    zip.by_name("xl/worksheets/sheet1.xml").unwrap().read_to_string(&mut sheet).unwrap();
+    sheet
+        .split("<c ")
+        .skip(1)
+        .map(|c| {
+            let inner = c.split_once("</c>").map_or(c, |(a, _)| a);
+            let value = inner.split_once("<v>").or_else(|| inner.split_once("preserve\">")).map_or("", |(_, v)| v);
+            value.split('<').next().unwrap_or_default().replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&amp;", "&")
+        })
+        .collect()
+}
+
+#[test]
+fn a_big_notion_database_keeps_every_row() {
+    let id = |n: u8| format!("{:032x}", n as u128 + 0xdb00);
+    let rows: String = (0..1500).map(|i| format!("Row {i},{i}\n")).collect();
+    let files = vec![
+        file(&format!("Export/Home {}.md", id(1)), &format!("# Home\n\n[Big](Home%20{}/Big%20{}.csv)\n", id(1), id(2))),
+        file(&format!("Export/Home {}/Big {}.csv", id(1), id(2)), &format!("Name,Count\n{rows}")),
+    ];
+    let plan = planned(&files);
+    assert!(plan.warnings.iter().all(|w| !w.contains("rows")), "{:?}", plan.warnings);
+    let (_, db) = page(&plan, "Big");
+    let cells = xlsx_cells(plan.file(&files, &db.blocks[0].props.asset["import-asset:".len()..]).unwrap());
+    assert_eq!(cells.len(), 2 + 1500 * 2);
+    assert_eq!(cells[cells.len() - 2..], ["Row 1499", "1499"]);
 }
 
 #[test]

@@ -1,11 +1,13 @@
 //! The sidebar: workspace switcher, navigation, and the page tree in sections (Favorites,
-//! Public, Private, Shared with me, Trash) with drag and drop.
+//! Public, Private, Shared with me, Trash) with drag and drop: between rows, onto the Private
+//! heading (the top level), into the open page's body, and from sub-page blocks of the page.
 
 use egui::{Align, Align2, CornerRadius, Id as EguiId, Key, Layout, Rect, RichText, Sense, Stroke, TextEdit, Ui, pos2, vec2};
 use egui_material_icons::MaterialIcon;
 use egui_material_icons::icons::*;
 use note_core::api::{CreateWorkspace, Id, Workspace};
-use note_core::tree::{DropPlacement, TreeNode, can_drag_page, can_drop_on_parent, can_trash_page, compute_drop, move_into_shared_target};
+use note_core::position::key_between_lenient;
+use note_core::tree::{DropPlacement, TreeNode, can_drag_page, can_drop_on_parent, can_trash_page, compute_drop, live_children, move_into_shared_target};
 
 use crate::app::{Route, State};
 use crate::theme::{Palette, bold, font};
@@ -19,7 +21,12 @@ const INDENT: f32 = 14.0;
 pub struct SidebarState {
     pub renaming: Option<(Id, String)>,
     pub drag: Option<Id>,
+    /// Where the pages being dragged would land: on a row, or the Private heading (the top
+    /// level). Found again each frame.
     drop: Option<(Id, DropPlacement)>,
+    to_top: bool,
+    /// A page let go of outside the sidebar this frame: the open page's body may take it.
+    pub dropped: Option<Id>,
     pub new_workspace: Option<String>,
     pub join: Option<String>,
     pub icon_for: Option<Id>,
@@ -28,6 +35,9 @@ pub struct SidebarState {
 pub fn show(ui: &mut Ui, st: &mut State) {
     let p = st.palette;
     ui.spacing_mut().item_spacing.y = 1.0;
+    st.ui.sidebar.drop = None;
+    st.ui.sidebar.to_top = false;
+    st.ui.sidebar.dropped = None;
     workspace_switcher(ui, st);
     ui.add_space(6.0);
     nav_row(ui, st, ICON_SEARCH, "Search", Some("⌘K"), false, |st| st.ui.search = Some(crate::ui::search::Search::new(st)));
@@ -61,7 +71,9 @@ pub fn show(ui: &mut Ui, st: &mut State) {
         }
         let can_create = st.can_edit_workspace();
         let add_private = can_create.then_some(ICON_ADD);
-        if section_with_add(ui, st, "Private", add_private) {
+        let (open, heading) = section_header(ui, st, "Private", add_private);
+        top_level_drop(ui, st, heading);
+        if open {
             for n in &groups.private_roots {
                 tree_row(ui, st, n, 0, "priv");
             }
@@ -106,6 +118,33 @@ fn section(ui: &mut Ui, st: &mut State, title: &str, _tip: Option<&str>) -> bool
 
 /// A collapsible section header; returns whether it's open.
 fn section_with_add(ui: &mut Ui, st: &mut State, title: &str, add: Option<MaterialIcon>) -> bool {
+    section_header(ui, st, title, add).0
+}
+
+/// Pages being dragged: a sidebar row, or sub-page blocks of the open page.
+fn dragged(st: &State) -> Option<Vec<Id>> {
+    st.ui.sidebar.drag.map(|d| vec![d]).or_else(|| st.editor.as_ref().and_then(|e| e.dragged_pages()))
+}
+
+/// Whether every one of `pages` may go under `parent` (`None`: the top level).
+fn may_drop(st: &State, pages: &[Id], parent: Option<Id>) -> bool {
+    let me_email = st.me.as_ref().map(|m| m.email.clone()).unwrap_or_default();
+    let ws = st.workspace.unwrap_or_default();
+    pages.iter().all(|p| note_core::tree::can_move(&st.tree.pages, *p, parent) && can_drop_on_parent(*p, parent, &st.tree, &me_email, ws, st.can_edit_workspace()))
+}
+
+/// The Private heading takes dragged pages to the top level.
+fn top_level_drop(ui: &mut Ui, st: &mut State, heading: Rect) {
+    let Some(pages) = dragged(st) else { return };
+    let over = ui.ctx().pointer_interact_pos().is_some_and(|pos| heading.contains(pos));
+    if over && may_drop(st, &pages, None) {
+        ui.painter().rect_stroke(heading, CornerRadius::same(5), Stroke::new(2.0, st.palette.selection.gamma_multiply(3.0)), egui::StrokeKind::Inside);
+        st.ui.sidebar.to_top = true;
+    }
+}
+
+/// A collapsible section header: whether it's open, and where it is.
+fn section_header(ui: &mut Ui, st: &mut State, title: &str, add: Option<MaterialIcon>) -> (bool, Rect) {
     let p = st.palette;
     let open = !st.prefs.collapsed_sections.contains(title);
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
@@ -141,7 +180,7 @@ fn section_with_add(ui: &mut Ui, st: &mut State, title: &str, add: Option<Materi
         }
         st.prefs.save();
     }
-    open
+    (open, rect)
 }
 
 fn plain_row(ui: &mut Ui, p: &Palette, icon: MaterialIcon, label: &str, active: bool) -> egui::Response {
@@ -304,9 +343,10 @@ fn tree_row(ui: &mut Ui, st: &mut State, node: &TreeNode, depth: usize, section:
 
     // Background.
     let dragging_this = st.ui.sidebar.drag == Some(id);
+    let moving = dragged(st);
     if active {
         ui.painter().rect_filled(rect, CornerRadius::same(5), p.selected);
-    } else if resp.hovered() && st.ui.sidebar.drag.is_none() {
+    } else if resp.hovered() && moving.is_none() {
         ui.painter().rect_filled(rect, CornerRadius::same(5), p.hover);
     }
     let x0 = rect.left() + 4.0 + depth as f32 * INDENT;
@@ -425,11 +465,12 @@ fn tree_row(ui: &mut Ui, st: &mut State, node: &TreeNode, depth: usize, section:
     if resp.drag_started() && draggable && !renaming {
         st.ui.sidebar.drag = Some(id);
     }
-    if let Some(active_id) = st.ui.sidebar.drag
-        && active_id != id
-        && let Some(pos) = ui.ctx().pointer_hover_pos()
+    if let Some(pages) = moving
+        && !pages.contains(&id)
+        && let Some(pos) = ui.ctx().pointer_interact_pos()
         && rect.contains(pos)
     {
+        let active_id = pages[0];
         let rel = (pos.y - rect.top()) / rect.height();
         let placement = if rel < 0.25 {
             DropPlacement::Before
@@ -439,8 +480,7 @@ fn tree_row(ui: &mut Ui, st: &mut State, node: &TreeNode, depth: usize, section:
             DropPlacement::Inside
         };
         let target = compute_drop(&st.tree.pages, active_id, id, placement);
-        let ws = st.workspace.unwrap_or_default();
-        let allowed = target.as_ref().is_some_and(|(parent, _)| can_drop_on_parent(active_id, *parent, &st.tree, &me_email, ws, st.can_edit_workspace()));
+        let allowed = target.as_ref().is_some_and(|(parent, _)| may_drop(st, &pages, *parent));
         if allowed {
             let stroke = Stroke::new(2.0, p.selection.gamma_multiply(3.0));
             match placement {
@@ -582,9 +622,32 @@ fn trash_section(ui: &mut Ui, st: &mut State, trash: &[note_core::api::Page]) {
             });
         });
     }
+    if plain_row(ui, &p, ICON_DELETE_FOREVER, "Empty trash", false).clicked() {
+        let ids: Vec<Id> = trash.iter().map(|page| page.id).collect();
+        let n = ids.len();
+        st.ui.confirm = Some(Confirm {
+            title: "Empty the trash?".into(),
+            body: format!("{} in the trash, with their sub-pages and files, will be gone for good.", if n == 1 { "The page".to_owned() } else { format!("All {n} pages") }),
+            confirm: "Empty trash".into(),
+            danger: true,
+            action: Box::new(move |st| st.empty_trash(ids)),
+        });
+    }
 }
 
 fn finish_drag(ui: &mut Ui, st: &mut State) {
+    let released = !ui.input(|i| i.pointer.primary_down());
+    // Sub-page blocks dragged out of the page and let go here: their pages move.
+    if released
+        && (st.ui.sidebar.drop.is_some() || st.ui.sidebar.to_top)
+        && let Some(pages) = st.editor.as_ref().and_then(|e| e.dragged_pages())
+    {
+        if let Some(editor) = st.editor.as_mut() {
+            editor.drag = None;
+        }
+        drop_here(st, pages);
+        return;
+    }
     let Some(active) = st.ui.sidebar.drag else { return };
     ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
     if let Some(pos) = ui.ctx().pointer_hover_pos() {
@@ -595,25 +658,59 @@ fn finish_drag(ui: &mut Ui, st: &mut State) {
             });
         });
     }
-    if ui.input(|i| i.pointer.primary_down()) {
+    if !released {
         return;
     }
     st.ui.sidebar.drag = None;
-    let Some((over, placement)) = st.ui.sidebar.drop.take() else { return };
-    let Some((parent, position)) = compute_drop(&st.tree.pages, active, over, placement) else { return };
+    if st.ui.sidebar.drop.is_none() && !st.ui.sidebar.to_top {
+        // Perhaps over the open page, which then takes it.
+        st.ui.sidebar.dropped = Some(active);
+        return;
+    }
+    drop_here(st, vec![active]);
+}
+
+/// Moves dragged pages to the row or heading they were let go on.
+fn drop_here(st: &mut State, pages: Vec<Id>) {
+    let target = if std::mem::take(&mut st.ui.sidebar.to_top) {
+        let last = st.groups.private_roots.iter().rev().map(|n| &n.page).find(|p| !pages.contains(&p.id)).map(|p| p.position.clone());
+        Some((None, key_between_lenient(last.as_deref(), None)))
+    } else {
+        st.ui.sidebar.drop.take().and_then(|(over, placement)| compute_drop(&st.tree.pages, pages[0], over, placement))
+    };
+    if let Some((parent, position)) = target {
+        move_pages(st, pages, parent, position);
+    }
+}
+
+/// Moves pages under `parent`: the first to `position`, the others after it in order. A move
+/// into a shared page asks first.
+pub fn move_pages(st: &mut State, pages: Vec<Id>, parent: Option<Id>, position: String) {
+    let next = live_children(&st.tree.pages, parent).into_iter().filter(|p| !pages.contains(&p.id)).map(|p| p.position.clone()).filter(|k| *k > position).min();
+    let mut moves = Vec::new();
+    let mut at = position;
+    for page in pages {
+        let after = key_between_lenient(Some(&at), next.as_deref());
+        moves.push((page, std::mem::replace(&mut at, after)));
+    }
     let me_email = st.me.as_ref().map(|m| m.email.clone()).unwrap_or_default();
-    match move_into_shared_target(active, parent, &st.tree, &me_email) {
+    let shared = moves.iter().find_map(|(page, _)| move_into_shared_target(*page, parent, &st.tree, &me_email));
+    let run = move |st: &mut State| {
+        for (page, position) in moves {
+            st.move_page(page, parent, position);
+        }
+    };
+    match shared {
         Some(root) => {
-            let title = st.page_title(active);
             st.ui.confirm = Some(Confirm {
                 title: "Move into a shared page?".into(),
-                body: format!("People with access to \u{201c}{root}\u{201d} will be able to see \u{201c}{title}\u{201d}."),
+                body: format!("People with access to \u{201c}{root}\u{201d} will be able to see what you move there."),
                 confirm: "Move".into(),
                 danger: false,
-                action: Box::new(move |st| st.move_page(active, parent, position)),
+                action: Box::new(run),
             });
         }
-        None => st.move_page(active, parent, position),
+        None => run(st),
     }
 }
 

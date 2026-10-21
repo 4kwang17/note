@@ -268,6 +268,14 @@ async fn opening_a_folder_of_notes() {
         assert_eq!(std::fs::read(&path).unwrap(), data, "{} is left as it was", path.display());
     }
     assert!(!v.exists("Projects.md"), "a folder's page has no file until it has text");
+    // Saved in another program through Notes: the vault's file itself changes, and the page
+    // still shows it.
+    let edited = [PNG, b"edited"].concat();
+    let _: note_core::api::Asset = v.user.api.replace(&format!("/api/assets/{asset}"), "photo.png", "image/png", edited.clone()).await.unwrap();
+    assert_eq!(std::fs::read(root.join("attachments/photo.png")).unwrap(), edited);
+    v.sync().await;
+    assert_eq!(v.body(home.id).await.view().blocks[1].props.asset, asset);
+    assert_eq!(v.user.api.download(&format!("/api/assets/{asset}")).await.unwrap().bytes, edited);
 
     // A new page in the folder's page goes in the folder; the note inside its folder stays.
     v.sub_page(website.id, "Launch").await;
@@ -327,6 +335,12 @@ async fn settles_when_nothing_changes() {
 #[tokio::test]
 async fn the_vault_alone_rebuilds_the_cache() {
     let dir = tempfile::tempdir().unwrap();
+    // A note with a picture beside it, as another app keeps them.
+    std::fs::write(dir.path().join("Photo.md"), "Look:
+
+![a photo](photo.png)
+").unwrap();
+    std::fs::write(dir.path().join("photo.png"), PNG).unwrap();
     let mut v = open(dir.path()).await;
     let trip = v.user.page("Trip").await;
     let child = v.sub_page(trip, "Day 1").await;
@@ -337,6 +351,13 @@ async fn the_vault_alone_rebuilds_the_cache() {
     .await;
     v.user.api.patch::<note_core::api::Page>(&format!("/api/pages/{trip}"), &note_core::api::UpdatePage { icon: Some(Some("🧳".into())), ..Default::default() }).await.unwrap();
     v.user.favorite(child, true).await.unwrap();
+    // A picture uploaded here (stored as `assets/<id>-pic.png`).
+    let pic = v.user.upload(trip, "pic.png", "image/png", PNG).await.unwrap();
+    let image = NewBlock::new(BlockType::Image).with_props(note_core::doc::BlockProps { asset: pic.id.to_string(), ..Default::default() });
+    v.edit(trip, move |blocks, txn| {
+        blocks.insert(txn, &image, &Placement::End(ROOT.into()));
+    })
+    .await;
     let at = chrono::NaiveDate::from_ymd_opt(2026, 10, 16).unwrap();
     let input = EventInput { title: "Flight".into(), all_day: true, starts_at: None, ends_at: None, start_date: Some(at), end_date: Some(at), page_id: Some(trip), color: EventColor::Rose };
     let _: CalendarEvent = v.user.api.post(&format!("/api/workspaces/{}/events", v.user.ws), &input).await.unwrap();
@@ -359,6 +380,14 @@ async fn the_vault_alone_rebuilds_the_cache() {
     let events: Vec<CalendarEvent> = w.user.api.get(&format!("/api/workspaces/{}/events?{range}", w.user.ws)).await.unwrap();
     assert_eq!(events.iter().map(|e| (e.title.as_str(), e.color, e.page_id)).collect::<Vec<_>>(), vec![("Flight", EventColor::Rose, Some(trip))]);
     assert_eq!(w.texts(trip).await[0], "Red stays red");
+    // Both pictures still show: their blocks name files the new cache knows.
+    let photo = tree.pages.iter().find(|p| p.title == "Photo").expect("the note").id;
+    for page in [trip, photo] {
+        let view = w.body(page).await.view();
+        let asset = view.walk().into_iter().find(|(b, _)| b.kind == BlockType::Image).map(|(b, _)| b.props.asset.clone()).expect("an image block");
+        let got = w.user.api.download(&format!("/api/assets/{asset}")).await.unwrap_or_else(|e| panic!("the picture of {page}: {e:?}"));
+        assert_eq!(got.bytes, PNG);
+    }
     let _ = &v.cache;
 }
 

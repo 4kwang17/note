@@ -32,6 +32,15 @@ fn sniff(text: &str) -> u8 {
 
 /// Reads a CSV (or TSV) file; `None` when it has no rows at all.
 pub fn read_csv(text: &str, tab: bool) -> Option<CsvTable> {
+    read_csv_upto(text, tab, MAX_ROWS)
+}
+
+/// Like [`read_csv`], keeping every row (for a spreadsheet file rather than a table).
+pub fn read_csv_all(text: &str, tab: bool) -> Option<CsvTable> {
+    read_csv_upto(text, tab, usize::MAX)
+}
+
+fn read_csv_upto(text: &str, tab: bool, max_rows: usize) -> Option<CsvTable> {
     let delimiter = if tab { b'\t' } else { sniff(text) };
     let mut reader = csv::ReaderBuilder::new().has_headers(false).flexible(true).delimiter(delimiter).from_reader(text.as_bytes());
     let mut table = CsvTable::default();
@@ -42,7 +51,7 @@ pub fn read_csv(text: &str, tab: bool) -> Option<CsvTable> {
         if first {
             table.header = row;
             first = false;
-        } else if table.rows.len() >= MAX_ROWS {
+        } else if table.rows.len() >= max_rows {
             table.dropped_rows += 1;
         } else if !row.iter().all(String::is_empty) {
             table.rows.push(row);

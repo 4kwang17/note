@@ -202,6 +202,8 @@ pub struct PageEditor {
     /// Anchor of a block selection made with Shift.
     pub select_anchor: Option<String>,
     pub drag: Option<Drag>,
+    /// A page moved here from the sidebar: where its sub-page block goes once it arrives.
+    pub pending_place: Option<(Id, Placement)>,
     /// Layout of each text last frame (for ↑/↓ and remote cursors).
     pub galleys: HashMap<TextTarget, (Arc<Galley>, Pos2)>,
     pub row_rects: Vec<(String, egui::Rect)>,
@@ -242,6 +244,8 @@ pub struct PageEditor {
     pub(crate) ui_complete_at: Option<(TextTarget, usize, egui::Rect)>,
     /// "Continue writing" chosen in the `/` menu: asked once the command is gone.
     pub(crate) ui_continue_after: Option<String>,
+    /// ↑, ← or ⌫ at the very start of the body: the caret goes up to the page's title.
+    pub(crate) ui_to_title: bool,
     /// Blocks were selected from the keyboard: the text gives up its focus (a focused text
     /// clears the block selection).
     pub(crate) ui_blur: bool,
@@ -271,6 +275,7 @@ impl PageEditor {
             selected: Vec::new(),
             select_anchor: None,
             drag: None,
+            pending_place: None,
             galleys: HashMap::new(),
             row_rects: Vec::new(),
             remotes: HashMap::new(),
@@ -294,6 +299,7 @@ impl PageEditor {
             next_suggestion: 0,
             ui_complete_at: None,
             ui_continue_after: None,
+            ui_to_title: false,
             ui_blur: false,
             scroll_to: None,
         }
@@ -628,6 +634,19 @@ impl PageEditor {
         self.select_anchor = Some(id);
         self.caret = None;
         self.ui_blur = true;
+    }
+
+    /// The pages of the sub-page blocks being dragged by their handles, when only those are
+    /// (they can be dropped on the sidebar).
+    pub fn dragged_pages(&self) -> Option<Vec<Id>> {
+        let drag = self.drag.as_ref()?;
+        drag.ids.iter().map(|id| self.row(id).filter(|r| r.block.kind == BlockType::Subpage).and_then(|r| r.block.props.page.parse().ok())).collect()
+    }
+
+    /// The sub-page block showing `page`.
+    pub fn subpage_block(&self, page: Id) -> Option<String> {
+        let page = page.to_string();
+        self.rows.iter().find(|r| r.block.kind == BlockType::Subpage && r.block.props.page == page).map(|r| r.block.id.clone())
     }
 
     pub fn focus(&mut self, id: &str, at: CursorReq) {
@@ -1002,18 +1021,14 @@ impl PageEditor {
             if parent != ROOT {
                 let mut txn = self.session.txn();
                 blocks.move_block(&mut txn, id, &Placement::After(parent));
-            } else if self.rows.len() > 1 && self.rows[0].block.text.is_empty() && !self.rows[0].has_children {
-                // An empty first block goes; the caret moves to the next one.
-                let next = self.rows[1].block.clone();
-                {
+            } else {
+                // The caret goes up to the title; an empty first block goes with it (not the
+                // only one: a page keeps a block to type in).
+                if self.rows.len() > 1 && self.rows[0].block.text.is_empty() && !self.rows[0].has_children {
                     let mut txn = self.session.txn();
                     blocks.remove(&mut txn, id);
                 }
-                if next.kind.has_text() {
-                    self.focus(&next.id, CursorReq::Start);
-                } else {
-                    self.select_block(next.id);
-                }
+                self.ui_to_title = true;
             }
             return;
         }
@@ -1382,15 +1397,19 @@ mod tests {
         assert!(ed.ui_blur, "the text gives up the keyboard, or the selection clears");
         // An empty first block goes; the caret moves on.
         let second = id(&ed, 1);
+        let _ = second;
         ed.cmds.push(Cmd::MergeBackward { id: id(&ed, 0) });
         ed.apply_cmds();
         assert_eq!(texts(&ed), vec![("".into(), BlockType::Divider, 0), ("text".into(), BlockType::Paragraph, 0)]);
-        assert_eq!(ed.selected, vec![second]);
-        // The only block stays.
-        let mut ed = editor_with(&[("", BlockType::Paragraph)]);
-        ed.cmds.push(Cmd::MergeBackward { id: id(&ed, 0) });
-        ed.apply_cmds();
-        assert_eq!(ed.rows.len(), 1);
+        assert!(ed.ui_to_title, "the caret goes up to the title");
+        // The only block stays; text in the first block stays too.
+        for text in ["", "kept"] {
+            let mut ed = editor_with(&[(text, BlockType::Paragraph)]);
+            ed.cmds.push(Cmd::MergeBackward { id: id(&ed, 0) });
+            ed.apply_cmds();
+            assert_eq!(texts(&ed), vec![(text.into(), BlockType::Paragraph, 0)]);
+            assert!(ed.ui_to_title);
+        }
     }
 
     #[test]

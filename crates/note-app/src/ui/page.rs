@@ -18,6 +18,12 @@ use crate::ui::widgets::{self, icon_button};
 pub fn show(ui: &mut Ui, st: &mut State, id: Id) {
     let p = st.palette;
     header(ui, st, id);
+    // A breadcrumb or menu in the header opened another page: it draws next frame, with the
+    // editor just made for it.
+    if st.route != Route::Page(id) {
+        ui.ctx().request_repaint();
+        return;
+    }
 
     let page = st.page(id).cloned().or_else(|| st.detail.as_ref().filter(|d| d.page.id == id).map(|d| d.page.clone()));
     let Some(page) = page else {
@@ -52,9 +58,14 @@ pub fn show(ui: &mut Ui, st: &mut State, id: Id) {
                 ui.add_space(10.0);
 
                 // The body.
-                let Some(mut editor) = st.editor.take().filter(|e| e.page_id == id) else {
-                    ui.spinner();
-                    return;
+                // Another page's editor stays for that page.
+                let mut editor = match st.editor.take() {
+                    Some(e) if e.page_id == id => e,
+                    other => {
+                        st.editor = other;
+                        ui.spinner();
+                        return;
+                    }
                 };
                 let ready = st.ai_ready();
                 editor.ai = crate::editor::AiFlags { available: ready, autocomplete: ready && st.prefs.ai.autocomplete, continue_writing: ready && st.prefs.ai.continue_writing };
@@ -64,6 +75,7 @@ pub fn show(ui: &mut Ui, st: &mut State, id: Id) {
                         pages: &st.pages,
                         images: &mut st.ui.images,
                         can_create_pages: page.access.can_edit(),
+                        page_drag: st.ui.sidebar.drag.map(|d| (d, false)).or(st.ui.sidebar.dropped.map(|d| (d, true))),
                     };
                     events = editor.ui(ui, &mut cx);
                 }
@@ -376,6 +388,10 @@ fn title_block(ui: &mut Ui, st: &mut State, page: &Page, editable: bool) {
     if st.ui.focus_title == Some(id) && editable {
         st.ui.focus_title = None;
         resp.request_focus();
+        // The caret at the end, as if typing on from the title.
+        let mut state = egui::text_edit::TextEditState::load(ui.ctx(), title_id).unwrap_or_default();
+        state.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(title.chars().count()))));
+        state.store(ui.ctx(), title_id);
     }
     if resp.changed() {
         let clean = title.replace('\n', " ");
@@ -489,6 +505,7 @@ fn handle_event(st: &mut State, page: Id, e: EditorEvent) {
         EditorEvent::HistoryPages(pages) => st.follow_history(page, pages),
         EditorEvent::CopyPages(copies) => st.copy_pages(page, copies),
         EditorEvent::Suggest { id, ask } => st.suggest(page, id, ask),
+        EditorEvent::FocusTitle => st.ui.focus_title = Some(page),
         EditorEvent::AskAbout(text) => crate::ui::ask::ask_about(st, &text),
         EditorEvent::PickFile { block, image } => {
             let mut dialog = rfd::FileDialog::new();
@@ -543,6 +560,12 @@ fn handle_event(st: &mut State, page: Id, e: EditorEvent) {
                 Err(e) => st.fail(e),
             });
         }
+        EditorEvent::DropPage { page: moved, to } => drop_page(st, page, moved, to),
+        EditorEvent::OpenAsset { asset, name, editable } => {
+            if let Ok(id) = asset.parse() {
+                st.open_in_program(id, name, editable);
+            }
+        }
         EditorEvent::OpenUrl(url) => {
             if let Err(e) = webbrowser::open(&url) {
                 st.error(format!("Couldn't open the link: {e}"));
@@ -550,6 +573,34 @@ fn handle_event(st: &mut State, page: Id, e: EditorEvent) {
         }
     }
     let _ = Route::Home;
+}
+
+/// A page from the sidebar let go on this page's body: it becomes a sub-page, its block where
+/// it was dropped (a sub-page already here only has its block moved).
+fn drop_page(st: &mut State, page: Id, moved: Id, to: note_core::doc::Placement) {
+    use note_core::doc::Placement;
+    st.ui.sidebar.dropped = None;
+    if st.pages.get(&moved).is_some_and(|p| p.parent_id == Some(page)) {
+        if let Some(editor) = st.editor.as_mut()
+            && let Some(block) = editor.subpage_block(moved)
+            && !matches!(&to, Placement::Before(b) | Placement::After(b) if *b == block)
+        {
+            editor.cmds.push(crate::editor::Cmd::Move { ids: vec![block], to });
+        }
+        return;
+    }
+    let me_email = st.me.as_ref().map(|m| m.email.clone()).unwrap_or_default();
+    let ws = st.workspace.unwrap_or_default();
+    let target = note_core::tree::compute_drop(&st.tree.pages, moved, page, note_core::tree::DropPlacement::Inside)
+        .filter(|(parent, _)| note_core::tree::can_drop_on_parent(moved, *parent, &st.tree, &me_email, ws, st.can_edit_workspace()));
+    let Some((parent, position)) = target else {
+        st.toast(if moved == page || st.ancestors(page).iter().any(|c| c.id == moved) { "A page can't go inside itself" } else { "You can't move that page here" });
+        return;
+    };
+    if let Some(editor) = st.editor.as_mut() {
+        editor.pending_place = Some((moved, to));
+    }
+    crate::ui::sidebar::move_pages(st, vec![moved], parent, position);
 }
 
 /// Exports a page (or the workspace) and asks where to save it.

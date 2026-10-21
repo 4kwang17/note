@@ -56,6 +56,9 @@ pub struct Prefs {
     pub recent_vaults: Vec<String>,
     /// Asking AI and writing suggestions (the API keys stay in `.env`).
     pub ai: crate::ai::AiPrefs,
+    /// Programs chosen to open attached files, by [`crate::open_with::Program::key`] (unset:
+    /// found where they're installed).
+    pub programs: HashMap<String, String>,
 }
 
 impl Default for Prefs {
@@ -78,6 +81,7 @@ impl Default for Prefs {
             zoom: 1.0,
             recent_vaults: Vec::new(),
             ai: crate::ai::AiPrefs::default(),
+            programs: HashMap::new(),
         }
     }
 }

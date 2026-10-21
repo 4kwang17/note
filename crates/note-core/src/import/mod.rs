@@ -10,7 +10,8 @@
 //! Folders become the tree. A folder's page is `Name/Name.md` (this app's export, Obsidian's
 //! folder notes) or `Name.md` beside the folder (Notion, which also suffixes every name with
 //! a 32-digit id). In a Notion export, `Name.csv` beside a folder is a database: a page with
-//! the table, whose rows are the pages in the folder. In other folders of notes, a folder
+//! the database as a spreadsheet file (`Name.xlsx`, made from the CSV with every row), whose
+//! sub-pages are its rows, the pages in the folder. In other folders of notes, a folder
 //! without a page of its own becomes an empty page holding its contents.
 //!
 //! A page's first `# heading` is its title (`# 🚀 Title` also sets the icon). A paragraph that
@@ -25,6 +26,7 @@ pub mod html;
 pub mod ics;
 pub mod syntax;
 pub mod table;
+pub mod xlsx;
 
 use std::collections::{HashMap, HashSet};
 
@@ -627,7 +629,12 @@ pub fn plan_import(files: &[ImportFile], opts: &PlanOptions) -> ImportPlan {
             }
         };
         page.parent = parent_index[i];
-        if node.kind == Some(Kind::Csv) {
+        if node.kind == Some(Kind::Csv) && shape.notion {
+            let data = by_file.get(node.path.as_str()).map(|f| f.data.as_slice()).unwrap_or_default();
+            if let Some(file) = database_file(node, data, i, &mut assets) {
+                page.blocks.insert(0, file);
+            }
+        } else if node.kind == Some(Kind::Csv) {
             link_rows(&mut page, &children[i], &nodes);
         }
         let mut ctx = Relink { from: &node.path, idx: &idx, children: &children[i], referenced: HashSet::new(), assets: &mut assets };
@@ -755,6 +762,8 @@ fn read_page(kind: Kind, node: &Node, data: &[u8], shape: &Shape, children: &Has
             (page.title, page.blocks)
         }
         Kind::Text => (None, text_blocks(&text)),
+        // A Notion database is a spreadsheet file instead (see `database_file`).
+        Kind::Csv if shape.notion => (None, Vec::new()),
         Kind::Csv => match table::read_csv(&text, ext_of(&node.path) == "tsv") {
             Some(t) => {
                 if t.dropped_rows > 0 {
@@ -789,33 +798,49 @@ fn text_blocks(text: &str) -> Vec<NewBlock> {
     text.split("\n\n").map(|p| p.trim_matches('\n').trim_end()).filter(|p| !p.trim().is_empty()).map(|p| NewBlock::paragraph(RichText::plain(p))).collect()
 }
 
-/// A table with a header row. A Notion database's cells keep their links to row pages
-/// (`Title (Row%20id.md)`), resolved later.
+/// `Name (path.md), Other (path2.md)`: the names and targets of a Notion cell that links to
+/// pages (relations, and a database's title column); `None` for other text.
+fn linked_names(text: &str) -> Option<Vec<(&str, &str)>> {
+    text.split(", ")
+        .map(|p| {
+            let p = p.trim();
+            let open = p.rfind(" (")?;
+            let target = p[open + 2..].strip_suffix(')')?;
+            (target.ends_with(".md") || target.ends_with(".csv")).then_some((&p[..open], target))
+        })
+        .collect()
+}
+
+/// A Notion database as a spreadsheet file, with every row; cells that link to pages keep
+/// just the names. Its rows' pages are the database page's sub-pages.
+fn database_file(node: &Node, data: &[u8], index: usize, assets: &mut Assets) -> Option<NewBlock> {
+    let t = table::read_csv_all(&decode_text(data), ext_of(&node.path) == "tsv")?;
+    let plain = |row: &Vec<String>| -> Vec<String> { row.iter().map(|c| linked_names(c).map_or_else(|| c.clone(), |names| names.iter().map(|n| n.0).collect::<Vec<_>>().join(", "))).collect() };
+    let rows: Vec<Vec<String>> = t.rows.iter().map(plain).collect();
+    let name = format!("{}.xlsx", if node.name.trim().is_empty() { "Database" } else { node.name.trim() });
+    // A folder each: two databases may share a name.
+    let path = format!("inline/database-{}/{}", index + 1, name.replace('/', "-"));
+    assets.inline.push(ImportFile { path: path.clone(), data: xlsx::write(&node.name, &plain(&t.header), &rows) });
+    let asset = assets.add(path);
+    Some(NewBlock::new(BlockType::File).with_props(BlockProps { asset, name, ..Default::default() }))
+}
+
+/// A table with a header row.
 fn csv_block(t: &table::CsvTable, path: &str) -> NewBlock {
     let mut block = NewBlock::table(t.rows.len() + 1, t.header.len());
     let cell = |text: &str| -> RichText {
-        // `Name (path.md), Other (path2.md)`: relations and the title column of Notion.
-        let parts: Vec<&str> = text.split(", ").collect();
-        let linked: Vec<Option<(&str, &str)>> = parts
-            .iter()
-            .map(|p| {
-                let p = p.trim();
-                let open = p.rfind(" (")?;
-                let target = p[open + 2..].strip_suffix(')')?;
-                (target.ends_with(".md") || target.ends_with(".csv")).then_some((&p[..open], target))
-            })
-            .collect();
-        if !linked.is_empty() && linked.iter().all(Option::is_some) {
-            let mut rich = RichText::new();
-            for (k, l) in linked.into_iter().flatten().enumerate() {
-                if k > 0 {
-                    rich.push_str(", ", Marks::default());
+        match linked_names(text) {
+            Some(linked) if !linked.is_empty() => {
+                let mut rich = RichText::new();
+                for (k, l) in linked.into_iter().enumerate() {
+                    if k > 0 {
+                        rich.push_str(", ", Marks::default());
+                    }
+                    rich.push_str(l.0, Marks { link: Some(l.1.to_owned()), ..Default::default() });
                 }
-                rich.push_str(l.0, Marks { link: Some(l.1.to_owned()), ..Default::default() });
+                rich
             }
-            rich
-        } else {
-            RichText::plain(text)
+            _ => RichText::plain(text),
         }
     };
     block.rows = std::iter::once(&t.header).chain(&t.rows).map(|r| r.iter().map(|c| cell(c)).collect()).collect();
