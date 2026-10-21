@@ -44,6 +44,8 @@ pub enum EditorEvent {
     TrashPage(Id),
     /// Undo or redo brought back (`true`) or took away these sub-page blocks.
     HistoryPages(Vec<(Id, bool)>),
+    /// Pasted or duplicated sub-page blocks: (page, copy) to make.
+    CopyPages(Vec<(Id, Id)>),
     /// Pick a file for an image or file block.
     PickFile { block: String, image: bool },
     /// Files dropped on the page.
@@ -172,15 +174,22 @@ impl PageEditor {
         let mut events = Vec::new();
         self.rebuild();
         let editable = self.can_edit();
-        if !self.synced {
-            ui.add_space(12.0);
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label(egui::RichText::new("Loading…").color(cx.palette.muted));
-            });
+        if !self.synced && !self.preview {
+            if self.slow_to_load() {
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(egui::RichText::new("Loading…").color(cx.palette.muted));
+                });
+            } else {
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+            }
             return events;
         }
 
+        if std::mem::take(&mut self.ui_blur) {
+            ui.memory_mut(|m| m.stop_text_input());
+        }
         self.handle_global_keys(ui, editable, &mut events);
 
         let pointer = ui.ctx().pointer_hover_pos();
@@ -264,6 +273,10 @@ impl PageEditor {
         }
         if !self.history_pages.is_empty() {
             events.push(EditorEvent::HistoryPages(std::mem::take(&mut self.history_pages)));
+        }
+        let copies = self.take_copied_pages();
+        if !copies.is_empty() {
+            events.push(EditorEvent::CopyPages(copies));
         }
         events
     }
@@ -560,8 +573,9 @@ impl PageEditor {
         let focused_before = ui.memory(|m| m.has_focus(egui_id));
         let before = TextEditState::load(ui.ctx(), egui_id).and_then(|s| s.cursor.char_range());
 
-        if focused_before && editable && self.keys_before(ui, row, &target, before, events) {
-            // The key was handled as a structural edit.
+        if focused_before && editable && self.keys_before(ui, row, &target, before, events) && std::mem::take(&mut self.ui_blur) {
+            // The key selected a block (←/↑ onto an image): leave the text before it draws.
+            ui.memory_mut(|m| m.surrender_focus(egui_id));
         }
 
         let show_hint = focused_before || (self.rows.len() == 1 && target.cell.is_none());

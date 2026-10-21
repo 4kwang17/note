@@ -685,3 +685,61 @@ async fn links_leave_out_trashed_pages() {
     assert_eq!(owner.links(owner.ws).await.unwrap().len(), 1, "…and is back with it");
     live.close().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn copying_a_page_copies_its_sub_pages_and_files() {
+    use note_core::api::{Asset, CopyPage};
+    use note_core::doc::{BlockProps, BlockType, NewBlock, Placement, ROOT};
+    let server = Server::start().await;
+    let owner = server.signup("owner@example.com").await;
+    let ws = owner.ws;
+    let home = owner.page("Home").await;
+    let a = create(&owner, ws, Some(home), "A", true).await.id;
+    let a1 = create(&owner, ws, Some(a), "A1", true).await.id;
+    let gone = create(&owner, ws, Some(a), "Gone", true).await.id;
+    owner.trash(gone).await.unwrap();
+    let file: Asset = owner.upload(a, "pic.png", "image/png", PNG).await.unwrap();
+    let mut live = server.live(&owner).await;
+    let doc = live.open(a).await.unwrap();
+    let image = NewBlock::new(BlockType::Image).with_props(BlockProps { asset: file.id.to_string(), ..Default::default() });
+    live.edit(&doc, move |blocks, txn| {
+        blocks.insert(txn, &image, &Placement::End(ROOT.into()));
+    })
+    .await;
+    live.close().await;
+
+    // Pasted under Home: a copy of A with a copy of A1 (not of the page trashed before), and
+    // of the file. Home's body is the pasting client's to change.
+    let pasted = Id::new_v4();
+    let copy: Page = owner.api.post(&format!("/api/pages/{a}/copy"), &CopyPage { id: pasted, parent_id: Some(home) }).await.unwrap();
+    assert_eq!((copy.id, copy.parent_id, copy.title.as_str()), (pasted, Some(home), "A"));
+    let body = eventually("the copy's body", || async {
+        let body = server.body(&owner, pasted).await;
+        (body.subpages().len() == 1).then_some(body)
+    })
+    .await;
+    let a1_copy = body.subpages()[0];
+    assert_ne!(a1_copy, a1);
+    let detail = owner.detail(a1_copy).await.unwrap();
+    assert_eq!((detail.page.title.as_str(), detail.page.parent_id), ("A1", Some(pasted)));
+    let view = body.view();
+    let copied_file = view.walk().into_iter().find(|(b, _)| b.kind == BlockType::Image).map(|(b, _)| b.props.asset.clone()).unwrap();
+    assert_ne!(copied_file, file.id.to_string());
+    assert_eq!(server.body(&owner, home).await.subpages(), vec![a]);
+    expect_status(owner.api.post::<Page>(&format!("/api/pages/{a}/copy"), &CopyPage { id: pasted, parent_id: Some(home) }).await, StatusCode::CONFLICT);
+
+    // The original deleted for good: the copy keeps its pages and its file.
+    owner.trash(a).await.unwrap();
+    owner.delete_forever(a).await.unwrap();
+    assert!(!is_trashed(&owner, pasted).await && !is_trashed(&owner, a1_copy).await);
+    assert_eq!(owner.api.download(&format!("/api/assets/{copied_file}")).await.unwrap().bytes, PNG);
+
+    // A cut leaves the page in the trash: pasting copies it with the pages that went with it.
+    let b = create(&owner, ws, Some(home), "B", true).await.id;
+    create(&owner, ws, Some(b), "B1", true).await;
+    owner.trash(b).await.unwrap();
+    let pasted = Id::new_v4();
+    let copy: Page = owner.api.post(&format!("/api/pages/{b}/copy"), &CopyPage { id: pasted, parent_id: Some(home) }).await.unwrap();
+    assert!(copy.is_live());
+    assert_eq!(server.body(&owner, pasted).await.subpages().len(), 1);
+}

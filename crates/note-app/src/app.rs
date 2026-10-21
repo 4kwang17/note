@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use note_core::api::{
-    Access, CreatePage, Id, Me, Member, MovePage, Page, PageDetail, PageTree, Role, ServerMsg, SetFavorite, Topic, UpdatePage, User, Workspace,
+    Access, CopyPage, CreatePage, Crumb, Id, Me, Member, MovePage, Page, PageDetail, PageTree, Role, ServerMsg, SetFavorite, Topic, UpdatePage, User, Workspace,
 };
 use note_core::tree::{PageGroups, group_pages};
 
@@ -83,6 +83,8 @@ pub struct State {
     pub connection: Option<u64>,
     pub editor: Option<PageEditor>,
     pub detail: Option<PageDetail>,
+    /// Bodies of pages open lately (oldest first), shown at once when they open again.
+    page_cache: Vec<(Id, Vec<u8>)>,
     pub toasts: Vec<Toast>,
     pub ui: ui::UiState,
     /// Pending title saves: page → (title, when to send).
@@ -94,6 +96,9 @@ pub struct State {
     /// When the server last answered a ping (everything sent before it was applied).
     pong_at: Option<Instant>,
 }
+
+/// How many bodies of pages open lately are kept.
+const PAGE_CACHE: usize = 32;
 
 impl State {
     pub fn new(ctx: egui::Context, prefs: Prefs) -> State {
@@ -122,6 +127,7 @@ impl State {
             connection: None,
             editor: None,
             detail: None,
+            page_cache: Vec::new(),
             toasts: Vec::new(),
             ui: ui::UiState::default(),
             title_saves: HashMap::new(),
@@ -413,6 +419,7 @@ impl State {
         self.back.clear();
         self.forward.clear();
         self.ui = ui::UiState::default();
+        self.page_cache.clear();
     }
 
     pub fn on_session_expired(&mut self) {
@@ -608,6 +615,21 @@ impl State {
         self.pages.get(&id).map(|p| p.display_title().to_owned()).unwrap_or_else(|| "Untitled".into())
     }
 
+    /// The page's ancestors in the tree, root first (as far as the tree shows them).
+    pub fn ancestors(&self, id: Id) -> Vec<Crumb> {
+        let mut out = Vec::new();
+        let mut cur = self.pages.get(&id).and_then(|p| p.parent_id);
+        while let Some(page) = cur.and_then(|c| self.pages.get(&c)) {
+            if out.len() > 1000 {
+                break;
+            }
+            out.push(Crumb { id: page.id, title: page.title.clone(), icon: page.icon.clone() });
+            cur = page.parent_id;
+        }
+        out.reverse();
+        out
+    }
+
     // -----------------------------------------------------------------------
     // Navigation
     // -----------------------------------------------------------------------
@@ -672,6 +694,9 @@ impl State {
         }
         let access = self.pages.get(&id).map(|p| p.access);
         let mut editor = PageEditor::new(id, access);
+        if let Some((_, state)) = self.page_cache.iter().find(|(p, _)| *p == id) {
+            editor.show_cached(state);
+        }
         if self.live == LiveStatus::Connected {
             editor.subscribe(&self.net);
         }
@@ -709,6 +734,13 @@ impl State {
         if let Some(mut ed) = self.editor.take() {
             ed.flush(&self.net);
             ed.unsubscribe(&self.net);
+            if ed.synced && !ed.denied {
+                self.page_cache.retain(|(p, _)| *p != ed.page_id);
+                self.page_cache.push((ed.page_id, ed.cached_state()));
+                if self.page_cache.len() > PAGE_CACHE {
+                    self.page_cache.remove(0);
+                }
+            }
         }
         self.flush_title_saves(true);
         self.detail = None;
@@ -874,6 +906,22 @@ impl State {
     /// Undo and redo in `parent`'s body brought back or took away the blocks of these
     /// sub-pages: they come back from the trash or go to it with them. Pages elsewhere that
     /// a block only showed are left as they are.
+    /// Makes the copies pasted or duplicated sub-page blocks show, under `parent`.
+    pub fn copy_pages(&mut self, parent: Id, copies: Vec<(Id, Id)>) {
+        for (page, copy) in copies {
+            let api = self.net.api.clone();
+            let req = CopyPage { id: copy, parent_id: Some(parent) };
+            self.prefs.expanded.insert(parent);
+            self.net.spawn_in_order(async move { api.post::<_, Page>(&format!("/api/pages/{page}/copy"), &req).await }, move |st, res| match res {
+                Ok(page) => {
+                    st.pages.insert(page.id, page);
+                    st.regroup();
+                }
+                Err(e) => st.fail(e),
+            });
+        }
+    }
+
     pub fn follow_history(&mut self, parent: Id, pages: Vec<(Id, bool)>) {
         for (id, back) in pages {
             let Some(page) = self.pages.get(&id).filter(|p| p.parent_id == Some(parent)) else { continue };
@@ -993,6 +1041,7 @@ impl State {
                 }
             }
             ServerMsg::Denied { page, reason } => {
+                self.page_cache.retain(|(p, _)| *p != page);
                 if let Some(ed) = &mut self.editor
                     && ed.page_id == page
                 {

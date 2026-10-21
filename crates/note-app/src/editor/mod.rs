@@ -136,11 +136,18 @@ pub struct PageEditor {
     pub access: Option<Access>,
     pub session: DocSession,
     pub synced: bool,
+    /// Showing the body as it was when last open, read-only, until the server's arrives.
+    pub preview: bool,
+    /// When the page was opened (a quick load shows no "Loading…").
+    opened: Instant,
     pub denied: bool,
     pub rows: Vec<Row>,
     dirty: bool,
     /// Sub-pages whose blocks undo or redo brought back (`true`) or took away, for the app.
     history_pages: Vec<(Id, bool)>,
+    /// Pasted or duplicated sub-page blocks show copies of their pages: (page, copy), for the
+    /// app to make.
+    copied_pages: Vec<(Id, Id)>,
     /// Toggles shown open (local, like Notion).
     pub open_toggles: HashSet<String>,
     pub pending_focus: Option<(TextTarget, CursorReq)>,
@@ -182,6 +189,9 @@ pub struct PageEditor {
     pub(crate) ui_resize_width: Option<f32>,
     /// Where a box selection started, from the top left of the scrolled page.
     pub(crate) ui_marquee: Option<egui::Vec2>,
+    /// Blocks were selected from the keyboard: the text gives up its focus (a focused text
+    /// clears the block selection).
+    pub(crate) ui_blur: bool,
 }
 
 impl PageEditor {
@@ -191,10 +201,13 @@ impl PageEditor {
             access,
             session: DocSession::new(),
             synced: false,
+            preview: false,
+            opened: Instant::now(),
             denied: false,
             rows: Vec::new(),
             dirty: true,
             history_pages: Vec::new(),
+            copied_pages: Vec::new(),
             open_toggles: HashSet::new(),
             pending_focus: None,
             caret: None,
@@ -221,6 +234,7 @@ impl PageEditor {
             ui_resizing: None,
             ui_resize_width: None,
             ui_marquee: None,
+            ui_blur: false,
             scroll_to: None,
         }
     }
@@ -242,8 +256,28 @@ impl PageEditor {
     // Sync
     // -----------------------------------------------------------------------
 
+    /// Shows `state` (the body when the page was last open) until the server's arrives.
+    pub fn show_cached(&mut self, state: &[u8]) {
+        if !self.synced && self.session.apply_remote(state).is_ok() {
+            self.preview = true;
+            self.dirty = true;
+        }
+    }
+
+    /// The whole body, to show at once when the page opens again.
+    pub fn cached_state(&self) -> Vec<u8> {
+        self.session.diff_for(&[])
+    }
+
     pub fn subscribe(&mut self, net: &Net) {
-        net.send(ClientMsg::Subscribe { page: self.page_id, sv: Bytes(self.session.state_vector()) });
+        // A preview asks for everything: it is replaced, never merged.
+        let sv = if self.preview { DocSession::new().state_vector() } else { self.session.state_vector() };
+        net.send(ClientMsg::Subscribe { page: self.page_id, sv: Bytes(sv) });
+    }
+
+    /// Whether to show "Loading…" (not for the first moments of a load).
+    pub fn slow_to_load(&self) -> bool {
+        !self.synced && !self.preview && self.opened.elapsed().as_millis() > 300
     }
 
     pub fn unsubscribe(&mut self, net: &Net) {
@@ -251,6 +285,11 @@ impl PageEditor {
     }
 
     pub fn on_synced(&mut self, net: &Net, update: &[u8], server_sv: &[u8], access: Access) {
+        if std::mem::take(&mut self.preview) {
+            // The copy shown meanwhile may be one the server no longer has (a vault page
+            // rewritten from its file): start over from the server's.
+            self.session = DocSession::new();
+        }
         self.keep_caret(|s| {
             let _ = s.session.apply_remote(update);
         });
@@ -281,6 +320,10 @@ impl PageEditor {
 
     pub fn on_denied(&mut self) {
         self.denied = true;
+        if std::mem::take(&mut self.preview) {
+            self.session = DocSession::new();
+            self.dirty = true;
+        }
     }
 
     pub fn on_presence(&mut self, connection: u64, presence: Option<Presence>) {
@@ -401,6 +444,35 @@ impl PageEditor {
         self.rows.iter().enumerate().filter(|(_, r)| r.block.kind.has_text())
     }
 
+    /// Points pasted or duplicated sub-page blocks at new pages, copies of theirs: deleting the
+    /// original then leaves the copy alone.
+    fn copy_subpages(blocks: &mut [NewBlock], copies: &mut Vec<(Id, Id)>) {
+        for b in blocks {
+            if b.kind == BlockType::Subpage
+                && let Ok(page) = b.props.page.parse::<Id>()
+            {
+                let copy = Id::new_v4();
+                b.props.page = copy.to_string();
+                copies.push((page, copy));
+            }
+            Self::copy_subpages(&mut b.children, copies);
+        }
+    }
+
+    /// Copies of pages to make (see [`Self::copy_subpages`]).
+    pub fn take_copied_pages(&mut self) -> Vec<(Id, Id)> {
+        std::mem::take(&mut self.copied_pages)
+    }
+
+    /// Selects one block from the keyboard, leaving the text: Backspace or Delete again
+    /// removes it.
+    fn select_block(&mut self, id: String) {
+        self.selected = vec![id.clone()];
+        self.select_anchor = Some(id);
+        self.caret = None;
+        self.ui_blur = true;
+    }
+
     pub fn focus(&mut self, id: &str, at: CursorReq) {
         self.pending_focus = Some((TextTarget::block(id), at));
         self.selected.clear();
@@ -427,9 +499,7 @@ impl PageEditor {
                 let (r, c) = if forward { (0, 0) } else { (row.block.rows.len() - 1, 0) };
                 self.pending_focus = Some((TextTarget::cell(&row.block.id, r, c), CursorReq::Start));
             } else {
-                self.selected = vec![row.block.id.clone()];
-                self.select_anchor = Some(row.block.id.clone());
-                self.caret = None;
+                self.select_block(row.block.id.clone());
             }
             return true;
         }
@@ -562,7 +632,7 @@ impl PageEditor {
                     if nb.kind.has_text() {
                         self.focus(last, CursorReq::End);
                     } else {
-                        self.selected = vec![last.clone()];
+                        self.select_block(last.clone());
                     }
                 }
             }
@@ -592,12 +662,14 @@ impl PageEditor {
                     let mut txn = self.session.txn();
                     for id in ids.iter().rev() {
                         if let Some(b) = view.find(id) {
-                            last = Some(blocks.insert(&mut txn, &NewBlock::from_block(b), &Placement::After(id.clone())));
+                            let mut copy = NewBlock::from_block(b);
+                            Self::copy_subpages(std::slice::from_mut(&mut copy), &mut self.copied_pages);
+                            last = Some(blocks.insert(&mut txn, &copy, &Placement::After(id.clone())));
                         }
                     }
                 }
                 if let Some(l) = last {
-                    self.selected = vec![l];
+                    self.select_block(l);
                 }
             }
             Cmd::Focus { target, at } => {
@@ -773,6 +845,18 @@ impl PageEditor {
             if parent != ROOT {
                 let mut txn = self.session.txn();
                 blocks.move_block(&mut txn, id, &Placement::After(parent));
+            } else if self.rows.len() > 1 && self.rows[0].block.text.is_empty() && !self.rows[0].has_children {
+                // An empty first block goes; the caret moves to the next one.
+                let next = self.rows[1].block.clone();
+                {
+                    let mut txn = self.session.txn();
+                    blocks.remove(&mut txn, id);
+                }
+                if next.kind.has_text() {
+                    self.focus(&next.id, CursorReq::Start);
+                } else {
+                    self.select_block(next.id);
+                }
             }
             return;
         }
@@ -784,9 +868,7 @@ impl PageEditor {
                 let mut txn = self.session.txn();
                 blocks.remove(&mut txn, id);
             }
-            self.selected = vec![prev.id.clone()];
-            self.select_anchor = Some(prev.id.clone());
-            self.caret = None;
+            self.select_block(prev.id);
             return;
         }
         self.join(&prev.id, id, text);
@@ -797,8 +879,7 @@ impl PageEditor {
         let Some(i) = self.index(id) else { return };
         let Some(next) = self.rows.get(i + 1).map(|r| r.block.clone()) else { return };
         if !next.kind.has_text() {
-            self.selected = vec![next.id.clone()];
-            self.caret = None;
+            self.select_block(next.id);
             return;
         }
         let text = self.text_of(&TextTarget::block(&next.id));
@@ -890,6 +971,7 @@ impl PageEditor {
         let at = at.min(text.char_len());
         let tail = text.slice(at..text.char_len());
         let mut new = new;
+        Self::copy_subpages(&mut new, &mut self.copied_pages);
         let last_ids = {
             let mut txn = self.session.txn();
             let (b0, b1) = (text.byte_of_char(at), text.as_str().len());
@@ -1123,5 +1205,47 @@ mod tests {
         a.on_remote_update(&b.session.take_outbox().unwrap());
         // "world" → "hello world": both ends move, including the one at the very end.
         assert_eq!(a.caret_fix, Some((TextTarget::block(&block), 9, 11)));
+    }
+
+    #[test]
+    fn backspace_selects_the_block_above_and_leaves_the_text_then_drops_an_empty_first_block() {
+        let mut ed = editor_with(&[("", BlockType::Paragraph), ("", BlockType::Divider), ("text", BlockType::Paragraph)]);
+        ed.cmds.push(Cmd::MergeBackward { id: id(&ed, 2) });
+        ed.apply_cmds();
+        assert_eq!(ed.selected, vec![id(&ed, 1)]);
+        assert!(ed.ui_blur, "the text gives up the keyboard, or the selection clears");
+        // An empty first block goes; the caret moves on.
+        let second = id(&ed, 1);
+        ed.cmds.push(Cmd::MergeBackward { id: id(&ed, 0) });
+        ed.apply_cmds();
+        assert_eq!(texts(&ed), vec![("".into(), BlockType::Divider, 0), ("text".into(), BlockType::Paragraph, 0)]);
+        assert_eq!(ed.selected, vec![second]);
+        // The only block stays.
+        let mut ed = editor_with(&[("", BlockType::Paragraph)]);
+        ed.cmds.push(Cmd::MergeBackward { id: id(&ed, 0) });
+        ed.apply_cmds();
+        assert_eq!(ed.rows.len(), 1);
+    }
+
+    #[test]
+    fn duplicated_and_pasted_sub_page_blocks_show_copies_of_their_pages() {
+        let mut ed = editor_with(&[("intro", BlockType::Paragraph)]);
+        let page = Id::new_v4();
+        let subpage = NewBlock::new(BlockType::Subpage).with_props(BlockProps::subpage(&page.to_string()));
+        ed.cmds.push(Cmd::InsertAfter { after: Some(id(&ed, 0)), blocks: vec![subpage.clone()], focus: false });
+        ed.apply_cmds();
+        assert!(ed.take_copied_pages().is_empty(), "a new block is no copy");
+        ed.cmds.push(Cmd::Duplicate(vec![id(&ed, 1)]));
+        ed.apply_cmds();
+        let copies = ed.take_copied_pages();
+        assert_eq!(copies.len(), 1);
+        assert_eq!(copies[0].0, page);
+        let shown: Vec<String> = ed.rows.iter().map(|r| r.block.props.page.clone()).collect();
+        assert_eq!(shown, vec![String::new(), page.to_string(), copies[0].1.to_string()]);
+        ed.cmds.push(Cmd::PasteAt { target: TextTarget::block(&id(&ed, 0)), at: 5, blocks: vec![subpage] });
+        ed.apply_cmds();
+        let copies = ed.take_copied_pages();
+        assert_eq!(copies.len(), 1);
+        assert!(ed.rows.iter().any(|r| r.block.props.page == copies[0].1.to_string()));
     }
 }

@@ -358,6 +358,14 @@ pub struct MovePage {
     pub position: String,
 }
 
+/// Copies a page with its sub-pages and files (a pasted or duplicated sub-page block).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CopyPage {
+    /// The copy's id: the block already pasted shows it.
+    pub id: Id,
+    pub parent_id: Option<Id>,
+}
+
 /// How to bring a page back from the trash (the body may be `null`: the defaults).
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct RestorePage {

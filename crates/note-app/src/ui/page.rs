@@ -220,7 +220,11 @@ fn header(ui: &mut Ui, st: &mut State, id: Id) {
     let p = st.palette;
     widgets::top_bar(ui, st, |ui, st| {
         // Breadcrumbs: visible ancestors, then the page.
-        let mut crumbs: Vec<Crumb> = st.detail.as_ref().filter(|d| d.page.id == id).map(|d| d.ancestors.clone()).unwrap_or_default();
+        // Until the page's details arrive, its ancestors in the tree (no flicker on opening).
+        let mut crumbs: Vec<Crumb> = match st.detail.as_ref().filter(|d| d.page.id == id) {
+            Some(d) => d.ancestors.clone(),
+            None => st.ancestors(id),
+        };
         if let Some(page) = st.page(id) {
             crumbs.push(Crumb { id, title: page.title.clone(), icon: page.icon.clone() });
         }
@@ -477,6 +481,7 @@ fn handle_event(st: &mut State, page: Id, e: EditorEvent) {
         }
         EditorEvent::TrashPage(id) => st.trash_page(id),
         EditorEvent::HistoryPages(pages) => st.follow_history(page, pages),
+        EditorEvent::CopyPages(copies) => st.copy_pages(page, copies),
         EditorEvent::PickFile { block, image } => {
             let mut dialog = rfd::FileDialog::new();
             if image {

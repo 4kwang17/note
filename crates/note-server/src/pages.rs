@@ -1,12 +1,14 @@
 //! The page tree: listing, creating, renaming, moving, trash and favorites.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use axum::extract::{Path, State};
 use axum::{Json, Router, routing};
-use note_core::api::{Access, CreatePage, Crumb, Id, MovePage, Page, PageDetail, PageLink, PageTree, RestorePage, SetFavorite, Topic, UpdatePage};
+use note_core::api::{Access, CopyPage, CreatePage, Crumb, Id, MovePage, Page, PageDetail, PageLink, PageTree, RestorePage, SetFavorite, Topic, UpdatePage};
+use note_core::doc::{Block, BlockDoc, BlockType, NewBlock, Placement, ROOT, extract};
 use note_core::position::{key_between, key_between_lenient};
 use rusqlite::{Connection, Transaction, params};
+use yrs::{ReadTxn, StateVector, Transact};
 
 use crate::AppState;
 use crate::access::{self, PAGE_COLS, load_page, page_access, require_edit, require_full, require_view};
@@ -26,6 +28,7 @@ pub fn routes() -> Router<AppState> {
         .route("/api/pages/{id}/move", routing::post(move_page))
         .route("/api/pages/{id}/trash", routing::post(trash))
         .route("/api/pages/{id}/restore", routing::post(restore))
+        .route("/api/pages/{id}/copy", routing::post(copy))
         .route("/api/pages/{id}/favorite", routing::put(favorite))
         .route("/api/pages/{id}/backlinks", routing::get(backlinks))
 }
@@ -429,6 +432,176 @@ async fn restore(State(st): State<AppState>, user: AuthUser, Path(id): Path<Id>,
         docs::add_subpage_block(&st, parent, child).await?;
     }
     notify_pages(&st, page.workspace_id).await;
+    Ok(Json(page))
+}
+
+/// A page to copy: id, parent, title, icon, position.
+type Copied = (Id, Option<Id>, String, Option<String>, String);
+
+/// The page and its sub-pages in the same state (live, or trashed together, as a cut leaves
+/// them), parents first.
+fn pages_to_copy(c: &Connection, user: &AuthUser, root: Id) -> ApiResult<Vec<Copied>> {
+    let deleted: Option<String> = c.query_row("SELECT deleted_at FROM pages WHERE id = ?", [id_str(root)], |r| r.get(0))?;
+    let mut out = Vec::new();
+    let mut stack = vec![root];
+    while let Some(page) = stack.pop() {
+        out.push(c.query_row("SELECT parent_id, title, icon, position FROM pages WHERE id = ?", [id_str(page)], |r| {
+            Ok((page, db::get_opt_id(r, "parent_id")?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })?);
+        let mut stmt = c.prepare("SELECT id FROM pages WHERE parent_id = ? AND deleted_at IS ? ORDER BY position DESC")?;
+        let children: Vec<Id> = stmt.query_map(params![id_str(page), deleted], |r| db::get_id(r, "id"))?.collect::<Result<_, _>>()?;
+        for child in children {
+            if page_access(c, user.id, &user.email, child)?.is_some() {
+                stack.push(child);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// A copied body: sub-page blocks show the copies (blocks of pages not copied go), and files
+/// their copies.
+fn copy_blocks(blocks: &[Block], pages: &HashMap<String, String>, assets: &HashMap<String, String>) -> Vec<NewBlock> {
+    blocks
+        .iter()
+        .filter_map(|b| {
+            let mut copy = NewBlock::from_block(b);
+            if b.kind == BlockType::Subpage {
+                copy.props.page = pages.get(&b.props.page)?.clone();
+            }
+            if let Some(asset) = assets.get(&b.props.asset) {
+                copy.props.asset = asset.clone();
+            }
+            copy.children = copy_blocks(&b.children, pages, assets);
+            Some(copy)
+        })
+        .collect()
+}
+
+/// Copies a page with its sub-pages under `parent_id`. Files are copied too, so the copy
+/// keeps them when the original is deleted. The caller's body already shows the copy.
+async fn copy(State(st): State<AppState>, user: AuthUser, Path(id): Path<Id>, Json(req): Json<CopyPage>) -> ApiResult<Json<Page>> {
+    let u = user.clone();
+    let parent = req.parent_id;
+    let (workspace, pages) = st
+        .db
+        .run(move |c| {
+            require_view(c, u.id, &u.email, id)?;
+            let of = parent.unwrap_or(id);
+            let workspace: Id = optional(c.query_row("SELECT workspace_id FROM pages WHERE id = ?", [id_str(of)], |r| db::get_id(r, "workspace_id")))?.ok_or_else(|| AppError::not_found("Page not found"))?;
+            check_create(c, &u, workspace, parent)?;
+            Ok((workspace, pages_to_copy(c, &u, id)?))
+        })
+        .await?;
+    let new_ids: HashMap<Id, Id> = pages.iter().map(|p| (p.0, if p.0 == id { req.id } else { Id::new_v4() })).collect();
+    let page_map: HashMap<String, String> = new_ids.iter().map(|(a, b)| (id_str(*a), id_str(*b))).collect();
+
+    // Bodies, and the files they show.
+    let mut views = Vec::new();
+    for p in &pages {
+        let state = st.docs.read_state(&st, p.0).await?;
+        let doc = docs::doc_from_state(state.as_deref());
+        let view = BlockDoc::new(&doc).read(&doc.transact());
+        views.push(view);
+    }
+    let wanted: HashSet<String> = views.iter().flat_map(|v| v.walk().into_iter().map(|(b, _)| b.props.asset.clone())).filter(|a| !a.is_empty()).collect();
+    let files: Vec<(String, String, String, String, i64)> = st
+        .db
+        .run(move |c| {
+            let mut stmt = c.prepare("SELECT id, path, file_name, mime, size FROM assets WHERE id = ?")?;
+            let mut out = Vec::new();
+            for asset in &wanted {
+                if let Some(row) = optional(stmt.query_row([asset], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))))? {
+                    out.push(row);
+                }
+            }
+            Ok(out)
+        })
+        .await?;
+    // The copy that shows each file first owns its copy.
+    let mut owner: HashMap<String, Id> = HashMap::new();
+    for (p, view) in pages.iter().zip(&views) {
+        for (b, _) in view.walk() {
+            owner.entry(b.props.asset.clone()).or_insert(new_ids[&p.0]);
+        }
+    }
+    let root = st.config.assets_dir();
+    let mut asset_map: HashMap<String, String> = HashMap::new();
+    let mut copied_files = Vec::new();
+    for (old, path, name, mime, size) in files {
+        let (asset, page) = (Id::new_v4(), owner[&old]);
+        let rel = format!("{}/{asset}-{}", st.config.upload_folder(workspace, page), note_core::export::safe_name(&name));
+        let to = root.join(&rel);
+        if let Some(dir) = to.parent() {
+            tokio::fs::create_dir_all(dir).await?;
+        }
+        // A file gone missing stays as it is shown.
+        if tokio::fs::copy(root.join(&path), &to).await.is_ok() {
+            asset_map.insert(old, id_str(asset));
+            copied_files.push((asset, page, rel, name, mime, size));
+        }
+    }
+    let mut bodies = Vec::new();
+    for view in &views {
+        let doc = yrs::Doc::new();
+        let blocks = BlockDoc::new(&doc);
+        {
+            let mut txn = doc.transact_mut();
+            let copied = copy_blocks(&view.blocks, &page_map, &asset_map);
+            if copied.is_empty() {
+                blocks.insert(&mut txn, &NewBlock::new(BlockType::Paragraph), &Placement::End(ROOT.into()));
+            } else {
+                blocks.insert_many(&mut txn, &copied, &Placement::End(ROOT.into()));
+            }
+        }
+        let copy_view = blocks.read(&doc.transact());
+        let state = doc.transact().encode_state_as_update_v1(&StateVector::default());
+        bodies.push((state, extract::plain_text(&copy_view), extract::page_links(&copy_view)));
+    }
+    let u = user.clone();
+    let written: Vec<String> = copied_files.iter().map(|f| f.2.clone()).collect();
+    let page = st
+        .db
+        .write(move |tx| {
+            check_create(tx, &u, workspace, parent)?;
+            let exists: i64 = tx.query_row("SELECT count(*) FROM pages WHERE id = ?", [id_str(req.id)], |r| r.get(0))?;
+            if exists > 0 {
+                return Err(AppError::conflict("A page with this id already exists"));
+            }
+            for ((old, old_parent, title, icon, position), (state, text, links)) in pages.iter().zip(&bodies) {
+                let new = new_ids[old];
+                let (new_parent, position) = if *old == id {
+                    (parent, key_between_lenient(last_position(tx, workspace, parent)?.as_deref(), None))
+                } else {
+                    (old_parent.map(|p| new_ids[&p]), position.clone())
+                };
+                insert_page(tx, new, workspace, new_parent, title, icon.as_deref(), &position, u.id, Some(state))?;
+                tx.execute("UPDATE pages SET content_text = ? WHERE id = ?", params![text, id_str(new)])?;
+                search::index_body(tx, new, text)?;
+                for target in links {
+                    tx.execute(
+                        "INSERT OR IGNORE INTO page_links (workspace_id, source_id, target_id) SELECT ?1, ?2, id FROM pages WHERE id = ?3 AND workspace_id = ?1 AND id <> ?2",
+                        params![id_str(workspace), id_str(new), target],
+                    )?;
+                }
+            }
+            for (asset, page, path, name, mime, size) in &copied_files {
+                tx.execute(
+                    "INSERT INTO assets (id, workspace_id, page_id, path, file_name, mime, size, uploaded_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    params![id_str(*asset), id_str(workspace), id_str(*page), path, name, mime, size, id_str(u.id), db::now_ts()],
+                )?;
+            }
+            load_page(tx, u.id, &u.email, req.id)
+        })
+        .await;
+    let page = match page {
+        Ok(page) => page,
+        Err(e) => {
+            crate::assets::remove_files(&st, written).await;
+            return Err(e);
+        }
+    };
+    notify_pages(&st, workspace).await;
     Ok(Json(page))
 }
 
