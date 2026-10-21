@@ -5,3 +5,6 @@
 *.sqlite3-*
 # A vault of real notes kept inside the checkout.
 /NOTE/
+
+# API keys for asking AI (see .env.example).
+.env

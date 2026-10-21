@@ -56,6 +56,8 @@ pub fn show(ui: &mut Ui, st: &mut State, id: Id) {
                     ui.spinner();
                     return;
                 };
+                let ready = st.ai_ready();
+                editor.ai = crate::editor::AiFlags { available: ready, autocomplete: ready && st.prefs.ai.autocomplete, continue_writing: ready && st.prefs.ai.continue_writing };
                 {
                     let mut cx = EditorCtx {
                         palette: &p,
@@ -255,6 +257,10 @@ fn header(ui: &mut Ui, st: &mut State, id: Id) {
             ui.spacing_mut().item_spacing.x = 4.0;
             // ⋯ menu.
             let more = icon_button(ui, ICON_MORE_HORIZ, "More", &p);
+            let ask = icon_button(ui, ICON_AUTO_AWESOME, "Ask AI  ⌘J", &p);
+            if ask.clicked() {
+                crate::ui::ask::toggle(st);
+            }
             egui::Popup::menu(&more).width(220.0).show(|ui| {
                 if ui.button("Export as Markdown").clicked() {
                     export(st, Some(id), ExportScope::Page);
@@ -482,6 +488,8 @@ fn handle_event(st: &mut State, page: Id, e: EditorEvent) {
         EditorEvent::TrashPage(id) => st.trash_page(id),
         EditorEvent::HistoryPages(pages) => st.follow_history(page, pages),
         EditorEvent::CopyPages(copies) => st.copy_pages(page, copies),
+        EditorEvent::Suggest { id, ask } => st.suggest(page, id, ask),
+        EditorEvent::AskAbout(text) => crate::ui::ask::ask_about(st, &text),
         EditorEvent::PickFile { block, image } => {
             let mut dialog = rfd::FileDialog::new();
             if image {

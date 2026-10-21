@@ -13,7 +13,8 @@ use note_core::rich::{MarkPatch, Marks, RichText, TEXT_COLORS};
 
 use super::buffer::RichBuffer;
 use super::layout::{TextStyle, layout, layout_code};
-use super::{Cmd, CursorReq, Drag, DropAt, LinkPicker, PageEditor, Slash};
+use super::{Cmd, CursorReq, Drag, DropAt, LinkPicker, PageEditor, Slash, SuggestionKind, SuggestionState};
+use crate::ai::{Ask, REWRITES};
 use crate::theme::{Palette, bold, font};
 use crate::ui::images::{ImageCache, ImageState};
 
@@ -52,6 +53,10 @@ pub enum EditorEvent {
     UploadFiles { after: Option<String>, files: Vec<(String, Vec<u8>)> },
     SaveAsset { asset: String, name: String },
     OpenUrl(String),
+    /// Fetch AI suggestion `id` (see [`PageEditor::suggestion_answered`]).
+    Suggest { id: u64, ask: Ask },
+    /// "Ask AI about this" on selected text: the Ask AI panel, with the text quoted.
+    AskAbout(String),
 }
 
 struct SlashItem {
@@ -68,6 +73,8 @@ enum SlashAction {
     Subpage,
     PageLink,
     InlineEquation,
+    /// AI writes what comes next.
+    ContinueWriting,
 }
 
 fn slash_items() -> Vec<SlashItem> {
@@ -95,10 +102,13 @@ fn slash_items() -> Vec<SlashItem> {
     ]
 }
 
-fn slash_matches(query: &str) -> Vec<SlashItem> {
+/// The `/` menu's items matching `query`; "Continue writing" only when `ai_continue`.
+fn slash_matches(query: &str, ai_continue: bool) -> Vec<SlashItem> {
     let q = query.trim().to_lowercase();
+    let ai = SlashItem { title: "Continue writing", hint: "AI writes what comes next", keys: &["ai", "continue", "write", "계속", "続け"], icon: ICON_AUTO_AWESOME, action: SlashAction::ContinueWriting };
     slash_items()
         .into_iter()
+        .chain(ai_continue.then_some(ai))
         .filter(|it| q.is_empty() || it.title.to_lowercase().contains(&q) || it.keys.iter().any(|k| k.starts_with(&q)))
         .collect()
 }
@@ -190,6 +200,9 @@ impl PageEditor {
         if std::mem::take(&mut self.ui_blur) {
             ui.memory_mut(|m| m.stop_text_input());
         }
+        if !ui.input(|i| i.pointer.primary_down()) {
+            self.ui_handle_pressed = None;
+        }
         self.handle_global_keys(ui, editable, &mut events);
 
         let pointer = ui.ctx().pointer_hover_pos();
@@ -230,7 +243,7 @@ impl PageEditor {
             }
 
             // The hover gutter: ＋ adds a block below, ⋮⋮ opens the menu or drags.
-            let show_gutter = editable && (hovered_row.as_deref() == Some(id.as_str()) || self.menu_for.as_deref() == Some(id.as_str()));
+            let show_gutter = editable && [hovered_row.as_deref(), self.menu_for.as_deref(), self.ui_handle_pressed.as_deref()].contains(&Some(id.as_str()));
             if show_gutter && self.drag.is_none() && self.ui_marquee.is_none() {
                 self.gutter_ui(ui, i, rect, indent, cx, &mut events);
             }
@@ -261,12 +274,21 @@ impl PageEditor {
         if editable {
             self.slash_ui(ui, cx, &mut events);
             self.picker_ui(ui, cx, &mut events);
-            self.toolbar_ui(ui, cx);
+            self.toolbar_ui(ui, cx, &mut events);
+            self.suggestion_ui(ui, cx, &mut events);
+            self.complete_hint_ui(ui, cx, &mut events);
             self.drop_files(ui, &mut events);
             self.paste_image(ui, &mut events);
+        } else {
+            self.suggestion = None;
         }
         if self.apply_cmds() {
             ui.ctx().request_repaint();
+        }
+        // "Continue writing" from the `/` menu asks once its command left the text.
+        if let Some(after) = self.ui_continue_after.take() {
+            let page = self.markdown_until(&after);
+            events.push(self.suggest(SuggestionKind::Continue { after }, Ask::Continue { page }));
         }
         if let Some((block, image)) = self.ui_pick_after.take() {
             events.push(EditorEvent::PickFile { block, image });
@@ -294,6 +316,23 @@ impl PageEditor {
         });
         if undo {
             self.cmds.push(Cmd::Undo);
+        }
+        // A suggestion on show: Esc drops it, Tab takes a completion, typing on drops one.
+        if let Some(s) = &self.suggestion {
+            let completion = matches!(s.kind, SuggestionKind::Complete { .. });
+            let ready = matches!(s.state, SuggestionState::Ready(_));
+            let (esc, tab, typed) = ui.input_mut(|i| {
+                (
+                    i.consume_key(Modifiers::NONE, Key::Escape),
+                    completion && ready && i.consume_key(Modifiers::NONE, Key::Tab),
+                    i.events.iter().any(|e| matches!(e, egui::Event::Text(_) | egui::Event::Paste(_))),
+                )
+            });
+            if esc || (typed && completion) {
+                self.suggestion = None;
+            } else if tab {
+                self.accept_suggestion(true);
+            }
         }
         if redo {
             self.cmds.push(Cmd::Redo);
@@ -499,8 +538,14 @@ impl PageEditor {
             BlockType::Code => self.code_ui(ui, i, style, content_width, editable, &p, galleys, events),
             BlockType::Equation => self.equation_ui(ui, i, style, content_width, editable, &p, galleys, events),
             BlockType::Divider => {
-                let (rect, _) = ui.allocate_exact_size(vec2(content_width, 22.0), Sense::click());
+                let (rect, resp) = ui.allocate_exact_size(vec2(content_width, 22.0), Sense::click());
                 ui.painter().hline(rect.x_range(), rect.center().y, Stroke::new(1.0, p.border));
+                // A click selects it (then ⌫ deletes it, ⌘C copies it), like an image.
+                if resp.clicked() {
+                    self.selected = vec![id.clone()];
+                    self.select_anchor = Some(id.clone());
+                    ui.memory_mut(|m| m.stop_text_input());
+                }
             }
             BlockType::Subpage => {
                 let page = props.page.parse::<Id>().ok();
@@ -783,7 +828,7 @@ impl PageEditor {
         if let Some(s) = &mut self.slash
             && s.target == *target
         {
-            let n = slash_matches(&s.query).len();
+            let n = slash_matches(&s.query, self.ai.continue_writing).len();
             let (up, down, choose, esc) = ui.input_mut(|i| {
                 (
                     i.consume_key(Modifiers::NONE, Key::ArrowUp),
@@ -930,6 +975,13 @@ impl PageEditor {
                 self.ui_link_edit = Some((target.clone(), sel.0..sel.1, String::new()));
                 return true;
             }
+        }
+
+        // ⌃Space: how the sentence goes on.
+        if self.ai.autocomplete && collapsed && target.cell.is_none() && ui.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::Space)) {
+            let (before, after) = self.text_around(target, cur);
+            events.push(self.suggest(SuggestionKind::Complete { target: target.clone(), at: cur }, Ask::Complete { before, after }));
+            return true;
         }
 
         // Structural keys at the edges of the text.
@@ -1118,7 +1170,7 @@ impl PageEditor {
                 if cur > s.at && chars.get(s.at) == Some(&'/') {
                     s.query = chars[s.at + 1..cur].iter().collect();
                     s.selected = 0;
-                    if s.query.chars().count() > 24 || s.query.ends_with("  ") || slash_matches(&s.query).is_empty() && s.query.ends_with(' ') {
+                    if s.query.chars().count() > 24 || s.query.ends_with("  ") || slash_matches(&s.query, self.ai.continue_writing).is_empty() && s.query.ends_with(' ') {
                         self.slash = None;
                     }
                 } else {
@@ -1211,7 +1263,7 @@ impl PageEditor {
     }
 
     fn run_slash(&mut self, s: &Slash, events: &mut Vec<EditorEvent>) {
-        let items = slash_matches(&s.query);
+        let items = slash_matches(&s.query, self.ai.continue_writing);
         self.slash = None;
         let Some(item) = items.get(s.selected.min(items.len().saturating_sub(1))) else { return };
         let end = s.at + 1 + s.query.chars().count();
@@ -1241,12 +1293,16 @@ impl PageEditor {
                 self.cmds.push(Cmd::Replace { target: s.target.clone(), range: s.at..end, with: RichText::styled("x", math), caret: None });
                 self.pending_focus = Some((s.target.clone(), CursorReq::Range(s.at, s.at + 1)));
             }
+            SlashAction::ContinueWriting => {
+                self.cmds.push(Cmd::Replace { target: s.target.clone(), range: s.at..end, with: RichText::new(), caret: Some(s.at) });
+                self.ui_continue_after = Some(id);
+            }
         }
     }
 
     fn slash_ui(&mut self, ui: &mut Ui, cx: &mut EditorCtx, events: &mut Vec<EditorEvent>) {
         let Some(s) = self.slash.clone() else { return };
-        let items = slash_matches(&s.query);
+        let items = slash_matches(&s.query, self.ai.continue_writing);
         if items.is_empty() {
             if s.query.chars().count() > 3 {
                 self.slash = None;
@@ -1333,7 +1389,7 @@ impl PageEditor {
     }
 
     /// The floating formatting toolbar over a text selection.
-    fn toolbar_ui(&mut self, ui: &mut Ui, cx: &mut EditorCtx) {
+    fn toolbar_ui(&mut self, ui: &mut Ui, cx: &mut EditorCtx, events: &mut Vec<EditorEvent>) {
         let p = cx.palette;
         // Link editing popup.
         if let Some((target, range, mut url)) = self.ui_link_edit.take() {
@@ -1371,14 +1427,26 @@ impl PageEditor {
             }
             return;
         }
-        let Some((target, a, b)) = self.caret.clone() else { return };
-        if a == b || self.slash.is_some() || self.picker.is_some() || ui.input(|i| i.pointer.primary_down()) {
+        // A click on the toolbar takes the focus (and the caret) from the text: the toolbar
+        // stays for its selection while the pointer is on it or one of its menus is open.
+        let on_toolbar = self.ui_toolbar.as_ref().is_some_and(|(_, rect)| ui.ctx().pointer_hover_pos().is_some_and(|p| rect.contains(p)) || egui::Popup::is_any_open(ui.ctx()));
+        let selection = match self.caret.clone() {
+            Some(c) if c.1 != c.2 => Some(c),
+            _ if on_toolbar => self.ui_toolbar.as_ref().map(|(s, _)| s.clone()),
+            _ => None,
+        };
+        let Some((target, a, b)) = selection else {
+            self.ui_toolbar = None;
+            return;
+        };
+        if self.slash.is_some() || self.picker.is_some() || (ui.input(|i| i.pointer.primary_down()) && !on_toolbar) {
             return;
         }
         let Some(row) = self.row(&target.block) else { return };
         if row.block.kind.is_plain_text() {
             return;
         }
+        let (kind, level) = (row.block.kind, row.block.props.level);
         let (lo, hi) = (a.min(b), a.max(b));
         let Some((g, pos)) = self.galleys.get(&target).cloned() else { return };
         let top = g.pos_from_cursor(CCursor::new(lo)).translate(pos.to_vec2());
@@ -1388,10 +1456,46 @@ impl PageEditor {
         };
         let marks = text.common_marks(lo..hi);
         let mut action: Option<MarkPatch> = None;
-        egui::Area::new(EguiId::new(("toolbar", self.page_id))).order(egui::Order::Foreground).fixed_pos(top.left_top() - vec2(0.0, 40.0)).show(ui.ctx(), |ui| {
+        let mut turn: Option<(BlockType, u8)> = None;
+        let (ai, mut rewrite, mut ask_about) = (self.ai.available, None, false);
+        let shown = egui::Area::new(EguiId::new(("toolbar", self.page_id))).order(egui::Order::Foreground).fixed_pos(top.left_top() - vec2(0.0, 40.0)).show(ui.ctx(), |ui| {
             Frame::popup(ui.style()).inner_margin(Margin::symmetric(4, 2)).show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
+                    // Rewrite the selection, or ask about it.
+                    if ai {
+                        let label = egui::RichText::new(format!("{} AI {}", ICON_AUTO_AWESOME.codepoint, ICON_EXPAND_MORE.codepoint)).size(13.0).color(p.link);
+                        let ai_btn = ui.add(egui::Button::new(label).frame_when_inactive(false)).on_hover_text("Rewrite with AI");
+                        egui::Popup::menu(&ai_btn).width(220.0).show(|ui| {
+                            ui.label(egui::RichText::new("Rewrite with AI").size(11.5).color(p.muted));
+                            for (k, (label, _)) in REWRITES.iter().enumerate() {
+                                if ui.button(*label).clicked() {
+                                    rewrite = Some(k);
+                                }
+                            }
+                            ui.separator();
+                            if ui.button("Ask AI about this…").clicked() {
+                                ask_about = true;
+                            }
+                        });
+                        ui.separator();
+                    }
+                    // What kind of block this is; a click turns it into another.
+                    if target.cell.is_none() {
+                        let is = |k: BlockType, l: u8| k == kind && (k != BlockType::Heading || l == level);
+                        let name = turn_into_options().into_iter().find(|(_, k, l)| is(*k, *l)).map_or(kind.as_str(), |o| o.0);
+                        let label = egui::RichText::new(format!("{name} {}", ICON_EXPAND_MORE.codepoint)).size(13.0).color(p.text);
+                        let kind_btn = ui.add(egui::Button::new(label).frame_when_inactive(false)).on_hover_text("Turn into");
+                        egui::Popup::menu(&kind_btn).show(|ui| {
+                            ui.label(egui::RichText::new("Turn into").size(11.5).color(p.muted));
+                            for (label, k, l) in turn_into_options() {
+                                if ui.selectable_label(is(k, l), label).clicked() {
+                                    turn = Some((k, l));
+                                }
+                            }
+                        });
+                        ui.separator();
+                    }
                     let mut tb = |ui: &mut Ui, i: egui_material_icons::MaterialIcon, on: bool, tip: &str, patch: MarkPatch| {
                         let color = if on { p.link } else { p.text };
                         if icon_button(ui, i, 18.0, color, tip).clicked() {
@@ -1432,8 +1536,20 @@ impl PageEditor {
                 });
             });
         });
+        self.ui_toolbar = Some(((target.clone(), a, b), shown.response.rect));
+        let selected = text.slice(lo..hi).as_str().to_owned();
+        if let Some(k) = rewrite {
+            let kind = SuggestionKind::Rewrite { target: target.clone(), range: lo..hi, original: selected.clone() };
+            events.push(self.suggest(kind, Ask::Rewrite { how: REWRITES[k].1, text: selected.clone() }));
+        }
+        if ask_about {
+            events.push(EditorEvent::AskAbout(selected));
+        }
         if let Some(patch) = action {
             self.cmds.push(Cmd::Format { target: target.clone(), range: lo..hi, patch });
+            self.pending_focus = Some((target, CursorReq::Range(lo, hi)));
+        } else if let Some((k, l)) = turn {
+            self.cmds.push(Cmd::SetType { id: target.block.clone(), kind: k, props: turn_into_props(k, l) });
             self.pending_focus = Some((target, CursorReq::Range(lo, hi)));
         }
     }
@@ -1465,6 +1581,9 @@ impl PageEditor {
             self.cmds.push(Cmd::InsertAfter { after: Some(id.clone()), blocks: vec![new], focus: true });
             self.ui_open_slash_on_new = true;
         }
+        if handle_resp.is_pointer_button_down_on() {
+            self.ui_handle_pressed = Some(id.clone());
+        }
         if handle_resp.drag_started() {
             let ids = if self.selected.contains(&id) { self.selection_roots() } else { vec![id.clone()] };
             self.drag = Some(Drag { ids, target: None });
@@ -1489,10 +1608,7 @@ impl PageEditor {
                     ui.menu_button(egui::RichText::new("Turn into"), |ui| {
                         for (label, k, level) in turn_into_options() {
                             if ui.button(label).clicked() {
-                                let mut props = if k == BlockType::Heading { BlockProps::heading(level) } else { BlockProps::default() };
-                                if k == BlockType::Callout {
-                                    props = BlockProps::callout();
-                                }
+                                let props = turn_into_props(k, level);
                                 for t in &targets {
                                     self.cmds.push(Cmd::SetType { id: t.clone(), kind: k, props: props.clone() });
                                 }
@@ -1500,6 +1616,10 @@ impl PageEditor {
                             }
                         }
                     });
+                }
+                if self.ai.continue_writing && kind.has_text() && ui.button(format!("{}  Continue writing", ICON_AUTO_AWESOME.codepoint)).clicked() {
+                    self.ui_continue_after = Some(id.clone());
+                    close = true;
                 }
                 if ui.button("Duplicate   ⌘D").clicked() {
                     self.cmds.push(Cmd::Duplicate(targets.clone()));
@@ -1579,6 +1699,146 @@ impl PageEditor {
     }
 
     /// Drop position while dragging blocks by the handle.
+    /// The suggestion on show, under the text it is for: its answer and what to do with it.
+    fn suggestion_ui(&mut self, ui: &mut Ui, cx: &mut EditorCtx, events: &mut Vec<EditorEvent>) {
+        let Some(s) = self.suggestion.clone() else { return };
+        let p = cx.palette;
+        let block = match &s.kind {
+            SuggestionKind::Rewrite { target, .. } | SuggestionKind::Complete { target, .. } => target.block.clone(),
+            SuggestionKind::Continue { after } => after.clone(),
+        };
+        // The block went (deleted here or by someone else): so does its suggestion.
+        let Some(rect) = self.row_rects.iter().find(|(id, _)| *id == block).map(|(_, r)| *r) else {
+            self.suggestion = None;
+            return;
+        };
+        let anchor = match &s.kind {
+            SuggestionKind::Complete { target, at } => self.galleys.get(target).map(|(g, pos)| *pos + g.pos_from_cursor(CCursor::new(*at)).left_bottom().to_vec2()).unwrap_or(rect.left_bottom()),
+            _ => rect.left_bottom(),
+        };
+        let width = rect.width().clamp(320.0, 560.0);
+        let fits = self.rewrite_fits();
+        #[derive(PartialEq)]
+        enum Act {
+            Replace,
+            Insert,
+            Retry,
+            Discard,
+        }
+        let mut act = None;
+        egui::Area::new(EguiId::new(("ai-suggestion", self.page_id))).order(egui::Order::Foreground).fixed_pos(anchor + vec2(0.0, 6.0)).show(ui.ctx(), |ui| {
+            Frame::popup(ui.style()).inner_margin(Margin::same(10)).show(ui, |ui| {
+                ui.set_width(width);
+                let title = match s.kind {
+                    SuggestionKind::Rewrite { .. } => "AI suggestion",
+                    SuggestionKind::Complete { .. } => "Autocomplete",
+                    SuggestionKind::Continue { .. } => "Continue writing",
+                };
+                ui.horizontal(|ui| {
+                    ui.label(icon(ICON_AUTO_AWESOME, 15.0).color(p.link));
+                    ui.label(egui::RichText::new(title).size(12.0).color(p.muted));
+                });
+                match &s.state {
+                    SuggestionState::Loading => {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label(egui::RichText::new("Writing…").color(p.muted));
+                            if ui.button("Cancel").on_hover_text("Esc").clicked() {
+                                act = Some(Act::Discard);
+                            }
+                        });
+                    }
+                    SuggestionState::Failed(message) => {
+                        ui.add(egui::Label::new(egui::RichText::new(message).color(p.danger)).wrap());
+                        ui.horizontal(|ui| {
+                            if ui.button("Try again").clicked() {
+                                act = Some(Act::Retry);
+                            }
+                            if ui.button("Close").clicked() {
+                                act = Some(Act::Discard);
+                            }
+                        });
+                    }
+                    SuggestionState::Ready(text) => {
+                        let shown = if matches!(s.kind, SuggestionKind::Complete { .. }) { format!("…{text}") } else { text.clone() };
+                        egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
+                            ui.add(egui::Label::new(egui::RichText::new(shown).color(p.text)).wrap().selectable(true));
+                        });
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            match s.kind {
+                                SuggestionKind::Rewrite { .. } => {
+                                    if ui.add_enabled(fits, egui::Button::new("Replace selection")).on_disabled_hover_text("The text changed since you asked").clicked() {
+                                        act = Some(Act::Replace);
+                                    }
+                                    if ui.button("Insert below").clicked() {
+                                        act = Some(Act::Insert);
+                                    }
+                                }
+                                SuggestionKind::Complete { .. } => {
+                                    if ui.button("Accept").on_hover_text("Tab").clicked() {
+                                        act = Some(Act::Replace);
+                                    }
+                                }
+                                SuggestionKind::Continue { .. } => {
+                                    if ui.button("Insert").clicked() {
+                                        act = Some(Act::Insert);
+                                    }
+                                }
+                            }
+                            if ui.button("Try again").clicked() {
+                                act = Some(Act::Retry);
+                            }
+                            if ui.button("Discard").on_hover_text("Esc").clicked() {
+                                act = Some(Act::Discard);
+                            }
+                        });
+                    }
+                }
+            });
+        });
+        match act {
+            Some(Act::Replace) => self.accept_suggestion(true),
+            Some(Act::Insert) => self.accept_suggestion(false),
+            Some(Act::Retry) => events.extend(self.retry_suggestion()),
+            Some(Act::Discard) => self.suggestion = None,
+            None => {}
+        }
+    }
+
+    /// With autocomplete on: a ✨ beside the caret that suggests how the sentence goes on
+    /// (as ⌃Space does).
+    fn complete_hint_ui(&mut self, ui: &mut Ui, cx: &mut EditorCtx, events: &mut Vec<EditorEvent>) {
+        if !self.ai.autocomplete || self.suggestion.is_some() {
+            self.ui_complete_at = None;
+            return;
+        }
+        let at_caret = match &self.caret {
+            // Just past the end of the caret's line.
+            Some((target, a, b)) if a == b && target.cell.is_none() => self.galleys.get(target).map(|(g, pos)| {
+                let caret = g.pos_from_cursor(CCursor::new(*a));
+                let end = g.rows.iter().find(|r| r.rect().y_range().contains(caret.center().y)).map_or(caret.right(), |r| r.rect().right());
+                (target.clone(), *a, Rect::from_center_size(pos2(pos.x + end + 20.0, pos.y + caret.center().y), vec2(24.0, 24.0)))
+            }),
+            _ => None,
+        };
+        // Pressing the ✨ takes the focus from the text: it stays for the caret it was for.
+        let pressed = self.ui_complete_at.clone().filter(|(_, _, r)| ui.input(|i| i.pointer.interact_pos().is_some_and(|p| r.contains(p))));
+        let Some((target, at, rect)) = at_caret.or(pressed) else {
+            self.ui_complete_at = None;
+            return;
+        };
+        self.ui_complete_at = Some((target.clone(), at, rect));
+        let resp = ui.interact(rect, EguiId::new(("ai-complete", self.page_id)), Sense::click()).on_hover_text("Suggest how this goes on  ⌃Space");
+        let color = if resp.hovered() { cx.palette.link } else { cx.palette.faint };
+        ui.painter().text(rect.center(), Align2::CENTER_CENTER, ICON_AUTO_AWESOME.codepoint, egui::FontId::new(16.0, ICON_AUTO_AWESOME.font_family()), color);
+        if resp.clicked() {
+            let (before, after) = self.text_around(&target, at);
+            events.push(self.suggest(SuggestionKind::Complete { target: target.clone(), at }, Ask::Complete { before, after }));
+            self.pending_focus = Some((target, CursorReq::At(at)));
+        }
+    }
+
     fn drag_ui(&mut self, ui: &mut Ui, cx: &mut EditorCtx) {
         let Some(mut drag) = self.drag.take() else { return };
         let p = cx.palette;
@@ -2073,6 +2333,15 @@ fn turn_into_options() -> Vec<(&'static str, BlockType, u8)> {
     ]
 }
 
+/// The properties a block turned into `kind` starts with.
+fn turn_into_props(kind: BlockType, level: u8) -> BlockProps {
+    match kind {
+        BlockType::Heading => BlockProps::heading(level),
+        BlockType::Callout => BlockProps::callout(),
+        _ => BlockProps::default(),
+    }
+}
+
 pub const CODE_LANGUAGES: &[&str] = &[
     "", "bash", "c", "cpp", "cs", "css", "go", "html", "java", "js", "json", "kotlin", "lua", "md", "php", "py", "rb", "rs", "sql", "swift", "toml", "ts", "yaml",
 ];
@@ -2184,8 +2453,9 @@ mod tests {
 
     #[test]
     fn slash_filter() {
-        assert_eq!(slash_matches("h2")[0].title, "Heading 2");
-        assert!(slash_matches("할일").iter().any(|i| i.title == "To-do list"));
-        assert!(slash_matches("zzz").is_empty());
+        assert_eq!(slash_matches("h2", false)[0].title, "Heading 2");
+        assert!(slash_matches("할일", false).iter().any(|i| i.title == "To-do list"));
+        assert!(slash_matches("zzz", false).is_empty());
+        assert!(slash_matches("contin", false).is_empty() && slash_matches("contin", true)[0].title == "Continue writing");
     }
 }

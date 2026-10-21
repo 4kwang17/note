@@ -18,13 +18,15 @@ use std::time::Instant;
 
 use egui::{Galley, Pos2};
 use note_core::api::{Access, Bytes, ClientMsg, Cursor, Id, Presence};
-use note_core::doc::{Block, BlockProps, BlockType, DocView, NewBlock, Placement, ROOT, TextOp, TextTarget};
+use note_core::doc::{Block, BlockProps, BlockType, DocView, NewBlock, Placement, ROOT, TextOp, TextTarget, parse};
 use note_core::rich::{MarkPatch, Marks, RichText};
 use yrs::{IndexedSequence, Transact};
 
 use crate::net::Net;
 pub use session::DocSession;
 pub use view::{EditorCtx, EditorEvent, icon_text};
+
+pub use crate::ai::Ask;
 
 /// A block as a row on screen.
 #[derive(Clone, Debug)]
@@ -117,6 +119,44 @@ pub struct LinkPicker {
     pub anchor: Pos2,
 }
 
+/// What the AI features can do here; the page sets it every frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AiFlags {
+    /// A provider has a key: rewriting selected text is offered.
+    pub available: bool,
+    /// ⌃Space (or ✨ beside the caret) suggests how the sentence goes on.
+    pub autocomplete: bool,
+    /// "Continue writing" in the `/` and block menus.
+    pub continue_writing: bool,
+}
+
+/// A suggestion asked of the AI, shown under the text it is for.
+#[derive(Clone, Debug)]
+pub struct Suggestion {
+    /// Tells answers to earlier requests apart.
+    pub id: u64,
+    pub kind: SuggestionKind,
+    pub ask: crate::ai::Ask,
+    pub state: SuggestionState,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum SuggestionKind {
+    /// Selected text rewritten; `original` is what it was, so a changed text isn't replaced.
+    Rewrite { target: TextTarget, range: std::ops::Range<usize>, original: String },
+    /// How the sentence goes on from the caret.
+    Complete { target: TextTarget, at: usize },
+    /// New paragraphs after a block.
+    Continue { after: String },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum SuggestionState {
+    Loading,
+    Ready(String),
+    Failed(String),
+}
+
 /// Dragging blocks by their handle.
 #[derive(Clone, Debug)]
 pub struct Drag {
@@ -189,6 +229,19 @@ pub struct PageEditor {
     pub(crate) ui_resize_width: Option<f32>,
     /// Where a box selection started, from the top left of the scrolled page.
     pub(crate) ui_marquee: Option<egui::Vec2>,
+    /// The block whose handle is pressed: its gutter stays while the pointer leaves the row,
+    /// until the drag starts.
+    pub(crate) ui_handle_pressed: Option<String>,
+    /// The selection the formatting toolbar shows for, and where the toolbar was.
+    pub(crate) ui_toolbar: Option<((TextTarget, usize, usize), egui::Rect)>,
+    pub ai: AiFlags,
+    /// The suggestion on show (one at a time).
+    pub suggestion: Option<Suggestion>,
+    next_suggestion: u64,
+    /// The caret autocomplete's ✨ is for, kept while the click on it takes the focus.
+    pub(crate) ui_complete_at: Option<(TextTarget, usize, egui::Rect)>,
+    /// "Continue writing" chosen in the `/` menu: asked once the command is gone.
+    pub(crate) ui_continue_after: Option<String>,
     /// Blocks were selected from the keyboard: the text gives up its focus (a focused text
     /// clears the block selection).
     pub(crate) ui_blur: bool,
@@ -234,6 +287,13 @@ impl PageEditor {
             ui_resizing: None,
             ui_resize_width: None,
             ui_marquee: None,
+            ui_handle_pressed: None,
+            ui_toolbar: None,
+            ai: AiFlags::default(),
+            suggestion: None,
+            next_suggestion: 0,
+            ui_complete_at: None,
+            ui_continue_after: None,
             ui_blur: false,
             scroll_to: None,
         }
@@ -462,6 +522,103 @@ impl PageEditor {
     /// Copies of pages to make (see [`Self::copy_subpages`]).
     pub fn take_copied_pages(&mut self) -> Vec<(Id, Id)> {
         std::mem::take(&mut self.copied_pages)
+    }
+
+    // -----------------------------------------------------------------------
+    // AI suggestions
+    // -----------------------------------------------------------------------
+
+    /// Starts a suggestion; the event asks the app to fetch it.
+    pub fn suggest(&mut self, kind: SuggestionKind, ask: crate::ai::Ask) -> crate::editor::EditorEvent {
+        self.next_suggestion += 1;
+        let id = self.next_suggestion;
+        self.suggestion = Some(Suggestion { id, kind, ask: ask.clone(), state: SuggestionState::Loading });
+        crate::editor::EditorEvent::Suggest { id, ask }
+    }
+
+    /// Asks for the same suggestion again.
+    pub fn retry_suggestion(&mut self) -> Option<crate::editor::EditorEvent> {
+        let s = self.suggestion.take()?;
+        Some(self.suggest(s.kind, s.ask))
+    }
+
+    /// The app's answer to suggestion `id` (dropped if another was asked for since).
+    pub fn suggestion_answered(&mut self, id: u64, state: SuggestionState) {
+        if let Some(s) = self.suggestion.as_mut().filter(|s| s.id == id) {
+            s.state = state;
+        }
+    }
+
+    /// Whether a rewrite can still replace its text (it hasn't changed since).
+    pub fn rewrite_fits(&self) -> bool {
+        match self.suggestion.as_ref().map(|s| &s.kind) {
+            Some(SuggestionKind::Rewrite { target, range, original }) => {
+                let text = self.text_of(target);
+                range.end <= text.char_len() && text.slice(range.clone()).as_str() == original
+            }
+            _ => false,
+        }
+    }
+
+    /// Uses the ready suggestion: `replace` puts a rewrite in place of its text, otherwise
+    /// it goes in below (a completion goes in at the caret).
+    pub fn accept_suggestion(&mut self, replace: bool) {
+        let fits = self.rewrite_fits();
+        let Some(Suggestion { kind, state: SuggestionState::Ready(text), .. }) = self.suggestion.take() else { return };
+        match kind {
+            SuggestionKind::Rewrite { target, range, .. } if replace && fits => {
+                let with = inline_text(&text);
+                let caret = range.start + with.char_len();
+                self.cmds.push(Cmd::Replace { target, range, with, caret: Some(caret) });
+            }
+            SuggestionKind::Rewrite { target, .. } => self.insert_markdown_after(Some(target.block), &text),
+            SuggestionKind::Complete { target, at } => {
+                let len = self.text_of(&target).char_len();
+                let at = at.min(len);
+                let with = RichText::plain(text.trim_end());
+                let caret = at + with.char_len();
+                self.cmds.push(Cmd::Replace { target, range: at..at, with, caret: Some(caret) });
+            }
+            SuggestionKind::Continue { after } => {
+                let after = self.row(&after).map(|r| r.block.id.clone());
+                self.insert_markdown_after(after, &text);
+            }
+        }
+    }
+
+    fn insert_markdown_after(&mut self, after: Option<String>, md: &str) {
+        let blocks = parse::markdown_to_blocks(md);
+        if !blocks.is_empty() {
+            let after = after.or_else(|| self.rows.last().map(|r| r.block.id.clone()));
+            self.cmds.push(Cmd::InsertAfter { after, blocks, focus: false });
+        }
+    }
+
+    /// The page as Markdown, up to and including the top-level block holding `id`.
+    pub fn markdown_until(&self, id: &str) -> String {
+        let view = self.view();
+        let mut root = id.to_owned();
+        while let Some(parent) = self.parent_of(&root).filter(|p| p.as_str() != ROOT) {
+            root = parent;
+        }
+        let end = view.blocks.iter().position(|b| b.id == root).map_or(view.blocks.len(), |i| i + 1);
+        note_core::doc::markdown::blocks_to_markdown(&view.blocks[..end])
+    }
+
+    /// The whole page as Markdown.
+    pub fn markdown(&self) -> String {
+        note_core::doc::markdown::blocks_to_markdown(&self.view().blocks)
+    }
+
+    /// The text before the caret (earlier blocks too) and after it, for autocomplete.
+    pub fn text_around(&self, target: &TextTarget, at: usize) -> (String, String) {
+        let text = self.text_of(target);
+        let at = at.min(text.char_len());
+        let i = self.index(&target.block).unwrap_or(0);
+        let mut before: Vec<&str> = self.rows[..i].iter().map(|r| r.block.text.as_str()).filter(|t| !t.is_empty()).collect();
+        let head = text.slice(0..at);
+        before.push(head.as_str());
+        (before.join("\n"), text.slice(at..text.char_len()).as_str().to_owned())
     }
 
     /// Selects one block from the keyboard, leaving the text: Backspace or Delete again
@@ -1073,6 +1230,15 @@ impl PageEditor {
     /// Ids of `[[links]]` and sub-pages in the body (for "Linked from" freshness).
     pub fn linked_pages(&self) -> Vec<String> {
         note_core::doc::extract::page_links(&self.view())
+    }
+}
+
+/// Rewritten text for in place of a selection: Markdown's inline formatting is kept when it
+/// is one paragraph, otherwise it goes in as written.
+fn inline_text(md: &str) -> RichText {
+    match parse::markdown_to_blocks(md).as_slice() {
+        [one] if one.kind == BlockType::Paragraph && one.children.is_empty() => one.text.clone(),
+        _ => RichText::plain(md.trim()),
     }
 }
 

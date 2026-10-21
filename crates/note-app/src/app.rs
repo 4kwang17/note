@@ -95,6 +95,9 @@ pub struct State {
     refetch: HashMap<Topic, Instant>,
     /// When the server last answered a ping (everything sent before it was applied).
     pong_at: Option<Instant>,
+    /// API keys for asking AI (from the environment or `.env`).
+    pub ai_keys: crate::ai::Keys,
+    ai_client: reqwest::Client,
 }
 
 /// How many bodies of pages open lately are kept.
@@ -134,6 +137,9 @@ impl State {
             title_overlay: HashMap::new(),
             refetch: HashMap::new(),
             pong_at: None,
+            ai_keys: crate::ai::Keys::load(),
+            // Answers that think for a while take time; the default would cut them off.
+            ai_client: reqwest::Client::builder().timeout(Duration::from_secs(300)).build().unwrap_or_default(),
         }
     }
 
@@ -903,9 +909,71 @@ impl State {
         self.restore_page_with(id, false);
     }
 
-    /// Undo and redo in `parent`'s body brought back or took away the blocks of these
-    /// sub-pages: they come back from the trash or go to it with them. Pages elsewhere that
-    /// a block only showed are left as they are.
+    // -----------------------------------------------------------------------
+    // AI
+    // -----------------------------------------------------------------------
+
+    /// Reads the API keys again (after `.env` changed).
+    pub fn reload_ai_keys(&mut self) {
+        self.ai_keys = crate::ai::Keys::load();
+    }
+
+    /// Whether the chosen provider has a key.
+    pub fn ai_ready(&self) -> bool {
+        self.ai_keys.has(self.prefs.ai.provider)
+    }
+
+    /// Asks the chosen provider; what the request used goes on the usage meter.
+    #[allow(clippy::too_many_arguments)]
+    pub fn ai_request(
+        &mut self,
+        tier: crate::ai::Tier,
+        system: String,
+        turns: Vec<crate::ai::Turn>,
+        max_tokens: u32,
+        effort: &'static str,
+        cache: bool,
+        then: impl FnOnce(&mut State, Result<crate::ai::Reply, String>) + Send + 'static,
+    ) {
+        let req = crate::ai::Request { provider: self.prefs.ai.provider, model: self.prefs.ai.model(tier), tier, system, turns, max_tokens, effort, cache };
+        let (keys, client) = (self.ai_keys.clone(), self.ai_client.clone());
+        self.net.spawn(
+            async move {
+                let res = crate::ai::send(&client, &keys, &req).await;
+                (req.model, res)
+            },
+            move |st, (model, res)| {
+                if let Ok(reply) = &res {
+                    let usage = crate::ai::usage_of(reply, &model, &crate::ai::today());
+                    let used = if reply.model.is_empty() { model } else { reply.model.clone() };
+                    st.prefs.ai.record(&crate::ai::this_month(), &used, &usage);
+                    st.prefs.save();
+                }
+                then(st, res);
+            },
+        );
+    }
+
+    /// Fetches the editor's suggestion `id` on `page`.
+    pub fn suggest(&mut self, page: Id, id: u64, ask: crate::ai::Ask) {
+        let completion = matches!(ask, crate::ai::Ask::Complete { .. });
+        let (tier, system, prompt, max_tokens) = crate::ai::suggestion_prompt(&ask);
+        self.ai_request(tier, system, vec![crate::ai::Turn::user(prompt)], max_tokens, "low", false, move |st, res| {
+            use crate::editor::SuggestionState;
+            let state = match res {
+                // A completion keeps the space it starts with.
+                Ok(r) => {
+                    let text = if completion { r.text.trim_start_matches(['\n', '\r']).trim_end().to_owned() } else { r.text.trim().to_owned() };
+                    if text.trim().is_empty() { SuggestionState::Failed("No suggestion this time.".into()) } else { SuggestionState::Ready(text) }
+                }
+                Err(e) => SuggestionState::Failed(e),
+            };
+            if let Some(ed) = st.editor.as_mut().filter(|e| e.page_id == page) {
+                ed.suggestion_answered(id, state);
+            }
+        });
+    }
+
     /// Makes the copies pasted or duplicated sub-page blocks show, under `parent`.
     pub fn copy_pages(&mut self, parent: Id, copies: Vec<(Id, Id)>) {
         for (page, copy) in copies {
@@ -922,6 +990,9 @@ impl State {
         }
     }
 
+    /// Undo and redo in `parent`'s body brought back or took away the blocks of these
+    /// sub-pages: they come back from the trash or go to it with them. Pages elsewhere that
+    /// a block only showed are left as they are.
     pub fn follow_history(&mut self, parent: Id, pages: Vec<(Id, bool)>) {
         for (id, back) in pages {
             let Some(page) = self.pages.get(&id).filter(|p| p.parent_id == Some(parent)) else { continue };

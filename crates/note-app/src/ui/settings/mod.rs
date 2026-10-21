@@ -2,6 +2,7 @@
 //! (profile, appearance, server). The sections are listed on the left, or as tabs above the
 //! content when the window is narrow.
 
+mod ai;
 mod appearance;
 mod general;
 mod invites;
@@ -45,13 +46,15 @@ pub enum Section {
     Invites,
     Profile,
     Appearance,
+    /// Asking AI and writing suggestions.
+    Ai,
     /// Which server, the signed-in account, and sharing the built-in server.
     Server,
 }
 
 impl Section {
     const WORKSPACE: [Section; 3] = [Section::General, Section::Members, Section::Invites];
-    const ACCOUNT: [Section; 3] = [Section::Profile, Section::Appearance, Section::Server];
+    const ACCOUNT: [Section; 4] = [Section::Profile, Section::Appearance, Section::Ai, Section::Server];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -60,6 +63,7 @@ impl Section {
             Section::Invites => "Invites",
             Section::Profile => "Profile",
             Section::Appearance => "Appearance",
+            Section::Ai => "AI",
             Section::Server => "Server & account",
         }
     }
@@ -88,6 +92,7 @@ impl Section {
             Section::Invites => ICON_PERSON_ADD,
             Section::Profile => ICON_ACCOUNT_CIRCLE,
             Section::Appearance => ICON_PALETTE,
+            Section::Ai => ICON_AUTO_AWESOME,
             Section::Server => ICON_DNS,
         }
     }
@@ -142,7 +147,7 @@ fn available(st: &State, section: Section) -> bool {
         // A vault is one person's.
         Section::Members => st.workspace.is_some() && !st.is_vault(),
         Section::Invites => st.role() == Some(Role::Owner) && !st.is_vault(),
-        Section::Profile | Section::Appearance | Section::Server => true,
+        Section::Profile | Section::Appearance | Section::Ai | Section::Server => true,
     }
 }
 
@@ -334,6 +339,7 @@ fn body(ui: &mut Ui, st: &mut State, section: Section, pad: f32) {
                     Section::Invites => invites::show(ui, st),
                     Section::Profile => profile::show(ui, st),
                     Section::Appearance => appearance::show(ui, st),
+                    Section::Ai => ai::show(ui, st),
                     Section::Server => server::show(ui, st),
                 }
                 ui.add_space(80.0);

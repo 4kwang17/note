@@ -54,6 +54,8 @@ pub struct Prefs {
     pub zoom: f32,
     /// Vaults opened before, the latest first.
     pub recent_vaults: Vec<String>,
+    /// Asking AI and writing suggestions (the API keys stay in `.env`).
+    pub ai: crate::ai::AiPrefs,
 }
 
 impl Default for Prefs {
@@ -75,6 +77,7 @@ impl Default for Prefs {
             local_port: 7878,
             zoom: 1.0,
             recent_vaults: Vec::new(),
+            ai: crate::ai::AiPrefs::default(),
         }
     }
 }

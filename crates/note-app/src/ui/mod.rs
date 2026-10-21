@@ -1,5 +1,6 @@
 //! Screens and shared UI state.
 
+pub mod ask;
 pub mod calendar;
 pub mod emoji;
 pub mod graph;
@@ -45,6 +46,8 @@ pub struct UiState {
     pub graph: graph::GraphState,
     pub health: health::HealthState,
     pub settings: settings::SettingsState,
+    /// The Ask AI panel beside pages.
+    pub ask: ask::AskPanel,
     pub images: images::ImageCache,
     pub confirm: Option<Confirm>,
     /// "Linked from" per page.
@@ -165,6 +168,7 @@ fn shell(ui: &mut Ui, st: &mut State) {
         st.prefs.sidebar_open = open;
         st.prefs.save();
     }
+    ask::show(ui, st);
     egui::CentralPanel::no_frame().show(ui, |ui| match st.route.clone() {
         Route::Page(id) => page::show(ui, st, id),
         Route::Calendar => calendar::show(ui, st),
@@ -220,6 +224,9 @@ fn shortcuts(ui: &mut Ui, st: &mut State) {
     let cmd = Modifiers::COMMAND;
     // ⌘K over selected text is the editor's "link" command, not search.
     let text_selected = st.editor.as_ref().is_some_and(|e| e.caret.as_ref().is_some_and(|(_, a, b)| a != b));
+    if matches!(st.route, Route::Page(_)) && ui.input_mut(|i| i.consume_key(cmd, Key::J)) {
+        ask::toggle(st);
+    }
     let (search, sidebar, new_page, back, fwd, zin, zout, zreset) = ui.input_mut(|i| {
         (
             !text_selected && i.consume_key(cmd, Key::K),

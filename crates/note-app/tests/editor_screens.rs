@@ -163,6 +163,51 @@ fn all_blocks() {
         assert!(linked, "Enter applies the link: {:?}", ed.rows[0].block.text);
     }
 
+    // The toolbar names the block's kind; its menu turns the block into another.
+    let heading = h.state().state.editor.as_ref().unwrap().rows[1].block.id.clone();
+    h.state_mut().state.editor.as_mut().unwrap().pending_focus = Some((TextTarget::block(&heading), CursorReq::Range(0, 7)));
+    h.run_steps(6);
+    {
+        use egui_kittest::kittest::Queryable;
+        h.get_by_label_contains("Heading 1").click();
+    }
+    h.step();
+    h.run_steps(3);
+    shot(&mut h, "12c-turn-into");
+    {
+        use egui_kittest::kittest::Queryable;
+        h.get_by_label("Heading 2").click();
+    }
+    h.run_steps(4);
+    {
+        let ed = h.state().state.editor.as_ref().unwrap();
+        assert_eq!((ed.rows[1].block.kind, ed.rows[1].block.props.level), (BlockType::Heading, 2));
+        assert_eq!(ed.caret.as_ref().map(|c| (c.1.min(c.2), c.1.max(c.2))), Some((0, 7)), "the text stays selected");
+    }
+    {
+        let ed = h.state_mut().state.editor.as_mut().unwrap();
+        ed.cmds.push(note_app::editor::Cmd::SetType { id: heading.clone(), kind: BlockType::Heading, props: BlockProps::heading(1) });
+        ed.apply_cmds();
+    }
+    // A toolbar button pressed and released over two frames, as a mouse does: the click
+    // takes the focus from the text, and the toolbar stays for it.
+    h.state_mut().state.editor.as_mut().unwrap().pending_focus = Some((TextTarget::block(&heading), CursorReq::Range(0, 7)));
+    h.run_steps(6);
+    let bold = {
+        use egui_kittest::kittest::Queryable;
+        h.get_by_label(egui_material_icons::icons::ICON_FORMAT_BOLD.codepoint).rect().center()
+    };
+    h.event(egui::Event::PointerMoved(bold));
+    h.run_steps(2);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: bold, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() });
+        h.run_steps(2);
+    }
+    {
+        let ed = h.state().state.editor.as_ref().unwrap();
+        assert!(ed.rows[1].block.text.common_marks(0..7).bold, "the toolbar's B made it bold");
+    }
+
     // Format the selection through the editor (⌘B equivalent).
     {
         let ed = h.state_mut().state.editor.as_mut().unwrap();

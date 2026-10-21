@@ -39,6 +39,7 @@ It is a desktop app for the Mac, written entirely in Rust.
 - **Keep a calendar.** Add events by month or week, link them to pages, and drag them to another day. Each day can have its own daily note.
 - **Log your health.** Record sleep, meals and workouts, and see 7- or 30-day charts. Meals use a food list in Korean and English.
 - **Work together.** Sync your vault folder between computers, or use a Notes server to edit the same page at the same time and see each other's cursors.
+- **Ask AI.** Ask Claude or Gemini about the open page, have selected text rewritten, and (if you turn them on) get autocomplete and new paragraphs, with your own API keys.
 - **Bring your notes with you.** Import from Notion, Obsidian, Markdown, HTML, CSV and calendar (`.ics`) files. Export a page or everything as Markdown.
 
 <table>
@@ -109,9 +110,9 @@ Used Notes before vaults existed? Open **Settings → Server & account → Move 
 
 - **New page:** ⌘N, or **New page** in the sidebar.
 - **Add a block:** type `/` and choose, or use shortcuts as you type: `# ` for a heading, `- ` for a list, `[] ` for a to-do, `> ` for a quote.
-- **Format text:** select it to see the toolbar, or use ⌘B (bold), ⌘I (italic), ⌘U (underline), ⌘K (link).
-- **Select blocks:** drag from the empty space beside or below them; every block the box touches is selected. Then ⌫ deletes them, ⌘C copies them, and Tab nests them. ⌫ at the start of a line selects the image, divider or page above it; ⌫ again deletes it.
-- **Move a block:** drag the handle to its left, or press ⇧⌘↑ / ⇧⌘↓.
+- **Format text:** select it to see the toolbar, or use ⌘B (bold), ⌘I (italic), ⌘U (underline), ⌘K (link). The toolbar starts with the block's type (such as **Text** or **Heading 1**); click it to turn the block into another type.
+- **Select blocks:** drag from the empty space beside or below them; every block the box touches is selected. A click on an image or a divider selects it too. Then ⌫ deletes them, ⌘C copies them, and Tab nests them. ⌫ at the start of a line selects the image, divider or page above it; ⌫ again deletes it.
+- **Move blocks:** drag the handle to the left of a block, or press ⇧⌘↑ / ⇧⌘↓. With several blocks selected, dragging the handle of any of them moves them all.
 - **Copy a page:** pasting or duplicating (⌘D) a sub-page block makes a copy of the page, with its sub-pages and files. Deleting the original later leaves the copy alone.
 - **Undo:** ⌘Z (Ctrl+Z on Windows) undoes only your own changes, even when others are editing. Undoing the deletion of sub-page blocks brings their pages back from the Trash.
 - **Daily note:** in the **Calendar**, click a day, then **Create daily note**.
@@ -167,6 +168,33 @@ My notes/
 
 On a server, you can also share just one page: open it, click **Share**, and enter the person's email. When they sign in to the same server with that email, the page appears under *Shared with me*. Sharing a page also shares the pages inside it.
 
+<a name="ai"></a>
+
+### 🤖 Asking AI
+
+Notes can ask Claude (Anthropic) or Gemini (Google) about your pages. It uses your own API keys and only sends something when you ask.
+
+1. **Add your keys.** Make a text file named `.env` with one or both lines:
+   ```
+   ANTHROPIC_API_KEY=your-claude-key
+   GEMINI_API_KEY=your-gemini-key
+   ```
+   Put it in the folder you run Notes from (for a build of your own, the `note` folder) or in Notes' data folder. **Settings → AI** shows which keys it found and where it looks; click **Read keys again** after changing the file. The keys stay on your computer: they aren't shown in the app or synced, and `.env` is never committed to git.
+2. **Choose who answers** in **Settings → AI**: Claude (the default) or Gemini. Questions and rewriting use Claude Sonnet 5.5 or Gemini 4 Argon; autocomplete and continuing to write use a very cheap model (Claude Haiku 5.5 or Gemini 2.5 Flash-Lite). You can type other model names there.
+
+What you can do:
+
+- **Ask about the page.** Click ✨ at the top right of a page, or press ⌘J (Ctrl+J on Windows). Ask a question; the page goes with it, so "Summarise this page" or "Make a study plan from this" work. Follow-up questions continue the conversation. **Add to page** puts an answer in after the block you were in; **New chat** starts over.
+- **Rewrite selected text.** Select text and click **✨ AI** in its toolbar: improve the writing, fix spelling and grammar, make it shorter or longer, simplify it, or translate it into English, Korean or Japanese. The suggestion appears under the text: **Replace selection**, **Insert below**, **Try again** or **Discard** (Esc). **Ask AI about this…** opens the Ask AI panel with the text quoted.
+- **Autocomplete** (off until you turn it on in **Settings → AI**). While typing, press ⌃Space (Ctrl+Space), or click the ✨ at the end of the line, to see how the sentence could go on. Tab takes it; Esc or typing on drops it.
+- **Continue writing** (off until you turn it on). Type `/continue` in an empty line, or choose **Continue writing** in a block's ⋮⋮ menu: the AI writes the next paragraph or two from the page so far, for you to **Insert** or **Discard**.
+
+**Usage.** The top of the Ask AI panel and **Settings → AI** show how many tokens this month's requests used and what they cost, estimated from list prices (your provider's bill is what counts). **Reset usage** starts the count again.
+
+**Privacy.** Nothing is sent until you click or press one of the commands above. Then the request goes straight from your computer to Anthropic or Google: a question takes the open page, a rewrite the selected text, autocomplete the text near the caret, and continue writing the page up to that line.
+
+<p align="center"><img src="images/ai.png" alt="The Ask AI panel beside a page" width="820"></p>
+
 <a name="import"></a>
 
 ### 📦 Moving your notes in
@@ -211,6 +239,8 @@ To put the imported pages inside an existing page, use **Import into this page�
 | ⌘\\ | Show or hide the sidebar |
 | ⌘[ / ⌘] | Back / forward |
 | ⌘Z / ⇧⌘Z | Undo / redo your own changes |
+| ⌘J | Ask AI panel |
+| ⌃Space | AI autocomplete, when turned on (Tab takes it, Esc drops it) |
 | ⌘B ⌘I ⌘U ⇧⌘S ⌘E ⌘K | Bold, italic, underline, strikethrough, code, link |
 | ⌘⌥0 … ⌘⌥8 | Turn the block into text, heading 1–3, to-do, bullet, numbered list, toggle, code |
 | `/` | Block menu |
@@ -275,7 +305,7 @@ crates/
                 WebSocket, search (FTS5 trigram), files, export/import, calendar, health,
                 and keeping a vault (vault/)
   note-app/     egui desktop app: networking (net.rs), state and actions (app.rs), the block
-                editor (editor/), screens (ui/)
+                editor (editor/), screens (ui/), asking Claude or Gemini (ai.rs)
 scripts/
   bundle-macos.sh   builds Notes.app (the icon is drawn by the app itself) and note-server
   wifi.sh           runs the app with its hosted server open to the local network
@@ -289,6 +319,7 @@ scripts/
 - **Page bodies** are Yjs documents ([yrs](https://github.com/y-crdt/y-crdt)). All blocks live in one map keyed by block id; each block stores its type, parent, a fractional sort key, its text (a `Y.Text` whose formatting attributes are the marks) and its properties. Moving a block only rewrites its parent and key, so a concurrent move and edit both survive.
 - **Live sync.** One WebSocket per session. Subscribing to a page exchanges state vectors, so each side sends exactly what the other lacks; edits are then relayed as Yjs updates. The server keeps open pages in memory, saves them every second, and derives search text and `[[link]]` rows from them. Change notices ("pages changed", "calendar changed"…) on the same socket keep sidebars and views fresh. Offline edits are kept and sent when the connection returns.
 - **Access.** The access rules (who may view, edit or share which page) live in `note_core::tree`. The server applies them on every request and subscription, and re-checks open pages as soon as a share changes.
+- **AI** (`note-app/src/ai.rs`) calls the providers from the app itself, never through a note-server: Claude's Messages API over HTTP (Rust has no official SDK; Sonnet requests opt into `fallbacks: "default"`, so a request its safeguards decline is answered by Anthropic's recommended fallback model), and Gemini's `generateContent`. Keys come from the environment or `.env` files (the app's data folder, the working folder, the executable's folder and those above it); `ANTHROPIC_BASE_URL` and `GEMINI_BASE_URL` point the calls elsewhere, as `tests/ai_screens.rs` does with a stand-in server. Usage and settings are kept in the app's preferences; the keys never are.
 - **Import** (`note_core::import`) turns the uploaded files into a plan — pages, assets, events, health rows and warnings — without touching the database. The server (`import_api.rs`) then writes the plan in one transaction, skipping events and health rows that already exist.
 
 <a name="vault-internals"></a>
