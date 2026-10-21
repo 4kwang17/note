@@ -1,6 +1,6 @@
 //! The gallery after Health: the pictures and videos in the GALLERY folder as tiles, filtered
 //! by kind, picking up files added to the folder; a picture opens large and ← / → step
-//! through them: `cargo test -p note-app --test gallery -- --nocapture` (screenshots go to
+//! through them; files renamed from a tile's menu or the large view: `cargo test -p note-app --test gallery -- --nocapture` (screenshots go to
 //! target/tmp/screens; NOTES_SCREENS=dir overrides).
 
 use std::io::Cursor;
@@ -126,6 +126,57 @@ fn the_gallery_shows_the_gallery_folder() {
     h.key_press(Key::Escape);
     h.run_steps(3);
     assert_eq!(h.state().state.ui.gallery.viewing(), None);
+
+    // Renamed from a tile's menu: the name typed over, the extension kept, the file renamed.
+    let renaming = |h: &Harness<'_, NotesApp>| h.state().state.ui.gallery.renaming().map(|(p, e)| (p.to_owned(), e.map(str::to_owned)));
+    h.get_by_label("fern.png").click_secondary();
+    h.run_steps(3);
+    h.get_by_label("Rename").click();
+    h.run_steps(4);
+    assert_eq!(renaming(&h), Some((path("fern.png"), None)));
+    h.event(egui::Event::Text("leaf".into()));
+    h.run_steps(2);
+    shot(&mut h, "gallery-rename-tile");
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert_eq!(renaming(&h), None);
+    assert!(path("leaf.png").exists() && !path("fern.png").exists());
+    assert_eq!(names(&h.state().state), ["leaf.png", "clip.mp4", "Garden/tulips.png", "sunset.png"], "in its place");
+
+    // From the large view (F2): a name it can't have is refused and Esc gives up, then a good one.
+    h.get_by_label("Garden/tulips.png").click();
+    h.run_steps(3);
+    h.key_press(Key::F2);
+    h.run_steps(4);
+    h.event(egui::Event::Text("tulips?".into()));
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    h.run_steps(4);
+    assert_eq!(renaming(&h), Some((path("Garden/tulips.png"), Some("A name can't have ? in it".to_owned()))));
+    shot(&mut h, "gallery-rename");
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert_eq!(renaming(&h), None);
+    assert_eq!(h.state().state.ui.gallery.viewing(), Some(path("Garden/tulips.png").as_path()), "Esc only gave up the name");
+    assert!(path("Garden/tulips.png").exists());
+    h.key_press(Key::F2);
+    h.run_steps(4);
+    h.event(egui::Event::Text("tulip field".into()));
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert!(path("Garden/tulip field.png").exists() && !path("Garden/tulips.png").exists());
+    assert_eq!(h.state().state.ui.gallery.viewing(), Some(path("Garden/tulip field.png").as_path()), "still open large");
+    // The next reading of the folder agrees.
+    let until = Instant::now() + Duration::from_millis(2600);
+    while Instant::now() < until {
+        h.step();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(names(&h.state().state), ["leaf.png", "clip.mp4", "Garden/tulip field.png", "sunset.png"]);
+    assert_eq!(h.state().state.ui.gallery.viewing(), Some(path("Garden/tulip field.png").as_path()));
+    h.key_press(Key::Escape);
+    h.run_steps(3);
 
     // A picture taken out of the folder goes from the gallery.
     std::fs::remove_file(path("sunset.png")).unwrap();

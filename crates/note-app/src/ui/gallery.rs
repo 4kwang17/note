@@ -1,15 +1,17 @@
 //! The gallery: the pictures and videos in the `GALLERY` folder (in the Notes folder, see
 //! [`crate::open_with::gallery_dir`]) as a grid of tiles, newest first. The folder is read
 //! again every few seconds while the view is open. A picture opens large (←/→ step through
-//! them, Esc closes); a video opens in the computer's own player (egui can't play one).
+//! them, Esc closes); a video opens in the computer's own player (egui can't play one). A file
+//! can be renamed from its tile's menu or from the large view (F2).
 
+use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use egui::load::TexturePoll;
-use egui::{Align, Align2, Color32, CornerRadius, Key, Layout, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, Ui, Vec2, WidgetInfo, WidgetType, pos2, vec2};
+use egui::{Align, Align2, Color32, CornerRadius, Key, Layout, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, TextEdit, Ui, Vec2, WidgetInfo, WidgetType, pos2, vec2};
 use egui_material_icons::icons::*;
 use note_core::api::is_video_name;
 
@@ -31,6 +33,8 @@ const RESCAN: Duration = Duration::from_secs(2);
 /// How deep into folders inside the gallery folder files are looked for.
 const MAX_DEPTH: usize = 4;
 const PICTURES: [&str; 6] = ["png", "jpg", "jpeg", "gif", "webp", "bmp"];
+/// Characters a file name can't have (on Windows; the others allow more).
+const NOT_IN_NAMES: [char; 9] = ['/', '\\', ':', '*', '?', '"', '<', '>', '|'];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
@@ -88,6 +92,20 @@ pub struct GalleryState {
     viewing: Option<PathBuf>,
     /// Pictures read from disk, with the time they were changed when read.
     pictures: HashMap<PathBuf, (SystemTime, ImageState)>,
+    renaming: Option<Renaming>,
+    /// Counts renames, so a reading of the folder started before one isn't taken.
+    renames: u64,
+}
+
+/// A file being renamed.
+struct Renaming {
+    path: PathBuf,
+    /// The new name, without the extension (which stays).
+    stem: String,
+    /// Why the last try failed.
+    error: Option<String>,
+    /// Just started: the name gets selected, to be typed over.
+    fresh: bool,
 }
 
 impl GalleryState {
@@ -107,6 +125,30 @@ impl GalleryState {
     /// The picture open large.
     pub fn viewing(&self) -> Option<&Path> {
         self.viewing.as_deref()
+    }
+
+    /// The file being renamed, and why the last try failed.
+    pub fn renaming(&self) -> Option<(&Path, Option<&str>)> {
+        self.renaming.as_ref().map(|r| (r.path.as_path(), r.error.as_deref()))
+    }
+
+    /// A file got a new name: it keeps its place, picture and large view.
+    fn moved(&mut self, from: &Path, to: PathBuf) {
+        let file = to.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+        if let Some(item) = self.items.iter_mut().find(|m| m.path == from) {
+            item.name = match item.name.rsplit_once('/') {
+                Some((dir, _)) => format!("{dir}/{file}"),
+                None => file,
+            };
+            item.path = to.clone();
+        }
+        self.items.sort_by(newest_first);
+        if let Some(picture) = self.pictures.remove(from) {
+            self.pictures.insert(to.clone(), picture);
+        }
+        if self.viewing.as_deref() == Some(from) {
+            self.viewing = Some(to);
+        }
     }
 
     fn shown(&self) -> Vec<&Item> {
@@ -145,8 +187,42 @@ pub fn scan(dir: &Path) -> Vec<Item> {
     }
     let mut out = Vec::new();
     walk(dir, dir, 0, &mut out);
-    out.sort_by(|a, b| b.modified.cmp(&a.modified).then_with(|| a.name.cmp(&b.name)));
+    out.sort_by(newest_first);
     out
+}
+
+fn newest_first(a: &Item, b: &Item) -> Ordering {
+    b.modified.cmp(&a.modified).then_with(|| a.name.cmp(&b.name))
+}
+
+/// Renames the file at `path` to `stem` and its extension, in the same folder, and gives its
+/// new path. A name that would hide it (a leading dot) or take another file's is refused.
+pub fn rename(path: &Path, stem: &str) -> Result<PathBuf, String> {
+    // Windows drops dots and spaces at the end of a name.
+    let stem = stem.trim().trim_end_matches(['.', ' ']);
+    if stem.is_empty() {
+        return Err("Type a name".into());
+    }
+    if stem.starts_with('.') {
+        return Err("A name can't start with a dot".into());
+    }
+    if let Some(c) = stem.chars().find(|c| NOT_IN_NAMES.contains(c) || c.is_control()) {
+        return Err(format!("A name can't have {c} in it"));
+    }
+    let file = match path.extension() {
+        Some(ext) => format!("{stem}.{}", ext.to_string_lossy()),
+        None => stem.to_owned(),
+    };
+    let to = path.with_file_name(&file);
+    if to == path {
+        return Ok(to);
+    }
+    // Another file has that name, unless it is this one under other capitals.
+    if to.exists() && std::fs::canonicalize(&to).ok() != std::fs::canonicalize(path).ok() {
+        return Err(format!("There's already a file called {file}"));
+    }
+    std::fs::rename(path, &to).map_err(|e| format!("Couldn't rename it: {e}"))?;
+    Ok(to)
 }
 
 enum Act {
@@ -155,6 +231,9 @@ enum Act {
     Close,
     Open(PathBuf),
     ShowFolder(PathBuf),
+    Rename(PathBuf),
+    FinishRename,
+    StopRenaming,
 }
 
 pub fn show(ui: &mut Ui, st: &mut State) {
@@ -195,13 +274,20 @@ fn refresh(st: &mut State) {
         return;
     }
     g.scanning = true;
-    let dir = gallery_dir();
-    st.net.spawn(async move { tokio::task::spawn_blocking(move || scan(&dir)).await.unwrap_or_default() }, |st, items| {
+    let (dir, renames) = (gallery_dir(), g.renames);
+    st.net.spawn(async move { tokio::task::spawn_blocking(move || scan(&dir)).await.unwrap_or_default() }, move |st, items| {
         let g = &mut st.ui.gallery;
         g.scanning = false;
+        // A file was renamed meanwhile: the folder is read again.
+        if g.renames != renames {
+            return;
+        }
         g.scanned = Some(Instant::now());
         if g.viewing.as_ref().is_some_and(|v| !items.iter().any(|m| m.path == *v)) {
             g.viewing = None;
+        }
+        if g.renaming.as_ref().is_some_and(|r| !items.iter().any(|m| m.path == r.path)) {
+            g.renaming = None;
         }
         // Forget pictures that went from the folder.
         g.pictures.retain(|path, _| items.iter().any(|m| m.path == *path));
@@ -222,6 +308,53 @@ fn apply(st: &mut State, act: Act) {
             }
             reveal(&dir);
         }
+        Act::Rename(path) => {
+            let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            st.ui.gallery.renaming = Some(Renaming { path, stem, error: None, fresh: true });
+        }
+        Act::FinishRename => {
+            let g = &mut st.ui.gallery;
+            let Some(r) = g.renaming.take() else { return };
+            match rename(&r.path, &r.stem) {
+                Ok(to) => {
+                    g.renames += 1;
+                    if to != r.path {
+                        g.moved(&r.path, to);
+                    }
+                }
+                // Kept open, to put it right or give up with Esc.
+                Err(error) => g.renaming = Some(Renaming { error: Some(error), ..r }),
+            }
+        }
+        Act::StopRenaming => st.ui.gallery.renaming = None,
+    }
+}
+
+/// The field for a file's new name: Enter or clicking elsewhere renames it, Esc gives up.
+fn name_field(ui: &mut Ui, r: &mut Renaming, width: f32, acts: &mut Vec<Act>) {
+    let id = egui::Id::new("gallery-rename");
+    let te = ui.add(TextEdit::singleline(&mut r.stem).id(id).font(font(13.5)).desired_width(width).margin(egui::Margin::symmetric(4, 2)));
+    if te.lost_focus() {
+        acts.push(if ui.input(|i| i.key_pressed(Key::Escape)) { Act::StopRenaming } else { Act::FinishRename });
+    } else if !te.has_focus() {
+        te.request_focus();
+        if std::mem::take(&mut r.fresh)
+            && let Some(mut state) = egui::text_edit::TextEditState::load(ui.ctx(), id)
+        {
+            state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(r.stem.chars().count()))));
+            state.store(ui.ctx(), id);
+        }
+    }
+}
+
+/// The extension after the name field, and why the last try failed.
+fn name_field_end(ui: &mut Ui, path: &Path, error: Option<&str>, color: Color32) {
+    if let Some(ext) = path.extension() {
+        ui.label(RichText::new(format!(".{}", ext.to_string_lossy())).font(font(13.5)).color(color));
+    }
+    if let Some(error) = error {
+        ui.add_space(10.0);
+        ui.label(RichText::new(error).font(font(12.5)).color(Color32::from_rgb(255, 150, 150)));
     }
 }
 
@@ -335,6 +468,8 @@ fn tile(ui: &mut Ui, st: &mut State, item: &Item, rect: Rect, acts: &mut Vec<Act
     let p = st.palette;
     let resp = ui.interact(rect, egui::Id::new(("gallery-tile", &item.path)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
     resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, &item.name));
+    // Renamed here unless it's open large.
+    let renaming = st.ui.gallery.viewing.is_none() && st.ui.gallery.renaming.as_ref().is_some_and(|r| r.path == item.path);
     let radius = CornerRadius::same(6);
     match item.kind {
         Kind::Image => {
@@ -350,7 +485,7 @@ fn tile(ui: &mut Ui, st: &mut State, item: &Item, rect: Rect, acts: &mut Vec<Act
                     egui::Spinner::new().paint_at(ui, Rect::from_center_size(rect.center(), Vec2::splat(20.0)));
                 }
             }
-            if resp.hovered() {
+            if resp.hovered() && !renaming {
                 caption(ui, rect, &item.name);
             }
             if resp.clicked() {
@@ -362,7 +497,9 @@ fn tile(ui: &mut Ui, st: &mut State, item: &Item, rect: Rect, acts: &mut Vec<Act
             ui.painter().rect_filled(rect, radius, fill);
             let play = if resp.hovered() { Color32::WHITE } else { Color32::from_gray(210) };
             ui.painter().text(rect.center() - vec2(0.0, 8.0), Align2::CENTER_CENTER, ICON_PLAY_CIRCLE.codepoint, egui::FontId::new(48.0, ICON_PLAY_CIRCLE.font_family()), play);
-            caption(ui, rect, &item.name);
+            if !renaming {
+                caption(ui, rect, &item.name);
+            }
             if resp.clicked() {
                 acts.push(Act::Open(item.path.clone()));
             }
@@ -371,6 +508,35 @@ fn tile(ui: &mut Ui, st: &mut State, item: &Item, rect: Rect, acts: &mut Vec<Act
     if resp.hovered() {
         ui.painter().rect_stroke(rect, radius, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
     }
+    if renaming && let Some(r) = st.ui.gallery.renaming.as_mut() {
+        // The field across the foot of the tile, why it failed above it.
+        let band = Rect::from_min_max(pos2(rect.left(), rect.bottom() - if r.error.is_some() { 52.0 } else { 34.0 }), rect.max);
+        ui.painter().rect_filled(band, CornerRadius { nw: 0, ne: 0, sw: 6, se: 6 }, Color32::from_black_alpha(170));
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(band.shrink(5.0)).layout(Layout::bottom_up(Align::Min)));
+        let ext = item.path.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+        child.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            let width = ui.available_width() - ui.painter().layout_no_wrap(ext, font(13.5), Color32::WHITE).size().x - 4.0;
+            name_field(ui, r, width.max(40.0), acts);
+            name_field_end(ui, &item.path, None, Color32::WHITE);
+        });
+        if let Some(error) = &r.error {
+            child.label(RichText::new(error).font(font(12.0)).color(Color32::from_rgb(255, 150, 150)));
+        }
+    }
+    resp.context_menu(|ui| {
+        ui.set_min_width(160.0);
+        if ui.button("Rename").clicked() {
+            acts.push(Act::Rename(item.path.clone()));
+            ui.close();
+        }
+        if ui.button("Show in folder").clicked() {
+            if let Some(dir) = item.path.parent() {
+                acts.push(Act::ShowFolder(dir.to_owned()));
+            }
+            ui.close();
+        }
+    });
     resp.on_hover_text(match item.kind {
         Kind::Image => item.name.clone(),
         Kind::Video => format!("{}\nClick to play", item.name),
@@ -446,8 +612,16 @@ fn viewer(ui: &mut Ui, st: &mut State, acts: &mut Vec<Act>) {
     };
     let item = pictures[at].clone();
     let (prev, next) = (at.checked_sub(1).map(|k| pictures[k].path.clone()), pictures.get(at + 1).map(|m| m.path.clone()));
-    let (esc, left, right) = ui.input_mut(|i| (i.consume_key(egui::Modifiers::NONE, Key::Escape), i.consume_key(egui::Modifiers::NONE, Key::ArrowLeft), i.consume_key(egui::Modifiers::NONE, Key::ArrowRight)));
-    if esc {
+    // While a name is being typed, the keys are the field's.
+    let renaming = st.ui.gallery.renaming.as_ref().is_some_and(|r| r.path == item.path);
+    let (esc, left, right, f2) = if renaming {
+        (false, false, false, false)
+    } else {
+        ui.input_mut(|i| (i.consume_key(egui::Modifiers::NONE, Key::Escape), i.consume_key(egui::Modifiers::NONE, Key::ArrowLeft), i.consume_key(egui::Modifiers::NONE, Key::ArrowRight), i.consume_key(egui::Modifiers::NONE, Key::F2)))
+    };
+    if f2 {
+        acts.push(Act::Rename(item.path.clone()));
+    } else if esc {
         acts.push(Act::Close);
     } else if let Some(to) = prev.clone().filter(|_| left) {
         acts.push(Act::View(to));
@@ -477,14 +651,29 @@ fn viewer(ui: &mut Ui, st: &mut State, acts: &mut Vec<Act>) {
             None => egui::Spinner::new().color(Color32::WHITE).paint_at(ui, Rect::from_center_size(room.center(), Vec2::splat(28.0))),
         }
 
-        // The top bar: the name, then "Show in folder" and ✕.
+        // The top bar: the name (or the field to rename it), then "Rename", "Show in folder" and ✕.
         let bar = Rect::from_min_max(screen.min + vec2(20.0, 12.0), pos2(screen.right() - 20.0, screen.top() + 52.0));
         let mut top = ui.new_child(egui::UiBuilder::new().max_rect(bar).layout(Layout::left_to_right(Align::Center)));
-        top.label(RichText::new(&item.name).font(bold(15.0)).color(Color32::WHITE));
+        match st.ui.gallery.renaming.as_mut().filter(|_| renaming) {
+            Some(r) => {
+                top.spacing_mut().item_spacing.x = 2.0;
+                if let Some((dir, _)) = item.name.rsplit_once('/') {
+                    top.label(RichText::new(format!("{dir}/")).font(font(13.5)).color(Color32::from_gray(190)));
+                }
+                name_field(&mut top, r, 280.0, acts);
+                name_field_end(&mut top, &item.path, r.error.as_deref(), Color32::from_gray(190));
+            }
+            None => {
+                top.label(RichText::new(&item.name).font(bold(15.0)).color(Color32::WHITE));
+            }
+        }
         top.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             if dark_button(ui, ICON_CLOSE.codepoint, "Close  Esc").clicked() {
                 acts.push(Act::Close);
+            }
+            if !renaming && dark_button(ui, &format!("{}  Rename", ICON_EDIT.codepoint), "Give this picture another name  F2").clicked() {
+                acts.push(Act::Rename(item.path.clone()));
             }
             if dark_button(ui, &format!("{}  Show in folder", ICON_FOLDER_OPEN.codepoint), "The folder holding this picture").clicked()
                 && let Some(dir) = item.path.parent()
@@ -541,6 +730,37 @@ mod tests {
         let got: Vec<(&str, Kind)> = items.iter().map(|m| (m.name.as_str(), m.kind)).collect();
         assert_eq!(got, [("Trip/new.JPG", Kind::Image), ("clip.mp4", Kind::Video), ("old.png", Kind::Image)]);
         assert!(scan(&dir.path().join("missing")).is_empty(), "no folder, no files");
+    }
+
+    #[test]
+    fn renaming_keeps_the_extension_and_the_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let put = |rel: &str| {
+            let path = dir.path().join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, rel).unwrap();
+            path
+        };
+        let tulips = put("Garden/tulips.PNG");
+        put("Garden/rose.PNG");
+        let to = rename(&tulips, "  spring tulips. ").unwrap();
+        assert_eq!(to, dir.path().join("Garden/spring tulips.PNG"));
+        assert_eq!(std::fs::read_to_string(&to).unwrap(), "Garden/tulips.PNG", "the same file");
+        assert!(!tulips.exists());
+        assert_eq!(rename(&to, "spring tulips").unwrap(), to, "the same name: nothing to do");
+        // Only the capitals changed: allowed, though the old name finds the file on some systems.
+        let caps = rename(&to, "Spring Tulips").unwrap();
+        assert_eq!(caps.file_name().unwrap(), "Spring Tulips.PNG");
+        let names: Vec<String> = scan(dir.path()).into_iter().map(|m| m.name).collect();
+        assert!(names.contains(&"Garden/Spring Tulips.PNG".to_owned()) && !names.contains(&"Garden/spring tulips.PNG".to_owned()), "{names:?}");
+
+        assert_eq!(rename(&caps, "rose").unwrap_err(), "There's already a file called rose.PNG");
+        assert_eq!(std::fs::read_to_string(dir.path().join("Garden/rose.PNG")).unwrap(), "Garden/rose.PNG", "not overwritten");
+        assert_eq!(rename(&caps, "  ").unwrap_err(), "Type a name");
+        assert_eq!(rename(&caps, ".secret").unwrap_err(), "A name can't start with a dot");
+        assert_eq!(rename(&caps, "a/b").unwrap_err(), "A name can't have / in it");
+        assert_eq!(rename(&caps, "what?").unwrap_err(), "A name can't have ? in it");
+        assert!(caps.exists(), "refused names leave it as it was");
     }
 
     #[test]
