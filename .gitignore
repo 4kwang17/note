@@ -10,5 +10,5 @@
 # Pictures and videos the Gallery shows (GALLERY/ in the Notes folder).
 /GALLERY/
 
-# API keys for asking AI (see .env.example).
+# API keys for asking AI (ANTHROPIC_API_KEY, GEMINI_API_KEY; see the guides).
 .env
