@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-Notes: a desktop notes app in Rust (pages inside pages, block editor, calendar, health log, link graph, import/export). Notes live in a vault (a folder of Markdown files) by default, or on a server for live collaboration. User-facing docs: README.md is a short landing page (screenshots, links); the full guides are docs/README.en.md, docs/README.ko.md and docs/README.ja.md, with images in docs/images/.
+Notes: a desktop notes app in Rust (pages inside pages, block editor, calendar, health log, link graph, picture and video gallery, import/export). Notes live in a vault (a folder of Markdown files) by default, or on a server for live collaboration. User-facing docs: README.md is a short landing page (screenshots, links); the full guides are docs/README.en.md, docs/README.ko.md and docs/README.ja.md, with images in docs/images/.
 
 ## Commands
 

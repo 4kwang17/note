@@ -345,6 +345,23 @@ impl State {
         }
     }
 
+    /// Opens a page's file (a video) in the app the computer uses for it, from a copy: Notes
+    /// doesn't play videos itself.
+    pub fn open_in_default_app(&mut self, asset: Id, name: String) {
+        let path = working_copy(asset, &name);
+        let api = self.net.api.clone();
+        self.net.spawn(async move { api.download(&format!("/api/assets/{asset}")).await }, move |st, res| {
+            let data = match res {
+                Ok((data, _)) => data,
+                Err(e) => return st.fail(e),
+            };
+            match path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&path, data)) {
+                Ok(()) => crate::ui::sidebar::reveal(&path),
+                Err(e) => st.error(format!("Couldn't open \u{201c}{name}\u{201d}: {e}")),
+            }
+        });
+    }
+
     /// A working copy was saved: its contents become the page's file.
     fn send_back(&mut self, asset: Id, name: String, data: Vec<u8>) {
         let api = self.net.api.clone();

@@ -23,6 +23,7 @@ pub enum Route {
     Calendar,
     Graph,
     Health,
+    Gallery,
     Settings,
 }
 

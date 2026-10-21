@@ -474,6 +474,32 @@ pub struct Asset {
 /// Largest upload.
 pub const MAX_UPLOAD_BYTES: u64 = 10 * 1024 * 1024;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MediaKind {
+    Image,
+    Video,
+}
+
+/// A picture (image block) or video (file block of a video file) on a page, as the gallery
+/// lists them.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MediaItem {
+    pub asset: Id,
+    pub page_id: Id,
+    pub block_id: String,
+    pub file_name: String,
+    pub kind: MediaKind,
+    pub size: u64,
+    pub created_at: DateTime<Utc>,
+}
+
+/// Whether a file is a video, by its name.
+pub fn is_video_name(name: &str) -> bool {
+    const VIDEO: [&str; 11] = ["mp4", "m4v", "mov", "webm", "mkv", "avi", "wmv", "mpg", "mpeg", "3gp", "ogv"];
+    name.rsplit_once('.').is_some_and(|(_, ext)| VIDEO.contains(&ext.to_lowercase().as_str()))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ExportScope {
@@ -991,6 +1017,12 @@ mod tests {
         let u: UpdatePage = serde_json::from_str(r#"{"title": "x"}"#).unwrap();
         assert_eq!(u.icon, None);
         assert_eq!(serde_json::to_string(&UpdatePage { title: None, icon: None }).unwrap(), r#"{"title":null}"#);
+    }
+
+    #[test]
+    fn videos_are_known_by_their_extension() {
+        assert!(is_video_name("clip.mp4") && is_video_name("Trip.MOV") && is_video_name("a.b.webm"));
+        assert!(!is_video_name("photo.png") && !is_video_name("mp4") && !is_video_name("notes.mp4.txt"));
     }
 
     #[test]

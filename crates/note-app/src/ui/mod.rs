@@ -3,6 +3,7 @@
 pub mod ask;
 pub mod calendar;
 pub mod emoji;
+pub mod gallery;
 pub mod graph;
 pub mod health;
 pub mod icons;
@@ -45,6 +46,7 @@ pub struct UiState {
     pub calendar: calendar::CalendarState,
     pub graph: graph::GraphState,
     pub health: health::HealthState,
+    pub gallery: gallery::GalleryState,
     pub settings: settings::SettingsState,
     /// The Ask AI panel beside pages.
     pub ask: ask::AskPanel,
@@ -64,6 +66,7 @@ impl UiState {
         self.calendar = calendar::CalendarState::default();
         self.graph = graph::GraphState::default();
         self.health = health::HealthState::default();
+        self.gallery = gallery::GalleryState::default();
         self.settings = settings::SettingsState::default();
         self.backlinks.clear();
         self.search = None;
@@ -72,8 +75,12 @@ impl UiState {
         }
     }
 
-    pub fn on_route_change(&mut self, _route: &Route) {
+    pub fn on_route_change(&mut self, route: &Route) {
         self.search = None;
+        // Pages may have changed since it was last open.
+        if *route == Route::Gallery {
+            self.gallery.invalidate();
+        }
     }
 
     /// Marks data a server notice says changed.
@@ -100,6 +107,7 @@ impl UiState {
         self.health.invalidate();
         self.health.invalidate_foods();
         self.graph.invalidate();
+        self.gallery.invalidate();
         self.settings.invalidate();
         self.backlinks.clear();
     }
@@ -136,6 +144,7 @@ fn window_title(ui: &Ui, st: &State) {
         Route::Calendar => "Calendar — Notes".into(),
         Route::Graph => "Graph — Notes".into(),
         Route::Health => "Health — Notes".into(),
+        Route::Gallery => "Gallery — Notes".into(),
         Route::Settings => "Settings — Notes".into(),
         Route::Home => "Notes".into(),
     };
@@ -174,6 +183,7 @@ fn shell(ui: &mut Ui, st: &mut State) {
         Route::Calendar => calendar::show(ui, st),
         Route::Graph => graph::show(ui, st),
         Route::Health => health::show(ui, st),
+        Route::Gallery => gallery::show(ui, st),
         Route::Settings => settings::show(ui, st),
         Route::Home => home(ui, st),
     });
