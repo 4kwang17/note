@@ -44,6 +44,10 @@ iana-time-zone = "0.1"
 # Unpacking the programs that open attached files (open_with.rs).
 zip = { version = "8.6", default-features = false, features = ["deflate"] }
 
+# The Webpage view: the system's web view (WebView2, WKWebView) laid over the window.
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+wry = "0.57"
+
 # build.rs: the exe's icon on Windows.
 [target.'cfg(windows)'.build-dependencies]
 image = { version = "0.25", default-features = false, features = ["png", "ico"] }

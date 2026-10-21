@@ -115,6 +115,21 @@ pub fn gallery_dir() -> PathBuf {
     notes_folder(&exe_dir()).join("GALLERY")
 }
 
+/// The study site the Webpage view shows (the folder holding its `serve.py`): `study-site/`
+/// in the Notes folder (as for [`programs_dir`]) or beside it, or a `study-site/` inside that.
+/// `NOTES_STUDY_SITE` names another folder.
+pub fn study_site_dir() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os("NOTES_STUDY_SITE") {
+        return Some(PathBuf::from(dir)).filter(|d| d.join("serve.py").is_file());
+    }
+    let notes = notes_folder(&exe_dir());
+    [Some(notes.as_path()), notes.parent()]
+        .into_iter()
+        .flatten()
+        .flat_map(|d| [d.join("study-site"), d.join("study-site").join("study-site")])
+        .find(|d| d.join("serve.py").is_file())
+}
+
 fn exe_dir() -> PathBuf {
     std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)).unwrap_or_else(|| PathBuf::from("."))
 }

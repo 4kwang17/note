@@ -24,6 +24,7 @@ pub enum Route {
     Graph,
     Health,
     Gallery,
+    Webpage,
     Settings,
 }
 
@@ -1224,6 +1225,7 @@ impl State {
     pub fn shutdown(&mut self) {
         self.settle();
         self.prefs.save();
+        self.ui.webpage.stop_server();
         self.stop_local();
     }
 
@@ -1279,8 +1281,9 @@ impl eframe::App for NotesApp {
         self.state.tick();
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         ui::show(ui, &mut self.state);
+        ui::webpage::place(&mut self.state, frame);
     }
 
     fn on_exit(&mut self) {
