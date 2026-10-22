@@ -10,6 +10,7 @@ pub mod health;
 pub mod icons;
 pub mod import;
 pub mod math;
+pub mod quiz;
 pub mod position;
 pub mod rich;
 pub mod tree;

@@ -327,6 +327,13 @@ fn block_line(b: &Block, number: usize) -> Option<(String, String)> {
             (out, String::new())
         }
         BlockType::Code => (fenced(b.text.as_str(), &b.props.language), String::new()),
+        // The question as the study site writes it, in a fence other apps show as text.
+        BlockType::Quiz => {
+            if b.text.as_str().trim().is_empty() {
+                return None;
+            }
+            (fenced(b.text.as_str(), "quiz"), String::new())
+        }
         BlockType::Equation => {
             if b.text.as_str().trim().is_empty() {
                 return None;
@@ -521,6 +528,17 @@ mod tests {
             vec![RichText::plain("1"), RichText::plain("")],
         ];
         assert_eq!(blocks_to_markdown(&[t]), "| a | b\\|c |\n| --- | --- |\n| 1 |  |\n");
+    }
+
+    #[test]
+    fn quizzes_are_quiz_fences_and_read_back() {
+        let src = "[mcq]\nWhat does this print?\n\n```python\nprint(2)\n```\n\n- [ ] one\n- [x] two\n\nExplanation: Two, as written.";
+        let md = blocks_to_markdown(&[block(BlockType::Quiz, src)]);
+        assert_eq!(md, format!("````quiz\n{src}\n````\n"));
+        let back = crate::doc::parse::markdown_to_blocks(&md);
+        assert_eq!(back.len(), 1);
+        assert_eq!((back[0].kind, back[0].text.as_str()), (BlockType::Quiz, src));
+        assert_eq!(blocks_to_markdown(&[block(BlockType::Quiz, " ")]), "", "an empty quiz writes nothing");
     }
 
     #[test]

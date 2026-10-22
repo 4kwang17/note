@@ -1,4 +1,4 @@
-//! The Webpage view: the study site (`study-site/`, served on this computer at
+//! The Webpage view: a generated webpage in `WEBPAGE/`, now the study site (served on this computer at
 //! http://localhost:8080/) shown inside the window by the system's web view (WebView2 on
 //! Windows, WKWebView on macOS), laid over the main area. When nothing answers there, Notes
 //! starts the site's `serve.py` (found by [`crate::open_with::study_site_dir`]) and stops it
@@ -143,7 +143,7 @@ pub fn show(ui: &mut Ui, st: &mut State) {
     let hint = match (&w.problem, study_site_dir()) {
         (Some(problem), _) => problem.clone(),
         (None, Some(_)) if w.server.is_some() => "The study site's server was started but doesn't answer yet.".into(),
-        (None, _) => "Start the study site (python serve.py in study-site/) to see it here.".into(),
+        (None, _) => "Start the study site (python serve.py in WEBPAGE/study-site/) to see it here.".into(),
     };
     ui.label(RichText::new(hint).size(13.0).color(p.muted));
     ui.add_space(8.0);
@@ -207,7 +207,8 @@ impl WebpageState {
         }
         let errors = std::fs::File::create(&log).map(Stdio::from).unwrap_or_else(|_| Stdio::null());
         let mut cmd = Command::new(PYTHON);
-        cmd.args(["serve.py", "--host", "127.0.0.1", "--port", &port.to_string(), "--no-qr"]).current_dir(&dir).stdin(Stdio::null()).stdout(Stdio::null()).stderr(errors);
+        // The site's character voices are Notes' voice server; it starts it when Notes hasn't.
+        cmd.args(["serve.py", "--host", "127.0.0.1", "--port", &port.to_string(), "--no-qr"]).env("NOTES_VOICE_DIR", crate::open_with::voice_dir()).current_dir(&dir).stdin(Stdio::null()).stdout(Stdio::null()).stderr(errors);
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;

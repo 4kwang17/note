@@ -257,9 +257,54 @@ pub fn latex_to_unicode(latex: &str) -> String {
     tidy.trim().to_owned()
 }
 
+/// What each character of a LaTeX expression shows as when the expression is drawn as
+/// readable Unicode over its own source (so a caret in the source still lines up): one entry
+/// per character, `None` for one that shows nothing. Each command, script or group shows its
+/// Unicode (as [`latex_to_unicode`] writes it) on its first characters.
+pub fn latex_by_char(latex: &str) -> Vec<Option<char>> {
+    let mut p = Parser { chars: latex.chars().collect(), pos: 0, _src: latex };
+    let len = p.chars.len();
+    let mut out = Vec::with_capacity(len);
+    while p.pos < len {
+        let start = p.pos;
+        let shown = if p.chars[start..].starts_with(&['\\', '\\']) {
+            p.pos += 2;
+            "; ".to_owned()
+        } else {
+            p.token()
+        };
+        p.pos = p.pos.clamp(start + 1, len);
+        let mut shown = shown.chars();
+        out.extend((start..p.pos).map(|_| shown.next()));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::latex_to_unicode as u;
+
+    /// What [`super::latex_by_char`] shows, and that it has an entry per character.
+    fn shown(latex: &str) -> String {
+        let by_char = super::latex_by_char(latex);
+        assert_eq!(by_char.len(), latex.chars().count(), "{latex}");
+        by_char.into_iter().flatten().collect()
+    }
+
+    #[test]
+    fn by_char_shows_the_unicode_over_the_source() {
+        assert_eq!(shown("\\{A,E\\}"), "{A,E}");
+        assert_eq!(shown("d(\\{A,E\\},\\{B,C\\})=\\min(6,9)=6"), "d({A,E},{B,C})=min(6,9)=6");
+        assert_eq!(shown("\\max(6,9)=9"), "max(6,9)=9");
+        assert_eq!(shown("E = mc^2"), "E = mc²");
+        assert_eq!(shown("\\sum_{i=1}^n a_i"), "∑ᵢ₌₁ⁿ aᵢ");
+        assert_eq!(shown("\\frac{a+b}{2}"), "(a+b)⁄2");
+        assert_eq!(shown("\\alpha \\le \\beta"), "α ≤ β");
+        assert_eq!(shown("a \\\\ b"), "a ;  b");
+        for s in ["\\", "{", "}", "^", "_", "\\frac{", "\\sqrt[", "x^{", "\\begin{", "a_", "é\\to"] {
+            let _ = shown(s);
+        }
+    }
 
     #[test]
     fn common_expressions() {

@@ -357,6 +357,10 @@ impl Builder {
                     if text.ends_with('\n') {
                         text.pop();
                     }
+                    if lang == "quiz" {
+                        self.push_block(NewBlock::new(BlockType::Quiz).with_text(RichText::plain(&text)));
+                        return;
+                    }
                     let props = BlockProps { language: lang, ..Default::default() };
                     self.push_block(NewBlock::new(BlockType::Code).with_text(RichText::plain(&text)).with_props(props));
                 }

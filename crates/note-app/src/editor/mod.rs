@@ -9,6 +9,7 @@
 pub mod buffer;
 pub mod layout;
 pub mod math;
+pub mod quiz;
 pub mod session;
 pub mod view;
 
@@ -56,7 +57,7 @@ pub enum CursorReq {
 #[derive(Clone, Debug)]
 pub enum Cmd {
     Split { id: String, at: usize },
-    /// Shift+Enter in a code block, or Enter at the end of one: a new paragraph after it.
+    /// Enter in a code block or quiz: a new paragraph after it.
     ExitBlock { id: String },
     MergeBackward { id: String },
     MergeForward { id: String },
@@ -190,6 +191,13 @@ pub struct PageEditor {
     copied_pages: Vec<(Id, Id)>,
     /// Toggles shown open (local, like Notion).
     pub open_toggles: HashSet<String>,
+    /// Answers to quiz blocks, by block (local too).
+    pub quizzes: HashMap<String, quiz::QuizState>,
+    /// The sentence being read aloud: its block and range (`None`: the whole block). The
+    /// app sets it every frame; the view highlights it and keeps it in sight.
+    pub reading: Option<(String, Option<std::ops::Range<usize>>)>,
+    /// The sentence last scrolled into sight.
+    ui_reading_shown: Option<(String, Option<std::ops::Range<usize>>)>,
     pub pending_focus: Option<(TextTarget, CursorReq)>,
     /// The focused text and its selection (char offsets), from the last frame.
     pub caret: Option<(TextTarget, usize, usize)>,
@@ -236,6 +244,9 @@ pub struct PageEditor {
     pub(crate) ui_handle_pressed: Option<String>,
     /// The selection the formatting toolbar shows for, and where the toolbar was.
     pub(crate) ui_toolbar: Option<((TextTarget, usize, usize), egui::Rect)>,
+    /// How much narrower than the column the row being drawn is, for the boxes inside boxes
+    /// around it.
+    pub(crate) ui_box_inset: f32,
     pub ai: AiFlags,
     /// The suggestion on show (one at a time).
     pub suggestion: Option<Suggestion>,
@@ -266,6 +277,9 @@ impl PageEditor {
             history_pages: Vec::new(),
             copied_pages: Vec::new(),
             open_toggles: HashSet::new(),
+            quizzes: HashMap::new(),
+            reading: None,
+            ui_reading_shown: None,
             pending_focus: None,
             caret: None,
             caret_fix: None,
@@ -294,6 +308,7 @@ impl PageEditor {
             ui_marquee: None,
             ui_handle_pressed: None,
             ui_toolbar: None,
+            ui_box_inset: 0.0,
             ai: AiFlags::default(),
             suggestion: None,
             next_suggestion: 0,
@@ -590,6 +605,27 @@ impl PageEditor {
                 self.insert_markdown_after(after, &text);
             }
         }
+    }
+
+    /// Types dictated text at `at` (the caret when recording started), with a space between it
+    /// and a word before; at the end of the page when that text is gone.
+    pub fn insert_dictation(&mut self, at: Option<(TextTarget, usize)>, text: &str) {
+        match at.filter(|(t, _)| self.row(&t.block).is_some_and(|r| r.block.kind.has_text())) {
+            Some((target, at)) => {
+                let current = self.text_of(&target);
+                let at = at.min(current.char_len());
+                let before = current.slice(0..at);
+                let space = before.as_str().chars().last().is_some_and(|c| !c.is_whitespace());
+                let with = RichText::plain(&format!("{}{text}", if space { " " } else { "" }));
+                let caret = at + with.char_len();
+                self.cmds.push(Cmd::Replace { target, range: at..at, with, caret: Some(caret) });
+            }
+            None => {
+                let after = self.rows.last().map(|r| r.block.id.clone());
+                self.cmds.push(Cmd::InsertAfter { after, blocks: vec![NewBlock::paragraph(RichText::plain(text))], focus: true });
+            }
+        }
+        self.mark_dirty();
     }
 
     fn insert_markdown_after(&mut self, after: Option<String>, md: &str) {

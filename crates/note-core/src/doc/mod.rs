@@ -10,7 +10,7 @@
 //! | `pos` | fractional sort key among siblings ([`crate::position`]) |
 //! | `text` | `Y.Text` with [`crate::rich::Marks`] as formatting attributes |
 //! | `rows` | tables: `Y.Array` of rows, each a `Y.Array` of `Y.Text` cells |
-//! | props | `level`, `checked`, `language`, `emoji`, `asset`, `url`, `name`, `caption`, `width`, `page`, `header` |
+//! | props | `level`, `checked`, `language`, `emoji`, `color`, `asset`, `url`, `name`, `caption`, `width`, `page`, `header` |
 //!
 //! Keeping blocks flat (parent + position instead of nested arrays) means moving a block
 //! never re-creates it, so a move and a concurrent edit of the same block both survive.
@@ -46,6 +46,7 @@ mod key {
     pub const CHECKED: &str = "checked";
     pub const LANGUAGE: &str = "language";
     pub const EMOJI: &str = "emoji";
+    pub const COLOR: &str = "color";
     pub const ASSET: &str = "asset";
     pub const URL: &str = "url";
     pub const NAME: &str = "name";
@@ -73,10 +74,12 @@ pub enum BlockType {
     Table,
     Equation,
     Subpage,
+    /// A quiz question ([`crate::quiz`]), its text in the study site's format.
+    Quiz,
 }
 
 impl BlockType {
-    pub const ALL: [BlockType; 15] = [
+    pub const ALL: [BlockType; 16] = [
         BlockType::Paragraph,
         BlockType::Heading,
         BlockType::Bullet,
@@ -92,6 +95,7 @@ impl BlockType {
         BlockType::Table,
         BlockType::Equation,
         BlockType::Subpage,
+        BlockType::Quiz,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -111,6 +115,7 @@ impl BlockType {
             BlockType::Table => "table",
             BlockType::Equation => "equation",
             BlockType::Subpage => "subpage",
+            BlockType::Quiz => "quiz",
         }
     }
 
@@ -132,12 +137,13 @@ impl BlockType {
                 | BlockType::Code
                 | BlockType::Callout
                 | BlockType::Equation
+                | BlockType::Quiz
         )
     }
 
     /// Text without formatting, links or page links.
     pub fn is_plain_text(self) -> bool {
-        matches!(self, BlockType::Code | BlockType::Equation)
+        matches!(self, BlockType::Code | BlockType::Equation | BlockType::Quiz)
     }
 
     /// List-like blocks: Enter continues them, and on an empty item it ends the list.
@@ -145,6 +151,11 @@ impl BlockType {
         matches!(self, BlockType::Bullet | BlockType::Numbered | BlockType::Todo | BlockType::Toggle)
     }
 }
+
+/// Callout colours, the study site's box colours.
+pub const CALLOUT_COLORS: [&str; 9] = ["indigo", "rose", "teal", "amber", "red", "slate", "green", "violet", "blue"];
+/// The colour of a callout that names none.
+pub const CALLOUT_DEFAULT: &str = "blue";
 
 /// Block properties; unused ones keep their defaults.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -157,6 +168,10 @@ pub struct BlockProps {
     pub language: String,
     /// Callout emoji.
     pub emoji: String,
+    /// Callout colour by name (`blue`, `indigo`, `red`, `teal`…, see [`CALLOUT_COLORS`]); `""` for
+    /// [`CALLOUT_DEFAULT`].
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub color: String,
     /// Uploaded file (image and file blocks).
     pub asset: String,
     /// External URL (image and file blocks without an upload).
@@ -507,6 +522,7 @@ impl BlockDoc {
                 checked: out_bool(rec.get(txn, key::CHECKED)),
                 language: out_str(rec.get(txn, key::LANGUAGE)).unwrap_or_default(),
                 emoji: out_str(rec.get(txn, key::EMOJI)).unwrap_or_default(),
+                color: out_str(rec.get(txn, key::COLOR)).unwrap_or_default(),
                 asset: out_str(rec.get(txn, key::ASSET)).unwrap_or_default(),
                 url: out_str(rec.get(txn, key::URL)).unwrap_or_default(),
                 name: out_str(rec.get(txn, key::NAME)).unwrap_or_default(),
@@ -628,6 +644,9 @@ impl BlockDoc {
             }
             BlockType::Callout => {
                 rec.insert(txn, key::EMOJI, any_str(if p.emoji.is_empty() { "💡" } else { &p.emoji }));
+                if !p.color.is_empty() {
+                    rec.insert(txn, key::COLOR, any_str(&p.color));
+                }
             }
             BlockType::Image | BlockType::File => {
                 rec.insert(txn, key::ASSET, any_str(&p.asset));
@@ -760,7 +779,7 @@ impl BlockDoc {
         }
     }
 
-    /// Sets a string prop (`language`, `emoji`, `asset`, `url`, `name`, `caption`, `page`).
+    /// Sets a string prop (`language`, `emoji`, `color`, `asset`, `url`, `name`, `caption`, `page`).
     pub fn set_str_prop(&self, txn: &mut TransactionMut, id: &str, prop: &str, value: &str) {
         if let Some(rec) = self.record(txn, id) {
             rec.insert(txn, prop, any_str(value));

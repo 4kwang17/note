@@ -62,6 +62,11 @@ const MATH_FACES: &[Face] = &[
     Face { path: "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", index: 0 },
 ];
 
+/// Geist, the study site's typeface, for the Sharp style (Latin; Hangul falls back to the
+/// system face). SIL Open Font License, see `assets/fonts/Geist-OFL.txt`.
+pub(crate) const GEIST: &[u8] = include_bytes!("../assets/fonts/Geist-Regular.ttf");
+const GEIST_SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/Geist-SemiBold.ttf");
+
 fn load(faces: &[Face]) -> Option<FontData> {
     faces.iter().find_map(|f| {
         let bytes = std::fs::read(f.path).ok()?;
@@ -85,12 +90,21 @@ fn add_emoji(list: &mut Vec<String>) {
 /// egui's fonts plus system fonts with Hangul (and a bold face), maths symbols and current emoji. Falls
 /// back to egui's own fonts where the system has none.
 pub fn fonts() -> FontDefinitions {
+    fonts_for(Style::Notes)
+}
+
+/// [`fonts`] for a style: the Sharp style puts Geist before the system faces.
+pub fn fonts_for(style: Style) -> FontDefinitions {
     let mut defs = FontDefinitions::default();
     let regular = load(REGULAR_FACES);
     let bold_face = load(BOLD_FACES);
     let mono_face = load(MONO_FACES);
 
     let mut prop: Vec<String> = Vec::new();
+    if style == Style::Study {
+        defs.font_data.insert("ui-geist".into(), Arc::new(FontData::from_static(GEIST)));
+        prop.push("ui-geist".into());
+    }
     if let Some(data) = regular {
         defs.font_data.insert("ui-regular".into(), Arc::new(data));
         prop.push("ui-regular".into());
@@ -109,6 +123,10 @@ pub fn fonts() -> FontDefinitions {
     defs.families.insert(FontFamily::Proportional, prop.clone());
 
     let mut bold_list: Vec<String> = Vec::new();
+    if style == Style::Study {
+        defs.font_data.insert("ui-geist-bold".into(), Arc::new(FontData::from_static(GEIST_SEMIBOLD)));
+        bold_list.push("ui-geist-bold".into());
+    }
     if let Some(data) = bold_face {
         defs.font_data.insert("ui-bold".into(), Arc::new(data));
         bold_list.push("ui-bold".into());
@@ -139,6 +157,15 @@ pub enum ThemePref {
     Dark,
 }
 
+/// The app's look as a whole: its own, or the study site's (Geist, neutral greys, an indigo
+/// accent, rounder corners).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Style {
+    #[default]
+    Notes,
+    Study,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Accent {
     #[default]
@@ -148,10 +175,12 @@ pub enum Accent {
     Green,
     Rose,
     Orange,
+    /// The study site's.
+    Indigo,
 }
 
 impl Accent {
-    pub const ALL: [Accent; 6] = [Accent::Neutral, Accent::Blue, Accent::Violet, Accent::Green, Accent::Rose, Accent::Orange];
+    pub const ALL: [Accent; 7] = [Accent::Neutral, Accent::Indigo, Accent::Blue, Accent::Violet, Accent::Green, Accent::Rose, Accent::Orange];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -161,6 +190,7 @@ impl Accent {
             Accent::Green => "Green",
             Accent::Rose => "Rose",
             Accent::Orange => "Orange",
+            Accent::Indigo => "Indigo",
         }
     }
 
@@ -178,6 +208,22 @@ impl Accent {
             Accent::Green => Color32::from_rgb(22, 163, 74),
             Accent::Rose => Color32::from_rgb(225, 29, 72),
             Accent::Orange => Color32::from_rgb(234, 88, 12),
+            Accent::Indigo => {
+                if dark {
+                    Color32::from_rgb(141, 153, 255)
+                } else {
+                    Color32::from_rgb(79, 57, 246)
+                }
+            }
+        }
+    }
+}
+
+impl Style {
+    pub fn label(self) -> &'static str {
+        match self {
+            Style::Notes => "Mute",
+            Style::Study => "Sharp",
         }
     }
 }
@@ -186,6 +232,7 @@ impl Accent {
 #[derive(Clone, Copy, Debug)]
 pub struct Palette {
     pub dark: bool,
+    pub style: Style,
     pub bg: Color32,
     pub sidebar: Color32,
     pub text: Color32,
@@ -206,12 +253,21 @@ pub struct Palette {
 }
 
 impl Palette {
-    pub fn new(dark: bool, accent: Accent) -> Palette {
+    pub fn new(dark: bool, accent: Accent, style: Style) -> Palette {
         let accent_color = accent.color(dark);
         let selection = if accent == Accent::Neutral { Color32::from_rgb(35, 131, 226) } else { accent_color };
+        let p = Palette::notes(dark, accent_color, selection);
+        match style {
+            Style::Notes => p,
+            Style::Study => p.study(),
+        }
+    }
+
+    fn notes(dark: bool, accent_color: Color32, selection: Color32) -> Palette {
         if dark {
             Palette {
                 dark,
+                style: Style::Notes,
                 bg: Color32::from_rgb(25, 25, 25),
                 sidebar: Color32::from_rgb(32, 32, 32),
                 text: Color32::from_rgb(222, 222, 220),
@@ -233,6 +289,7 @@ impl Palette {
         } else {
             Palette {
                 dark,
+                style: Style::Notes,
                 bg: Color32::WHITE,
                 sidebar: Color32::from_rgb(248, 248, 247),
                 text: Color32::from_rgb(40, 40, 38),
@@ -254,9 +311,77 @@ impl Palette {
         }
     }
 
-    /// A named text colour (see `note_core::rich::TEXT_COLORS`).
+    /// The study site's colours: neutral greys (no warm tint), near-black and near-white text,
+    /// inline code in the text colour.
+    fn study(self) -> Palette {
+        let grey = |v: u8| Color32::from_rgb(v, v, v);
+        if self.dark {
+            Palette {
+                style: Style::Study,
+                bg: grey(10),
+                sidebar: grey(16),
+                text: grey(250),
+                muted: grey(171),
+                faint: grey(115),
+                border: grey(36),
+                hover: Color32::from_white_alpha(16),
+                selected: Color32::from_white_alpha(26),
+                link: Accent::Indigo.color(true),
+                code_bg: Color32::from_rgb(20, 20, 22),
+                code_text: grey(250),
+                danger: Color32::from_rgb(255, 100, 103),
+                ..self
+            }
+        } else {
+            Palette {
+                style: Style::Study,
+                bg: Color32::WHITE,
+                sidebar: grey(250),
+                text: grey(10),
+                muted: grey(99),
+                faint: grey(161),
+                border: grey(229),
+                hover: Color32::from_black_alpha(10),
+                selected: Color32::from_black_alpha(18),
+                link: Accent::Indigo.color(false),
+                code_bg: Color32::from_rgb(245, 245, 243),
+                code_text: grey(10),
+                danger: Color32::from_rgb(220, 38, 38),
+                ..self
+            }
+        }
+    }
+
+    /// A callout's colour (see `note_core::doc::CALLOUT_COLORS`): the bar and the tint of its
+    /// box, as the study site draws them. A callout without one (or with an unknown one) is
+    /// [`note_core::doc::CALLOUT_DEFAULT`].
+    pub fn callout_color(&self, name: &str) -> Color32 {
+        let (light, dark) = match name {
+            "indigo" => (0x6366f1, 0xa5b4fc),
+            "rose" => (0xe11d48, 0xfb7185),
+            "teal" => (0x0d9488, 0x2dd4bf),
+            "amber" => (0xd97706, 0xfbbf24),
+            "red" => (0xdc2626, 0xf87171),
+            "slate" => (0x64748b, 0x94a3b8),
+            "green" => (0x16a34a, 0x4ade80),
+            "violet" => (0x7c3aed, 0xc4b5fd),
+            "blue" => (0x2563eb, 0x93c5fd),
+            _ => return self.callout_color(note_core::doc::CALLOUT_DEFAULT),
+        };
+        let [_, r, g, b] = u32::to_be_bytes(if self.dark { dark } else { light });
+        Color32::from_rgb(r, g, b)
+    }
+
+    /// A named text colour (see `note_core::rich::TEXT_COLORS`; the callout colours name the
+    /// study site's box labels).
     pub fn text_color(&self, name: &str) -> Color32 {
         let (light, dark) = match name {
+            "indigo" => ((67, 56, 202), (165, 180, 252)),
+            "rose" => ((190, 18, 60), (251, 113, 133)),
+            "teal" => ((15, 118, 110), (45, 212, 191)),
+            "amber" => ((146, 64, 14), (251, 191, 36)),
+            "slate" => ((71, 85, 105), (148, 163, 184)),
+            "violet" => ((109, 40, 217), (196, 181, 253)),
             "gray" => ((120, 119, 116), (155, 155, 155)),
             "brown" => ((159, 107, 83), (186, 133, 111)),
             "orange" => ((217, 115, 13), (199, 125, 72)),
@@ -319,6 +444,9 @@ pub fn visuals(p: &Palette) -> Visuals {
     v.extreme_bg_color = if p.dark { Color32::from_rgb(30, 30, 30) } else { Color32::from_rgb(251, 251, 250) };
     v.faint_bg_color = p.sidebar;
     v.override_text_color = Some(p.text);
+    // A character being composed is underlined rather than drawn as a selection (egui's default
+    // on Windows; egui-winit already works around winit's misplaced Korean caret there).
+    v.ime_composition.legacy_visuals = false;
     v.hyperlink_color = p.link;
     v.selection.bg_fill = p.selection;
     v.selection.stroke = Stroke::new(1.0, p.accent);
@@ -344,13 +472,52 @@ pub fn visuals(p: &Palette) -> Visuals {
     v.widgets.active.weak_bg_fill = v.widgets.active.bg_fill;
     v.widgets.active.bg_stroke = Stroke::NONE;
     v.widgets.open.weak_bg_fill = v.widgets.hovered.bg_fill;
+    if p.style == Style::Study {
+        study_visuals(&mut v, p);
+    }
     v
+}
+
+/// The study site's surfaces: neutral button greys, popovers a step above the page, and rounder
+/// corners (its 10 px radius).
+fn study_visuals(v: &mut Visuals, p: &Palette) {
+    let grey = |v: u8| Color32::from_rgb(v, v, v);
+    let (button, hovered, pressed) = if p.dark { (grey(38), grey(46), grey(56)) } else { (grey(245), grey(238), grey(229)) };
+    v.window_fill = if p.dark { grey(23) } else { Color32::WHITE };
+    v.extreme_bg_color = if p.dark { grey(16) } else { grey(250) };
+    v.window_corner_radius = CornerRadius::same(14);
+    v.menu_corner_radius = CornerRadius::same(10);
+    for w in [&mut v.widgets.noninteractive, &mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open] {
+        w.corner_radius = CornerRadius::same(8);
+    }
+    v.widgets.inactive.bg_fill = button;
+    v.widgets.inactive.weak_bg_fill = button;
+    v.widgets.hovered.bg_fill = hovered;
+    v.widgets.hovered.weak_bg_fill = hovered;
+    v.widgets.active.bg_fill = pressed;
+    v.widgets.active.weak_bg_fill = pressed;
+    v.widgets.open.weak_bg_fill = hovered;
+}
+
+/// Sets the fonts of a style, with the icon font: `egui_material_icons::initialize` adds it only
+/// once, so fonts set again later must carry it themselves.
+pub fn set_fonts(ctx: &egui::Context, style: Style) {
+    let mut defs = fonts_for(style);
+    let icons = egui_material_icons::font_insert();
+    defs.font_data.insert(icons.name.clone(), Arc::new(icons.data));
+    for f in icons.families {
+        let list = defs.families.entry(f.family).or_default();
+        match f.priority {
+            egui::epaint::text::FontPriority::Highest => list.insert(0, icons.name.clone()),
+            egui::epaint::text::FontPriority::Lowest => list.push(icons.name.clone()),
+        }
+    }
+    ctx.set_fonts(defs);
 }
 
 /// Applies fonts, text sizes and spacing once at startup.
 pub fn install(ctx: &egui::Context) {
-    ctx.set_fonts(fonts());
-    egui_material_icons::initialize(ctx);
+    set_fonts(ctx, Style::Notes);
     egui_extras::install_image_loaders(ctx);
     ctx.all_styles_mut(|style| {
         use egui::TextStyle;

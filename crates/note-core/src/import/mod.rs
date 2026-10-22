@@ -1,6 +1,7 @@
 //! Importing notes: exports of this app (pages, files, the calendar and health logs), Notion
 //! exports (Markdown & CSV, or HTML), Obsidian vaults and other folders of Markdown, single
-//! Markdown, text, HTML and CSV files, and iCalendar (`.ics`) files.
+//! Markdown, text, HTML and CSV files, iCalendar (`.ics`) files, and the study site's lessons
+//! ([`study`]).
 //!
 //! [`plan_import`] reads the files into an [`ImportPlan`]: pages (parents first) with their
 //! blocks, the archive files they use, calendar events and health log rows. Links between
@@ -24,6 +25,7 @@ pub mod archive;
 pub mod data;
 pub mod html;
 pub mod ics;
+pub mod study;
 pub mod syntax;
 pub mod table;
 pub mod xlsx;
@@ -67,6 +69,8 @@ pub enum ImportSource {
     Spreadsheet,
     Text,
     Calendar,
+    /// The study site's lessons and quizzes ([`study`]).
+    StudySite,
 }
 
 impl ImportSource {
@@ -80,6 +84,7 @@ impl ImportSource {
             ImportSource::Spreadsheet => "CSV",
             ImportSource::Text => "Text",
             ImportSource::Calendar => "Calendar",
+            ImportSource::StudySite => "Study site",
         }
     }
 }
@@ -412,6 +417,11 @@ fn strip_ext_any(name: &str) -> &str {
 pub fn plan_import(files: &[ImportFile], opts: &PlanOptions) -> ImportPlan {
     let obsidian_folder = opts.vault || files.iter().any(|f| f.path.split('/').any(|s| s == ".obsidian"));
     let files: Vec<&ImportFile> = files.iter().filter(|f| !archive::is_ignored(&f.path)).collect();
+    if !opts.vault
+        && let Some(root) = study::root_of(&files)
+    {
+        return study::plan(&files, &root);
+    }
     let shape = if opts.vault { Shape { notes: false, notion: false, obsidian: true, vault: true, data_root: None } } else { shape(&files, obsidian_folder) };
     let mut plan = ImportPlan::default();
     let mut warnings: Vec<String> = Vec::new();

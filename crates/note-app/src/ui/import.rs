@@ -94,6 +94,11 @@ pub type Uploads = Vec<(String, Vec<u8>)>;
 /// pictures, videos and the like beside the notes don't count toward the 1 GB. Hidden
 /// files are left out, except that an Obsidian vault keeps a mark of its `.obsidian` folder.
 pub fn collect(paths: &[PathBuf]) -> Result<(Uploads, Vec<String>), String> {
+    if let [one] = paths
+        && is_study_site(one)
+    {
+        return collect_study_site(one);
+    }
     // (name, file and its size; `None` for the vault mark)
     let mut found: Vec<(String, Option<(PathBuf, u64)>)> = Vec::new();
     for path in paths {
@@ -161,6 +166,130 @@ pub fn collect(paths: &[PathBuf]) -> Result<(Uploads, Vec<String>), String> {
     }
     let left_out = [(unused, "no page uses"), (large, "over 10 MB")].into_iter().filter(|(names, _)| !names.is_empty()).map(|(names, why)| left_out_line(&names, why)).collect();
     Ok((out, left_out))
+}
+
+/// Whether a folder is the study site: its lessons in `content/`, beside its `serve.py`.
+pub fn is_study_site(path: &Path) -> bool {
+    path.join("serve.py").is_file() && path.join("content").is_dir()
+}
+
+/// Files under `dir` (recursively), as paths relative to it with `/`, sorted.
+fn files_under(dir: &Path) -> Vec<(String, PathBuf)> {
+    let mut out = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&d) else { continue };
+        for e in entries.flatten() {
+            let p = e.path();
+            if e.file_name().to_string_lossy().starts_with('.') {
+                continue;
+            }
+            if p.is_dir() {
+                stack.push(p);
+            } else if let Ok(rel) = p.strip_prefix(dir) {
+                out.push((rel.to_string_lossy().replace('\\', "/"), p));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// The study site's lessons (`content/`) and the slide pictures they show, under the site
+/// folder's name; nothing else of it (its web app, voices and such). Its inline SVG diagrams
+/// are drawn as pictures here, since the server stores no SVG (it could hold scripts).
+fn collect_study_site(dir: &Path) -> Result<(Uploads, Vec<String>), String> {
+    use note_core::import::study::{DIAGRAM, SLIDES_DIR};
+    let root = format!("{}/", dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "study-site".into()));
+    let mut fonts = resvg::usvg::fontdb::Database::new();
+    fonts.load_font_data(crate::theme::GEIST.to_vec());
+    fonts.load_system_fonts();
+    let fonts = std::sync::Arc::new(fonts);
+    let mut uploads: Uploads = Vec::new();
+    let mut total = 0u64;
+    for (rel, path) in files_under(&dir.join("content")).into_iter().filter(|(rel, _)| rel.ends_with(".md")) {
+        let text = std::fs::read_to_string(&path).map_err(|e| format!("Couldn't read {}: {e}", path.display()))?;
+        let stem = rel.strip_suffix(".md").unwrap_or(&rel);
+        let mut drawn = Vec::new();
+        let text = draw_diagrams(&text, |k, svg| {
+            let png = draw_svg(svg, &fonts)?;
+            let name = format!("diagrams/{stem}-{}.png", k + 1);
+            drawn.push((format!("{root}{name}"), png));
+            Some(format!("{DIAGRAM}{name}"))
+        });
+        total += text.len() as u64;
+        uploads.push((format!("{root}content/{rel}"), text.into_bytes()));
+        for (name, png) in drawn {
+            total += png.len() as u64;
+            uploads.push((name, png));
+        }
+    }
+    // The slides the lessons show: planning tells which.
+    let slides: Vec<(String, PathBuf)> = files_under(&dir.join(SLIDES_DIR)).into_iter().map(|(rel, p)| (format!("{root}{SLIDES_DIR}/{rel}"), p)).collect();
+    let mut planned = uploads.clone();
+    planned.extend(slides.iter().map(|(name, _)| (name.clone(), Vec::new())));
+    let files: Vec<note_core::import::ImportFile> = planned.into_iter().map(|(path, data)| note_core::import::ImportFile { path, data }).collect();
+    let used: HashSet<String> = plan_import(&files, &PlanOptions::default()).assets.into_iter().collect();
+    for (name, path) in slides.into_iter().filter(|(name, _)| used.contains(name)) {
+        let data = std::fs::read(&path).map_err(|e| format!("Couldn't read {}: {e}", path.display()))?;
+        total += data.len() as u64;
+        if total > MAX_ARCHIVE {
+            return Err("That's more than 1 GB of lessons and pictures.".into());
+        }
+        uploads.push((name, data));
+    }
+    if uploads.is_empty() {
+        return Err("There are no lessons in the study site's content folder.".into());
+    }
+    Ok((uploads, Vec::new()))
+}
+
+/// Replaces each `<svg>…</svg>` in Markdown with a picture of it: `draw` gets its number and
+/// text and returns the picture's link (`None` leaves the SVG as it was).
+fn draw_diagrams(md: &str, mut draw: impl FnMut(usize, &str) -> Option<String>) -> String {
+    let mut out = String::with_capacity(md.len());
+    let mut rest = md;
+    let mut k = 0;
+    while let Some(i) = rest.find("<svg") {
+        let Some(end) = rest[i..].find("</svg>").map(|j| i + j + "</svg>".len()) else { break };
+        let svg = &rest[i..end];
+        out.push_str(&rest[..i]);
+        match draw(k, svg) {
+            Some(link) => {
+                let caption = attr(svg, "aria-label").unwrap_or_default();
+                out.push_str(&format!("![{}]({link})", note_core::doc::markdown::escape_link_text(&caption)));
+            }
+            None => out.push_str(svg),
+        }
+        k += 1;
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// An attribute of an SVG's opening tag, with `&quot;` and the like decoded.
+fn attr(svg: &str, name: &str) -> Option<String> {
+    let open = &svg[..svg.find('>')?];
+    let at = open.find(&format!("{name}=\""))? + name.len() + 2;
+    let value = &open[at..at + open[at..].find('"')?];
+    Some(value.replace("&quot;", "\"").replace("&#39;", "'").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&"))
+}
+
+/// An SVG diagram as a PNG at twice its size, on white with a margin like the slides, its
+/// `currentColor` (the site's text colour) near-black.
+fn draw_svg(svg: &str, fonts: &std::sync::Arc<resvg::usvg::fontdb::Database>) -> Option<Vec<u8>> {
+    use resvg::tiny_skia::{Color, Pixmap, Transform};
+    let svg = svg.replace("currentColor", "#27272a");
+    let opt = resvg::usvg::Options { font_family: "Geist".into(), fontdb: fonts.clone(), ..Default::default() };
+    let tree = resvg::usvg::Tree::from_str(&svg, &opt).ok()?;
+    let (scale, pad) = (2.0, 24.0);
+    let size = tree.size();
+    let (w, h) = ((size.width() * scale + 2.0 * pad).ceil() as u32, (size.height() * scale + 2.0 * pad).ceil() as u32);
+    let mut pixmap = Pixmap::new(w, h)?;
+    pixmap.fill(Color::WHITE);
+    resvg::render(&tree, Transform::from_scale(scale, scale).post_translate(pad, pad), &mut pixmap.as_mut());
+    pixmap.encode_png().ok()
 }
 
 /// "2 files no page uses were left out: a.png, b.pdf".
@@ -241,9 +370,13 @@ fn start(st: &mut State) {
     d.stage = Stage::Importing { name: preview.name.clone(), size: preview.size, since: Instant::now() };
     let api = st.net.api.clone();
     let uploads = preview.uploads;
-    st.net.spawn(async move { api.import(ws, uploads, &options).await }, |st, res| {
+    let study = preview.summary.source == ImportSource::StudySite;
+    st.net.spawn(async move { api.import(ws, uploads, &options).await }, move |st, res| {
         match res {
             Ok(r) => {
+                if study {
+                    study_look(st);
+                }
                 st.load_tree(false);
                 st.ui.invalidate_all();
                 if let Some(d) = &mut st.ui.import {
@@ -258,6 +391,20 @@ fn start(st: &mut State) {
             },
         }
     });
+}
+
+/// After importing the study site: its look, unless it's on already.
+fn study_look(st: &mut State) {
+    if st.prefs.style == crate::theme::Style::Study {
+        return;
+    }
+    st.prefs.style = crate::theme::Style::Study;
+    if st.prefs.accent == crate::theme::Accent::Neutral {
+        st.prefs.accent = crate::theme::Accent::Indigo;
+    }
+    st.apply_theme();
+    st.prefs.save();
+    st.toast("Switched to the study site's look (Settings → Appearance → Style)");
 }
 
 fn count(n: usize, one: &str, many: &str) -> String {
@@ -311,21 +458,25 @@ struct SourceTile {
 enum Pick {
     Files(&'static str, &'static [&'static str]),
     Folder,
+    /// The study site's folder, found beside Notes or picked.
+    StudySite,
 }
 
-const TILES: [SourceTile; 6] = [
+const TILES: [SourceTile; 7] = [
     SourceTile { icon: ICON_DESCRIPTION, title: "Notes export", detail: "A workspace .zip: pages, files, calendar and health logs.", pick: Pick::Files("Export", &["zip"]) },
     SourceTile { icon: ICON_DATASET, title: "Notion", detail: "Its export .zip, as Markdown & CSV or as HTML.", pick: Pick::Files("Notion export", &["zip", "md", "csv", "html", "htm"]) },
     SourceTile { icon: ICON_FOLDER, title: "Obsidian vault or a folder", detail: "Notes, sub-folders, [[links]] and attachments.", pick: Pick::Folder },
     SourceTile { icon: ICON_ARTICLE, title: "Markdown, text or HTML", detail: "One or more .md, .txt or .html files, or a .zip of them.", pick: Pick::Files("Notes", &["md", "markdown", "txt", "html", "htm", "zip"]) },
     SourceTile { icon: ICON_TABLE_CHART, title: "CSV", detail: "A spreadsheet as a page with a table.", pick: Pick::Files("Spreadsheet", &["csv", "tsv"]) },
     SourceTile { icon: ICON_CALENDAR_MONTH, title: "Calendar (.ics)", detail: "Events from Google Calendar, Apple Calendar or Outlook.", pick: Pick::Files("Calendar", &["ics"]) },
+    SourceTile { icon: ICON_SCHOOL, title: "Study site", detail: "Its lessons and quizzes, in the study site's look.", pick: Pick::StudySite },
 ];
 
 fn pick(st: &mut State, how: Pick) {
     let paths: Vec<PathBuf> = match how {
         Pick::Files(label, exts) => rfd::FileDialog::new().add_filter(label, exts).pick_files().unwrap_or_default(),
         Pick::Folder => rfd::FileDialog::new().pick_folder().into_iter().collect(),
+        Pick::StudySite => crate::open_with::study_site_dir().or_else(|| rfd::FileDialog::new().set_title("The study site's folder (with serve.py and content)").pick_folder()).into_iter().collect(),
     };
     if !paths.is_empty() {
         read(st, paths);

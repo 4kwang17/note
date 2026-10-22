@@ -273,6 +273,8 @@ fn header(ui: &mut Ui, st: &mut State, id: Id) {
             if ask.clicked() {
                 crate::ui::ask::toggle(st);
             }
+            let editable = st.access(id).is_some_and(|a| a.can_edit());
+            crate::ui::voice::top_buttons(ui, st, id, editable);
             egui::Popup::menu(&more).width(220.0).show(|ui| {
                 if ui.button("Export as Markdown").clicked() {
                     export(st, Some(id), ExportScope::Page);

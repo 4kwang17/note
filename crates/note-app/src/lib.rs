@@ -9,5 +9,6 @@ pub mod open_with;
 pub mod prefs;
 pub mod theme;
 pub mod ui;
+pub mod voice;
 
 pub use app::NotesApp;

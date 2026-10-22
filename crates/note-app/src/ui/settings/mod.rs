@@ -11,6 +11,7 @@ mod members;
 mod parts;
 mod profile;
 mod server;
+mod voice;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -49,6 +50,8 @@ pub enum Section {
     Appearance,
     /// Asking AI and writing suggestions.
     Ai,
+    /// Reading aloud and dictation.
+    Voice,
     /// The programs that open attached PDFs, spreadsheets and decks.
     Files,
     /// Which server, the signed-in account, and sharing the built-in server.
@@ -57,7 +60,7 @@ pub enum Section {
 
 impl Section {
     const WORKSPACE: [Section; 3] = [Section::General, Section::Members, Section::Invites];
-    const ACCOUNT: [Section; 5] = [Section::Profile, Section::Appearance, Section::Ai, Section::Files, Section::Server];
+    const ACCOUNT: [Section; 6] = [Section::Profile, Section::Appearance, Section::Ai, Section::Voice, Section::Files, Section::Server];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -67,6 +70,7 @@ impl Section {
             Section::Profile => "Profile",
             Section::Appearance => "Appearance",
             Section::Ai => "AI",
+            Section::Voice => "Voice",
             Section::Files => "Files",
             Section::Server => "Server & account",
         }
@@ -97,6 +101,7 @@ impl Section {
             Section::Profile => ICON_ACCOUNT_CIRCLE,
             Section::Appearance => ICON_PALETTE,
             Section::Ai => ICON_AUTO_AWESOME,
+            Section::Voice => ICON_RECORD_VOICE_OVER,
             Section::Files => ICON_FOLDER_OPEN,
             Section::Server => ICON_DNS,
         }
@@ -152,7 +157,7 @@ fn available(st: &State, section: Section) -> bool {
         // A vault is one person's.
         Section::Members => st.workspace.is_some() && !st.is_vault(),
         Section::Invites => st.role() == Some(Role::Owner) && !st.is_vault(),
-        Section::Profile | Section::Appearance | Section::Ai | Section::Files | Section::Server => true,
+        Section::Profile | Section::Appearance | Section::Ai | Section::Voice | Section::Files | Section::Server => true,
     }
 }
 
@@ -345,6 +350,7 @@ fn body(ui: &mut Ui, st: &mut State, section: Section, pad: f32) {
                     Section::Profile => profile::show(ui, st),
                     Section::Appearance => appearance::show(ui, st),
                     Section::Ai => ai::show(ui, st),
+                    Section::Voice => voice::show(ui, st),
                     Section::Files => files::show(ui, st),
                     Section::Server => server::show(ui, st),
                 }

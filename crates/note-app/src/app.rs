@@ -31,6 +31,8 @@ pub enum Route {
 pub enum Phase {
     /// Choosing a server, signing in or creating an account.
     Welcome(Box<ui::welcome::Welcome>),
+    /// The vault's server is reading the vault (named here) before it answers.
+    Opening(String),
     /// Signed in, loading the first data.
     Loading,
     Ready,
@@ -103,6 +105,10 @@ pub struct State {
     pub watched_files: HashSet<Id>,
     /// Programs being downloaded into the Notes folder.
     pub installing: HashMap<crate::open_with::Program, crate::open_with::Progress>,
+    /// The style whose fonts are set (`theme::install` sets the Notes ones).
+    fonts: theme::Style,
+    /// Reading aloud and dictation.
+    pub voice: crate::voice::Voice,
     ai_client: reqwest::Client,
 }
 
@@ -112,7 +118,7 @@ const PAGE_CACHE: usize = 32;
 impl State {
     pub fn new(ctx: egui::Context, prefs: Prefs) -> State {
         let dark = Self::dark_for(&ctx, prefs.theme);
-        let palette = Palette::new(dark, prefs.accent);
+        let palette = Palette::new(dark, prefs.accent, prefs.style);
         State {
             net: Net::new(ctx),
             prefs,
@@ -146,6 +152,8 @@ impl State {
             ai_keys: crate::ai::Keys::load(),
             watched_files: HashSet::new(),
             installing: HashMap::new(),
+            fonts: theme::Style::Notes,
+            voice: crate::voice::Voice::default(),
             // Answers that think for a while take time; the default would cut them off.
             ai_client: reqwest::Client::builder().timeout(Duration::from_secs(300)).build().unwrap_or_default(),
         }
@@ -167,7 +175,11 @@ impl State {
     pub fn apply_theme(&mut self) {
         let ctx = self.ctx();
         let dark = Self::dark_for(&ctx, self.prefs.theme);
-        self.palette = Palette::new(dark, self.prefs.accent);
+        self.palette = Palette::new(dark, self.prefs.accent, self.prefs.style);
+        if self.fonts != self.prefs.style {
+            theme::set_fonts(&ctx, self.prefs.style);
+            self.fonts = self.prefs.style;
+        }
         // The palette decides light or dark, so both egui themes get its visuals.
         let visuals = theme::visuals(&self.palette);
         ctx.set_visuals_of(egui::Theme::Light, visuals.clone());
@@ -246,8 +258,14 @@ impl State {
     }
 
     /// Opens a folder as the vault (making it if needed): starts the built-in server
-    /// keeping it, and signs in as its owner. Leaves the notes open before.
+    /// keeping it, and signs in as its owner. Leaves the notes open before. The server reads
+    /// the whole vault before it answers, so it starts in the background behind "Opening…".
     pub fn open_vault(&mut self, path: std::path::PathBuf) -> anyhow::Result<()> {
+        self.open_vault_then(path, |_| {})
+    }
+
+    /// [`State::open_vault`], then `then` once the vault's server answers.
+    fn open_vault_then(&mut self, path: std::path::PathBuf, then: impl FnOnce(&mut State) + Send + 'static) -> anyhow::Result<()> {
         if self.me.is_some() {
             self.settle();
             self.clear_session();
@@ -258,7 +276,22 @@ impl State {
         config.bind = std::net::SocketAddr::from(([127, 0, 0, 1], 0));
         config.user_name = owner_name();
         config.time_zone = iana_time_zone::get_timezone().ok();
-        let running = self.net.rt.block_on(note_server::start(config))?;
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "Notes".into());
+        self.phase = Phase::Opening(name);
+        self.net.spawn(note_server::start(config), move |st, res| {
+            if let Err(e) = res.and_then(|running| st.vault_opened(path, running)) {
+                st.prefs.server = ServerChoice::Unset;
+                st.phase = Phase::Welcome(Box::new(ui::welcome::Welcome::start()));
+                st.error(format!("Couldn't open the vault: {e}"));
+                return;
+            }
+            then(st);
+        });
+        Ok(())
+    }
+
+    /// Signs in as the owner of the vault whose server just started.
+    fn vault_opened(&mut self, path: std::path::PathBuf, running: note_server::Running) -> anyhow::Result<()> {
         let token = note_server::vault::local_token(&running.state).map_err(|e| anyhow::anyhow!(e.message))?;
         self.net.api.set_base(&format!("http://{}", running.addr));
         self.local = Some(Local { addr: running.addr, running: Some(running) });
@@ -296,28 +329,30 @@ impl State {
                 Ok((bytes, _)) => bytes,
                 Err(e) => return st.fail(e),
             };
-            if let Err(e) = st.open_vault(dir) {
-                return st.error(format!("Couldn't open the vault: {e}"));
+            let opened = st.open_vault_then(dir, move |st| {
+                let api = st.net.api.clone();
+                let options = note_core::api::ImportOptions { time_zone: iana_time_zone::get_timezone().ok(), health_member: me, ..Default::default() };
+                st.net.spawn(
+                    async move {
+                        let me: Me = api.get("/api/me").await?;
+                        let ws = me.workspaces.first().map(|w| w.id).unwrap_or_default();
+                        // The new vault's welcome page: the moved notes come instead.
+                        let tree: PageTree = api.get(&format!("/api/workspaces/{ws}/pages")).await?;
+                        if let [only] = tree.pages.as_slice() {
+                            api.post::<_, ()>(&format!("/api/pages/{}/trash", only.id), &()).await?;
+                            api.delete::<()>(&format!("/api/pages/{}", only.id)).await?;
+                        }
+                        api.import(ws, vec![("Workspace.zip".into(), bytes)], &options).await
+                    },
+                    |st, res| match res {
+                        Ok(r) => st.toast(format!("Moved {} {} into the vault", r.pages, if r.pages == 1 { "page" } else { "pages" })),
+                        Err(e) => st.fail(e),
+                    },
+                );
+            });
+            if let Err(e) = opened {
+                st.error(format!("Couldn't open the vault: {e}"));
             }
-            let api = st.net.api.clone();
-            let options = note_core::api::ImportOptions { time_zone: iana_time_zone::get_timezone().ok(), health_member: me, ..Default::default() };
-            st.net.spawn(
-                async move {
-                    let me: Me = api.get("/api/me").await?;
-                    let ws = me.workspaces.first().map(|w| w.id).unwrap_or_default();
-                    // The new vault's welcome page: the moved notes come instead.
-                    let tree: PageTree = api.get(&format!("/api/workspaces/{ws}/pages")).await?;
-                    if let [only] = tree.pages.as_slice() {
-                        api.post::<_, ()>(&format!("/api/pages/{}/trash", only.id), &()).await?;
-                        api.delete::<()>(&format!("/api/pages/{}", only.id)).await?;
-                    }
-                    api.import(ws, vec![("Workspace.zip".into(), bytes)], &options).await
-                },
-                |st, res| match res {
-                    Ok(r) => st.toast(format!("Moved {} {} into the vault", r.pages, if r.pages == 1 { "page" } else { "pages" })),
-                    Err(e) => st.fail(e),
-                },
-            );
         });
     }
 
@@ -1209,6 +1244,7 @@ impl State {
             self.ui.regroup_at = None;
             self.regroup();
         }
+        crate::voice::tick(self);
         self.toasts.retain(|t| t.at.elapsed() < Duration::from_secs(if t.action.is_some() { 8 } else { 5 }));
         if !self.refetch.is_empty() || !self.title_saves.is_empty() || !self.toasts.is_empty() || self.ui.regroup_at.is_some() {
             self.ctx().request_repaint_after(Duration::from_millis(100));
@@ -1225,6 +1261,8 @@ impl State {
     pub fn shutdown(&mut self) {
         self.settle();
         self.prefs.save();
+        self.voice.stop_reading();
+        self.voice.stop_server();
         self.ui.webpage.stop_server();
         self.stop_local();
     }

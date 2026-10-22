@@ -115,19 +115,30 @@ pub fn gallery_dir() -> PathBuf {
     notes_folder(&exe_dir()).join("GALLERY")
 }
 
-/// The study site the Webpage view shows (the folder holding its `serve.py`): `study-site/`
-/// in the Notes folder (as for [`programs_dir`]) or beside it, or a `study-site/` inside that.
-/// `NOTES_STUDY_SITE` names another folder.
+/// The generated webpages the Webpage view shows: `WEBPAGE/` in the Notes folder (as for
+/// [`programs_dir`]).
+pub fn webpage_dir() -> PathBuf {
+    notes_folder(&exe_dir()).join("WEBPAGE")
+}
+
+/// Notes' voice server (`server.py`, its Python in `.venv/`, its models): `voice/` in the
+/// Notes folder (as for [`programs_dir`]). `NOTES_VOICE_DIR` names another folder.
+pub fn voice_dir() -> PathBuf {
+    if let Some(dir) = std::env::var_os("NOTES_VOICE_DIR") {
+        return PathBuf::from(dir);
+    }
+    notes_folder(&exe_dir()).join("voice")
+}
+
+/// The study site the Webpage view shows (the folder holding its `serve.py`): a folder in
+/// [`webpage_dir`], `study-site/` first. `NOTES_STUDY_SITE` names another folder.
 pub fn study_site_dir() -> Option<PathBuf> {
     if let Some(dir) = std::env::var_os("NOTES_STUDY_SITE") {
         return Some(PathBuf::from(dir)).filter(|d| d.join("serve.py").is_file());
     }
-    let notes = notes_folder(&exe_dir());
-    [Some(notes.as_path()), notes.parent()]
-        .into_iter()
-        .flatten()
-        .flat_map(|d| [d.join("study-site"), d.join("study-site").join("study-site")])
-        .find(|d| d.join("serve.py").is_file())
+    let mut sites: Vec<PathBuf> = std::fs::read_dir(webpage_dir()).into_iter().flatten().flatten().map(|e| e.path()).filter(|d| d.join("serve.py").is_file()).collect();
+    sites.sort_by_key(|d| (d.file_name().is_none_or(|n| n != "study-site"), d.clone()));
+    sites.into_iter().next()
 }
 
 fn exe_dir() -> PathBuf {

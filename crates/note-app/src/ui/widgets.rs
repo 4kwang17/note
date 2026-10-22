@@ -89,6 +89,10 @@ pub fn page_icon(ui: &mut Ui, icon: Option<&str>, size: f32, p: &Palette) -> Res
 pub fn top_bar(ui: &mut Ui, st: &mut State, content: impl FnOnce(&mut Ui, &mut State)) {
     let p = st.palette;
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), TOP_BAR), Sense::hover());
+    // The study site's header sits on a hairline.
+    if p.style == crate::theme::Style::Study {
+        ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, p.border));
+    }
     let mut bar = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(10.0, 0.0))).layout(Layout::left_to_right(Align::Center)));
     bar.spacing_mut().item_spacing.x = 2.0;
     if !st.prefs.sidebar_open && icon_button(&mut bar, ICON_MENU, "Show sidebar  ⌘\\", &p).clicked() {

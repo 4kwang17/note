@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use egui::{Key, Modifiers};
 use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
 use note_app::NotesApp;
 use note_app::app::{Route, State};
 use note_app::editor::{Cmd, CursorReq};
@@ -170,6 +171,10 @@ fn scenario(h: &mut Harness<'_, NotesApp>, label: &str) {
     // ⌘Z while a syllable is still being put together.
     pause(h);
     compose(h, &["ㄷ", "다"], false);
+    // The syllable is underlined, not drawn as a selection with the formatting toolbar over it.
+    shot(h, &format!("undo-{label}-composing"));
+    assert!(h.query_by_label(egui_material_icons::icons::ICON_FORMAT_BOLD.codepoint).is_none(), "{label}: no formatting toolbar while composing");
+    assert!(!h.ctx.style_of(egui::Theme::Light).visuals.ime_composition.legacy_visuals, "{label}: composition drawn as a selection");
     undo(h);
     assert_eq!(texts(h), ["안녕하세요 세계나"]);
     compose(h, &["람"], true);

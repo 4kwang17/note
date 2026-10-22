@@ -5,14 +5,14 @@ use std::sync::Arc;
 
 use egui::text::{CCursor, CCursorRange};
 use egui::text_edit::TextEditState;
-use egui::{Align2, Color32, CornerRadius, EventFilter, Frame, Id as EguiId, Key, KeyboardShortcut, Margin, Modifiers, Pos2, Rect, Response, Sense, Stroke, TextEdit, Ui, pos2, vec2};
+use egui::{Align2, Color32, CornerRadius, EventFilter, Frame, Id as EguiId, Key, KeyboardShortcut, Margin, Modifiers, Pos2, Rect, Response, Sense, Stroke, TextEdit, Ui, Vec2, pos2, vec2};
 use egui_material_icons::icons::*;
 use note_core::api::{Id, Page};
-use note_core::doc::{BlockProps, BlockType, NewBlock, Placement, TextTarget, parse};
+use note_core::doc::{BlockProps, BlockType, CALLOUT_COLORS, CALLOUT_DEFAULT, NewBlock, Placement, TextTarget, parse};
 use note_core::rich::{MarkPatch, Marks, RichText, TEXT_COLORS};
 
 use super::buffer::RichBuffer;
-use super::layout::{TextStyle, layout, layout_code};
+use super::layout::{TextStyle, layout_code, layout_with};
 use super::{Cmd, CursorReq, Drag, DropAt, LinkPicker, PageEditor, Slash, SuggestionKind, SuggestionState};
 use crate::ai::{Ask, REWRITES};
 use crate::theme::{Palette, bold, font};
@@ -107,6 +107,7 @@ fn slash_items() -> Vec<SlashItem> {
         SlashItem { title: "Image", hint: "Upload an image", keys: &["image", "picture", "photo", "이미지", "사진"], icon: ICON_IMAGE, action: SlashAction::Block(Image, 0) },
         SlashItem { title: "File", hint: "Upload a file", keys: &["file", "upload", "attachment", "파일"], icon: ICON_ATTACH_FILE, action: SlashAction::Block(File, 0) },
         SlashItem { title: "Equation", hint: "A LaTeX block equation", keys: &["equation", "math", "latex", "formula", "수식"], icon: ICON_FUNCTIONS, action: SlashAction::Block(Equation, 0) },
+        SlashItem { title: "Quiz", hint: "A question to answer and check", keys: &["quiz", "question", "test", "퀴즈", "문제"], icon: ICON_QUIZ, action: SlashAction::Block(Quiz, 0) },
         SlashItem { title: "Inline equation", hint: "LaTeX inside text", keys: &["ieq", "inline", "math", "latex", "$"], icon: ICON_SQUARE_FOOT, action: SlashAction::InlineEquation },
         SlashItem { title: "Page", hint: "A sub-page inside this page", keys: &["page", "subpage", "new", "페이지"], icon: ICON_DESCRIPTION, action: SlashAction::Subpage },
         SlashItem { title: "Link to page", hint: "Link another page", keys: &["link", "mention", "[[", "링크"], icon: ICON_LINK, action: SlashAction::PageLink },
@@ -177,6 +178,73 @@ fn equation(ui: &mut Ui, id: &str, source: &str, size: f32, color: Color32) {
     }
 }
 
+/// What a new quiz block shows before anything is written: the format, as an example.
+const QUIZ_HINT: &str = "[mcq]
+The question?
+
+- [ ] A wrong answer
+- [x] The right answer
+
+Explanation: Why it is right.";
+
+/// Inside a callout's box: left of its text (past the bar), and above and below.
+const BOX_PAD: Vec2 = vec2(18.0, 12.0);
+/// The bar on a box's left: its thick left border.
+const BOX_BAR: f32 = 5.0;
+/// Outside it, above and below.
+const BOX_GAP: f32 = 8.0;
+/// How far a box reaches past the text column, so text inside keeps clear of its edge (the
+/// padding and the border).
+const BOX_RIGHT: f32 = BOX_PAD.x + 1.0;
+
+/// A callout's box, open while the blocks in it are laid out.
+struct CalloutBox {
+    depth: usize,
+    shape: egui::layers::ShapeIdx,
+    top: f32,
+    left: f32,
+    width: f32,
+    color: Color32,
+}
+
+impl CalloutBox {
+    /// Draws the box down to `bottom` (its last row's), as the study site does: a tint of its
+    /// colour, a border mixed from it, and a bar on the left; then leaves room below. Returns
+    /// its bottom, where a box around it ends at the earliest.
+    fn close(self, ui: &mut Ui, bottom: f32, p: &Palette) -> f32 {
+        let rect = Rect::from_min_max(pos2(self.left, self.top), pos2(self.left + self.width + BOX_RIGHT, bottom + BOX_PAD.y));
+        let card = if p.dark { p.sidebar } else { Color32::WHITE };
+        // The bar is the box's left border, curving into its rounded corners: the box in the
+        // border's colour, its left corners in the bar's, and the tint inside both.
+        let inside = Rect::from_min_max(pos2(rect.left() + BOX_BAR, rect.top() + 1.0), pos2(rect.right() - 1.0, rect.bottom() - 1.0));
+        let bar = Rect::from_min_max(rect.min, pos2(rect.left() + 12.0, rect.bottom()));
+        let shapes = vec![
+            egui::Shape::rect_filled(rect, CornerRadius::same(12), p.border.lerp_to_gamma(self.color, 0.28)),
+            egui::Shape::rect_filled(bar, CornerRadius { nw: 12, sw: 12, ne: 0, se: 0 }, self.color),
+            egui::Shape::rect_filled(inside, CornerRadius { nw: 7, sw: 7, ne: 11, se: 11 }, card.lerp_to_gamma(self.color, 0.065)),
+        ];
+        ui.painter().set(self.shape, egui::Shape::Vec(shapes));
+        ui.add_space(BOX_PAD.y + BOX_GAP);
+        rect.bottom()
+    }
+}
+
+/// Rectangles covering chars `range` of a galley laid out at `pos`, one per line.
+fn range_rects(g: &egui::Galley, pos: Pos2, range: std::ops::Range<usize>) -> Vec<Rect> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    for row in &g.rows {
+        let glyphs = row.row.glyphs.len();
+        let (a, b) = (range.start.max(start), range.end.min(start + glyphs));
+        if a < b {
+            let x = |i: usize| row.pos.x + row.x_offset(egui::epaint::text::CharIndex(i - start));
+            out.push(Rect::from_x_y_ranges(x(a)..=x(b), row.rect().y_range()).translate(pos.to_vec2()));
+        }
+        start += row.char_count_including_newline().0;
+    }
+    out
+}
+
 /// Shades a clickable box a little while it is pointed at.
 fn hover_shade(ui: &Ui, resp: &Response, p: &Palette) {
     if resp.hovered() {
@@ -228,9 +296,19 @@ impl PageEditor {
         let mut rects: Vec<(String, Rect)> = Vec::with_capacity(self.rows.len());
         let mut galleys = HashMap::new();
         let left = ui.cursor().left();
+        // Callouts are boxes (as the study site draws them) holding the blocks inside them:
+        // each box is drawn behind its row and theirs once they're laid out.
+        let mut boxes: Vec<CalloutBox> = Vec::new();
+        let mut last_bottom = ui.cursor().top();
+        let p = *cx.palette;
 
         let mut i = 0;
         while i < self.rows.len() {
+            let depth = self.rows[i].depth;
+            while boxes.last().is_some_and(|b| b.depth >= depth) {
+                let b = boxes.pop().expect("checked");
+                last_bottom = b.close(ui, last_bottom, &p);
+            }
             let top_space = match (self.rows[i].block.kind, self.rows[i].block.props.level) {
                 (BlockType::Heading, 1) => 18.0,
                 (BlockType::Heading, 2) => 12.0,
@@ -238,15 +316,23 @@ impl PageEditor {
                 _ => 3.0,
             };
             ui.add_space(top_space);
-            let row_top = ui.cursor().top();
-            let depth = self.rows[i].depth;
             let indent = depth as f32 * INDENT;
+            if self.rows[i].block.kind == BlockType::Callout {
+                let color = p.callout_color(&self.rows[i].block.props.color);
+                ui.add_space(BOX_GAP);
+                // A box inside another ends short of that one's edge, by its padding.
+                let width = (COLUMN - indent - boxes.len() as f32 * BOX_RIGHT).max(200.0);
+                boxes.push(CalloutBox { depth, shape: ui.painter().add(egui::Shape::Noop), top: ui.cursor().top(), left: left + indent, width, color });
+                ui.add_space(BOX_PAD.y);
+            }
+            let row_top = ui.cursor().top();
             let id = self.rows[i].block.id.clone();
             let selected = self.selected.contains(&id);
 
             let resp = ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = MARKER_GAP;
                 ui.add_space(indent);
+                self.ui_box_inset = boxes.len().saturating_sub(1) as f32 * BOX_RIGHT;
                 self.row_ui(ui, i, editable, cx, &mut galleys, &mut events);
             });
             let rect = Rect::from_min_max(pos2(left, row_top), pos2(left + ui.available_width().max(resp.response.rect.width()), resp.response.rect.bottom()));
@@ -264,6 +350,7 @@ impl PageEditor {
                     ui.memory_mut(|m| m.stop_text_input());
                 }
             }
+            last_bottom = rect.bottom();
             rects.push((id.clone(), rect));
             if self.scroll_to.as_deref() == Some(id.as_str()) {
                 self.scroll_to = None;
@@ -276,6 +363,9 @@ impl PageEditor {
                 self.gutter_ui(ui, i, rect, indent, cx, &mut events);
             }
             i += 1;
+        }
+        while let Some(b) = boxes.pop() {
+            last_bottom = b.close(ui, last_bottom, &p);
         }
         self.row_rects = rects;
         self.galleys = galleys;
@@ -309,6 +399,7 @@ impl PageEditor {
             }
         }
         self.remote_cursors_ui(ui, cx);
+        self.reading_ui(ui, cx);
         if editable {
             self.slash_ui(ui, cx, &mut events);
             self.picker_ui(ui, cx, &mut events);
@@ -481,7 +572,7 @@ impl PageEditor {
         let props = self.rows[i].block.props.clone();
         let style = TextStyle::for_block(kind, props.level, props.checked, &p);
         let row_h = style.row_height(ui);
-        let content_width = (COLUMN - self.rows[i].depth as f32 * INDENT).max(200.0);
+        let content_width = (COLUMN - self.rows[i].depth as f32 * INDENT - self.ui_box_inset).max(200.0);
 
         match kind {
             BlockType::Bullet | BlockType::Numbered | BlockType::Todo | BlockType::Toggle => {
@@ -562,25 +653,15 @@ impl PageEditor {
                     ui.painter().vline(start.x + 2.0, r.y_range().expand(2.0), Stroke::new(3.0, p.text));
                 }
             }
+            // The box (its colour from the block menu) is drawn around it and its blocks by the
+            // row loop: here just its text, past the bar.
             BlockType::Callout => {
-                let fill = if p.dark { Color32::from_white_alpha(10) } else { Color32::from_black_alpha(9) };
-                Frame::new().fill(fill).corner_radius(CornerRadius::same(6)).inner_margin(Margin::symmetric(12, 10)).show(ui, |ui| {
-                    ui.set_width(content_width - 24.0);
-                    ui.horizontal_top(|ui| {
-                        let emoji = if props.emoji.is_empty() { "💡".to_owned() } else { props.emoji.clone() };
-                        let btn = ui.add(egui::Button::new(egui::RichText::new(&emoji).size(18.0)).frame_when_inactive(false));
-                        if editable {
-                            let picked = crate::ui::emoji::picker_popup(&btn);
-                            if let Some(e) = picked {
-                                self.cmds.push(Cmd::SetStr { id: id.clone(), prop: "emoji", value: e });
-                            }
-                        }
-                        self.text_ui(ui, i, TextTarget::block(&id), style, content_width - 70.0, "Type something…", editable, &p, galleys, events);
-                    });
-                });
+                ui.add_space(BOX_BAR + BOX_PAD.x);
+                self.text_ui(ui, i, TextTarget::block(&id), style, content_width - BOX_BAR - BOX_PAD.x, "Type something…", editable, &p, galleys, events);
             }
             BlockType::Code => self.code_ui(ui, i, style, content_width, editable, &p, galleys, events),
             BlockType::Equation => self.equation_ui(ui, i, style, content_width, editable, &p, galleys, events),
+            BlockType::Quiz => self.quiz_ui(ui, i, style, content_width, editable, &p, galleys, events),
             BlockType::Divider => {
                 let (rect, resp) = ui.allocate_exact_size(vec2(content_width, 22.0), Sense::click());
                 ui.painter().hline(rect.x_range(), rect.center().y, Stroke::new(1.0, p.border));
@@ -675,11 +756,13 @@ impl PageEditor {
         };
         let before_text_len = text_ref.char_len();
         let pal = *p;
+        // Inline equations read as maths, and as their LaTeX while the text is being edited.
+        let math_shown = !focused_before;
         let mut layouter = move |ui: &Ui, buf: &dyn egui::TextBuffer, wrap: f32| {
             let rich = RichBuffer::downcast(buf).cloned().unwrap_or_else(|| RichText::plain(buf.as_str()));
-            layout(ui, &rich, &style, &pal, wrap)
+            layout_with(ui, &rich, &style, &pal, wrap, math_shown)
         };
-        let return_key = if kind == BlockType::Code { Some(KeyboardShortcut::new(Modifiers::NONE, Key::Enter)) } else { Some(KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter)) };
+        let return_key = Some(KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter));
         let output = {
             let mut buf = RichBuffer { text: text_ref, ops: &mut ops, editable, plain, pending: &mut self.pending_marks };
             let mut te = TextEdit::multiline(&mut buf)
@@ -1068,7 +1151,9 @@ impl PageEditor {
                 self.pending_focus = Some((target.clone(), CursorReq::At(cur)));
                 return true;
             }
-            if kind == BlockType::Code && ui.input_mut(|i| i.consume_key(cmd, Key::Enter) || i.consume_key(Modifiers::SHIFT, Key::Enter)) {
+            // Enter (or ⌘Enter) leaves a code block or quiz, as in any block; ⇧Enter, left to
+            // the text, is a new line in it.
+            if matches!(kind, BlockType::Code | BlockType::Quiz) && ui.input_mut(|i| i.consume_key(cmd, Key::Enter) || (!i.modifiers.shift && i.consume_key(Modifiers::NONE, Key::Enter))) {
                 self.cmds.push(Cmd::ExitBlock { id });
                 return true;
             }
@@ -1189,7 +1274,7 @@ impl PageEditor {
         };
         let caret_rect = output.galley.pos_from_cursor(CCursor::new(cur)).translate(output.galley_pos.to_vec2());
 
-        if target.cell.is_none() && kind != BlockType::Code && !self.composing && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
+        if target.cell.is_none() && !matches!(kind, BlockType::Code | BlockType::Quiz) && !self.composing && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
             self.slash = None;
             self.picker = None;
             self.cmds.push(Cmd::Split { id, at: cur });
@@ -1483,8 +1568,9 @@ impl PageEditor {
         // A click on the toolbar takes the focus (and the caret) from the text: the toolbar
         // stays for its selection while the pointer is on it or one of its menus is open.
         let on_toolbar = self.ui_toolbar.as_ref().is_some_and(|(_, rect)| ui.ctx().pointer_hover_pos().is_some_and(|p| rect.contains(p)) || egui::Popup::is_any_open(ui.ctx()));
+        // A character an input method is putting together is held as a range, not selected.
         let selection = match self.caret.clone() {
-            Some(c) if c.1 != c.2 => Some(c),
+            Some(c) if c.1 != c.2 && !self.composing => Some(c),
             _ if on_toolbar => self.ui_toolbar.as_ref().map(|(s, _)| s.clone()),
             _ => None,
         };
@@ -1613,7 +1699,7 @@ impl PageEditor {
         let id = self.rows[i].block.id.clone();
         let kind = self.rows[i].block.kind;
         let style = TextStyle::for_block(kind, self.rows[i].block.props.level, false, p);
-        let y = rect.top() + style.row_height(ui) / 2.0 + if kind == BlockType::Callout { 10.0 } else { 0.0 };
+        let y = rect.top() + style.row_height(ui) / 2.0;
         let x = rect.left() + indent - 6.0;
         let plus = Rect::from_center_size(pos2(x - 34.0, y), vec2(22.0, 24.0));
         let handle = Rect::from_center_size(pos2(x - 12.0, y), vec2(18.0, 24.0));
@@ -1664,6 +1750,24 @@ impl PageEditor {
                                 let props = turn_into_props(k, level);
                                 for t in &targets {
                                     self.cmds.push(Cmd::SetType { id: t.clone(), kind: k, props: props.clone() });
+                                }
+                                close = true;
+                            }
+                        }
+                    });
+                }
+                if kind == BlockType::Callout {
+                    ui.menu_button(egui::RichText::new("Color"), |ui| {
+                        let current = self.row(&id).map(|r| r.block.props.color.clone()).unwrap_or_default();
+                        let current = if CALLOUT_COLORS.contains(&current.as_str()) { current } else { CALLOUT_DEFAULT.to_owned() };
+                        for name in CALLOUT_COLORS {
+                            // Room on the left for a dot of the colour.
+                            let resp = ui.add(egui::Button::selectable(current == name, format!("      {}{}", name[..1].to_uppercase(), &name[1..])));
+                            ui.painter().circle_filled(pos2(resp.rect.left() + 13.0, resp.rect.center().y), 5.0, p.callout_color(name));
+                            if resp.clicked() {
+                                let callouts: Vec<String> = targets.iter().filter(|t| self.row(t).is_some_and(|r| r.block.kind == BlockType::Callout)).cloned().collect();
+                                for t in callouts {
+                                    self.cmds.push(Cmd::SetStr { id: t, prop: "color", value: name.to_owned() });
                                 }
                                 close = true;
                             }
@@ -1972,6 +2076,30 @@ impl PageEditor {
         }
     }
 
+    /// The sentence being read aloud: shaded, and scrolled into sight when reading moves to
+    /// one out of it.
+    fn reading_ui(&mut self, ui: &mut Ui, cx: &mut EditorCtx) {
+        let Some((block, range)) = self.reading.clone() else {
+            self.ui_reading_shown = None;
+            return;
+        };
+        let rects = match (&range, self.galleys.get(&TextTarget::block(&block))) {
+            (Some(r), Some((g, pos))) => range_rects(g, *pos, r.clone()),
+            _ => self.row_rects.iter().find(|(id, _)| *id == block).map(|(_, r)| vec![*r]).unwrap_or_default(),
+        };
+        for r in &rects {
+            ui.painter().rect_filled(r.expand2(vec2(2.0, 1.0)), CornerRadius::same(3), cx.palette.selection);
+        }
+        if self.ui_reading_shown != self.reading {
+            self.ui_reading_shown = self.reading.clone();
+            if let Some(first) = rects.first()
+                && !ui.clip_rect().contains_rect(*first)
+            {
+                ui.scroll_to_rect(first.expand(40.0), Some(egui::Align::Center));
+            }
+        }
+    }
+
     fn remote_cursors_ui(&mut self, ui: &mut Ui, cx: &mut EditorCtx) {
         let p = cx.palette;
         for r in self.remotes.values() {
@@ -2165,6 +2293,42 @@ impl PageEditor {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn quiz_ui(&mut self, ui: &mut Ui, i: usize, style: TextStyle, width: f32, editable: bool, p: &Palette, galleys: &mut HashMap<TextTarget, (Arc<egui::Galley>, Pos2)>, events: &mut Vec<EditorEvent>) {
+        let id = self.rows[i].block.id.clone();
+        let target = TextTarget::block(&id);
+        let editing = self.caret.as_ref().is_some_and(|(t, _, _)| *t == target) || self.pending_focus.as_ref().is_some_and(|(t, _)| *t == target);
+        let source = self.rows[i].block.text.as_str().to_owned();
+        let parsed = note_core::quiz::parse(&source);
+        match parsed {
+            Ok(q) if !editing => {
+                let number = self.rows[..=i].iter().filter(|r| r.block.kind == BlockType::Quiz).count();
+                let state = self.quizzes.entry(id.clone()).or_default();
+                if super::quiz::show(ui, &id, &q, &source, number, state, width, editable, p) {
+                    self.pending_focus = Some((target, CursorReq::End));
+                }
+            }
+            parsed => {
+                // The question's text, in the study site's format; what's missing under it.
+                Frame::new().fill(p.code_bg.gamma_multiply(0.7)).corner_radius(CornerRadius::same(6)).inner_margin(Margin::symmetric(14, 10)).show(ui, |ui| {
+                    ui.vertical(|ui| {
+                        ui.set_width(width - 28.0);
+                        ui.horizontal_top(|ui| {
+                            ui.label(icon(ICON_QUIZ, 18.0).color(p.muted)).on_hover_text("Quiz question");
+                            self.text_ui(ui, i, target.clone(), style, width - 70.0, QUIZ_HINT, editable, p, galleys, events);
+                        });
+                        if let Err(e) = parsed
+                            && !source.trim().is_empty()
+                        {
+                            ui.add_space(6.0);
+                            ui.label(egui::RichText::new(e).size(13.0).color(p.danger));
+                        }
+                    });
+                });
+            }
+        }
+    }
+
     fn image_ui(&mut self, ui: &mut Ui, i: usize, width: f32, editable: bool, cx: &mut EditorCtx, events: &mut Vec<EditorEvent>) {
         let p = *cx.palette;
         let id = self.rows[i].block.id.clone();
@@ -2238,7 +2402,8 @@ impl PageEditor {
             }
             // Caption.
             let mut caption = props.caption.clone();
-            let r = ui.add(TextEdit::singleline(&mut caption).frame(Frame::NONE).hint_text(if editable { "Add a caption…" } else { "" }).font(font(13.0)).text_color(p.muted).desired_width(w).interactive(editable));
+            // Long captions wrap (Enter doesn't break them).
+            let r = ui.add(TextEdit::multiline(&mut caption).desired_rows(1).return_key(None).frame(Frame::NONE).hint_text(if editable { "Add a caption…" } else { "" }).font(font(13.0)).text_color(p.muted).desired_width(w).interactive(editable));
             if r.changed() {
                 self.cmds.push(Cmd::SetStr { id: id.clone(), prop: "caption", value: caption });
             }

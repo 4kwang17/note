@@ -16,6 +16,7 @@ pub mod share;
 pub mod sidebar;
 pub mod webpage;
 pub mod welcome;
+pub mod voice;
 pub mod widgets;
 
 use std::collections::HashMap;
@@ -128,12 +129,24 @@ pub fn show(ui: &mut Ui, st: &mut State) {
     }
     match st.phase {
         Phase::Welcome(_) => welcome::show(ui, st),
+        Phase::Opening(ref name) => {
+            let text = format!("Opening {name}…");
+            ui.vertical_centered(|ui| {
+                ui.add_space((ui.available_height() / 2.0 - 30.0).max(0.0));
+                ui.spinner();
+                ui.add_space(10.0);
+                ui.label(egui::RichText::new(text).size(13.0).color(p.muted));
+            });
+        }
         Phase::Loading => {
             ui.centered_and_justified(|ui| {
                 ui.spinner();
             });
         }
-        Phase::Ready => shell(ui, st),
+        Phase::Ready => {
+            shell(ui, st);
+            voice::bar(ui, st);
+        }
     }
     toasts(ui, st);
     confirm_dialog(ui, st);

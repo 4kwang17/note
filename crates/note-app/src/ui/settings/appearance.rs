@@ -1,11 +1,11 @@
-//! Theme, accent colour and text size, kept on this computer.
+//! Theme, style, accent colour and text size, kept on this computer.
 
 use egui::{Align2, Color32, FontId, RichText, Sense, Stroke, Ui, vec2};
 use egui_material_icons::icons::*;
 
 use super::parts;
 use crate::app::State;
-use crate::theme::{Accent, Palette, ThemePref, font};
+use crate::theme::{Accent, Palette, Style, ThemePref, font};
 use crate::ui::widgets;
 
 const ZOOM_MIN: f32 = 0.8;
@@ -28,6 +28,21 @@ pub fn show(ui: &mut Ui, st: &mut State) {
     });
     if let Some(t) = theme {
         st.prefs.theme = t;
+        st.apply_theme();
+        st.prefs.save();
+    }
+
+    let mut style = None;
+    parts::row(ui, &p, "Style", "Mute, Notes' own look, or Sharp, the study site's: its font, neutral greys and rounder corners.", |ui| {
+        let options = [(Style::Notes, ICON_EDIT_NOTE, Style::Notes.label()), (Style::Study, ICON_SCHOOL, Style::Study.label())];
+        style = parts::segmented(ui, &p, st.prefs.style, &options);
+    });
+    if let Some(s) = style {
+        st.prefs.style = s;
+        // The study site's accent, unless one was picked.
+        if s == Style::Study && st.prefs.accent == Accent::Neutral {
+            st.prefs.accent = Accent::Indigo;
+        }
         st.apply_theme();
         st.prefs.save();
     }

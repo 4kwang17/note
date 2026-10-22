@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use note_core::api::Id;
 use serde::{Deserialize, Serialize};
 
-use crate::theme::{Accent, ThemePref};
+use crate::theme::{Accent, Style, ThemePref};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
@@ -41,6 +41,7 @@ pub struct Prefs {
     pub last_page: HashMap<Id, Id>,
     pub theme: ThemePref,
     pub accent: Accent,
+    pub style: Style,
     pub sidebar_width: f32,
     pub sidebar_open: bool,
     /// Expanded pages in the sidebar tree.
@@ -56,6 +57,8 @@ pub struct Prefs {
     pub recent_vaults: Vec<String>,
     /// Asking AI and writing suggestions (the API keys stay in `.env`).
     pub ai: crate::ai::AiPrefs,
+    /// Reading aloud and dictation.
+    pub voice: crate::voice::VoicePrefs,
     /// Programs chosen to open attached files, by [`crate::open_with::Program::key`] (unset:
     /// found where they're installed).
     pub programs: HashMap<String, String>,
@@ -71,6 +74,7 @@ impl Default for Prefs {
             last_page: HashMap::new(),
             theme: ThemePref::System,
             accent: Accent::Neutral,
+            style: Style::Notes,
             sidebar_width: 260.0,
             sidebar_open: true,
             expanded: HashSet::new(),
@@ -81,6 +85,7 @@ impl Default for Prefs {
             zoom: 1.0,
             recent_vaults: Vec::new(),
             ai: crate::ai::AiPrefs::default(),
+            voice: crate::voice::VoicePrefs::default(),
             programs: HashMap::new(),
         }
     }

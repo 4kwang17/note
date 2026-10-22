@@ -32,7 +32,7 @@ It is a desktop app for the Mac, written entirely in Rust.
 ### ✨ What you can do
 
 - **Keep notes as files.** Every page is a Markdown file in your vault folder. Open them in Obsidian, VS Code or any text editor; Notes picks up the changes.
-- **Write in pages.** Type text, headings, lists, to-do lists, toggles, quotes, callouts, code, tables, equations, images and files. Type `/` for a menu of everything you can add.
+- **Write in pages.** Type text, headings, lists, to-do lists, toggles, quotes, callouts, code, tables, equations, quizzes, images and files. Type `/` for a menu of everything you can add. Callouts are coloured boxes, blue unless you pick another colour from the block's ⋮⋮ menu → **Color**. In every block, ⇧Enter starts a new line inside it and Enter starts a new block.
 - **Organise pages in a tree.** Put pages inside other pages (they become folders), drag them around in the sidebar, give them an emoji or icon, and mark favourites. Deleted pages go to the Trash first; restore them from there, or delete them for good one by one or all at once with **Empty trash**.
 - **Link pages.** Type `[[` to link another page. A page shows which pages link to it, and the **Graph** shows all links as a map.
 - **Find anything.** Press ⌘K to search page titles and text, in any language.
@@ -41,7 +41,7 @@ It is a desktop app for the Mac, written entirely in Rust.
 - **See your pictures and videos.** **Gallery** shows the pictures and videos in the `GALLERY` folder (next to the Notes app; **Open folder** shows it) as tiles, newest first, and picks up files you add or remove. Click a picture to see it large (← and → step through them); a video opens in your computer's video player. To rename a file, right-click its tile and choose **Rename**, or press **Rename** (or F2) on a picture open large; type the new name and press Enter (Esc gives up). The extension stays as it was.
 - **Work together.** Sync your vault folder between computers, or use a Notes server to edit the same page at the same time and see each other's cursors.
 - **Ask AI.** Ask Claude or Gemini about the open page, have selected text rewritten, and (if you turn them on) get autocomplete and new paragraphs, with your own API keys.
-- **Bring your notes with you.** Import from Notion, Obsidian, Markdown, HTML, CSV and calendar (`.ics`) files. Export a page or everything as Markdown.
+- **Bring your notes with you.** Import from Notion, Obsidian, Markdown, HTML, CSV and calendar (`.ics`) files, and the study site's lessons and quizzes. Export a page or everything as Markdown.
 
 <table>
 <tr>
@@ -121,6 +121,8 @@ Used Notes before vaults existed? Open **Settings → Server & account → Move 
 - **Daily note:** in the **Calendar**, click a day, then **Create daily note**.
 - **Another vault:** click the vault's name at the top of the sidebar to switch to a recent one, open another or **Close vault**.
 - **Text size:** ⌘+ and ⌘−, or Settings → Appearance.
+- **Study site look:** Settings → Appearance → **Style** → **Sharp** gives Notes the study site's font (Geist), neutral greys, indigo accent and rounder corners. **Mute** brings back the usual look.
+- **Read aloud and dictate:** 🔊 in a page's top bar reads it aloud from the cursor (or the top), shading each sentence as it's read; the bar at the bottom pauses, skips or stops. 🎤 records what you say and types it where the cursor was; click it again or **Done** to stop. Notes' voice server (character voices and Whisper, set up once in the `voice` folder next to the Notes app; Notes starts it when needed) does the speaking and listening, and the study site's **Listen** uses its voices too; without it, pages are read by the computer's own voice. Choose the voice, speed and dictation language in **Settings → Voice**.
 
 All keyboard shortcuts are in [Keyboard shortcuts](#shortcuts) below.
 
@@ -212,10 +214,12 @@ To keep using an Obsidian vault or a folder of Markdown notes, just open it as a
 | A spreadsheet | a `.csv` file (Korean Excel files work too) |
 | Google, Apple or Outlook Calendar | an exported `.ics` file |
 | Notes | a workspace export `.zip` |
+| The study site | **Study site** (finds the `study-site` folder in the `WEBPAGE` folder next to the Notes app), or drop that folder |
 
 To put the imported pages inside an existing page, use **Import into this page…** in that page's ⋯ menu.
 
 - A Notion database becomes a page holding the database as a spreadsheet, `Name.xlsx`, with every row; click it to open it in GridCraft. Its rows are the page's sub-pages.
+- The study site comes in its own look: a **Study Hub** page with its units, lectures and sub-topics; each of its boxes (Definition, Pitfall…) as one coloured callout holding its text; its slides and diagrams as pictures; and each quiz question as a **Quiz** block you answer and **Check** right on the page. Notes switches to the **Sharp** style for it. Only the lessons and the slides they show are read, not the site's app or voices.
 - Importing the same pages twice makes two copies. Calendar events and health logs that are already there aren't added again.
 - Files over 10 MB are left out, and one import can be up to 1 GB in total.
 
@@ -329,7 +333,7 @@ scripts/
 - **Opening attached files** (`note-app/src/open_with.rs`, **Settings → Files**): a PDF, spreadsheet or slide deck on a page opens in PdfCraft, GridCraft or DeckCraft, either chosen in Settings or downloaded by Notes into `programs/` in the Notes folder (beside the executable, or the project above `target/` for a build; `NOTES_PROGRAMS` overrides). Downloads take the latest release's Windows portable zip, checked against its `SHA256SUMS.txt`, unpacked beside the old copy and then swapped in (`NOTES_RELEASES_URL` points at a stand-in in `tests/open_files.rs`); elsewhere the release page opens. The app downloads the file to `<NOTES_HOME>/open/<id>/`, starts the program on it, and watches the copy: once a save has settled it sends the file back with `PUT /api/assets/{id}`, which keeps the file's id and name and needs edit rights on its page. In a vault that rewrites the vault's own file.
 - **Notion databases** become an `.xlsx` file (`note_core::import::xlsx`: one sheet, header frozen and bold, plain numbers as numbers, links to row pages as their names) from the database's `_all.csv` with every row, plus the row pages as sub-pages.
 - **Gallery** (`note-app/src/ui/gallery.rs`): the app reads `GALLERY/` in the Notes folder (as for `programs/`; `NOTES_GALLERY` overrides) and the folders in it, off the UI thread, when the view opens and every two seconds while it is open. Pictures are known by their extension, videos by `note_core::api::is_video_name`. Only the tiles in view are drawn, so only their pictures are read; a changed file is read again. Videos open with the system's default app. Renaming (`gallery::rename`) renames the file in its folder, keeping the extension, and refuses names that would hide it (a leading dot), have characters Windows doesn't allow, or take another file's; a folder reading started before a rename is dropped. No server is involved.
-- **Import** (`note_core::import`) turns the uploaded files into a plan — pages, assets, events, health rows and warnings — without touching the database. The server (`import_api.rs`) then writes the plan in one transaction, skipping events and health rows that already exist.
+- **Import** (`note_core::import`) turns the uploaded files into a plan — pages, assets, events, health rows and warnings — without touching the database. The server (`import_api.rs`) then writes the plan in one transaction, skipping events and health rows that already exist. The study site's `content/` has its own planner (`import/study.rs`); the app reads only `content/` and the slides it uses, and draws the site's inline SVG diagrams as PNGs first (resvg), since the server stores no SVG. Reading aloud and dictation (`voice.rs`, `ui/voice.rs`) use Notes' voice server (`voice/server.py` in the Notes folder, set up by `voice/README.md`, started by Notes on port 8765 with `--exit-with-parent`; the study site's `serve.py` forwards `/voice/*` to it and starts it too): `GET /tts` speech per sentence, fetched two ahead and played with rodio, and `POST /stt` for a recorded WAV (Whisper in `voice/stt.py`); `NOTES_VOICE_URL` points elsewhere, as the tests' stand-in does. Quiz blocks keep one question in the site's own format (`note_core::quiz` parses and grades it), written to Markdown as a ```` ```quiz ```` fence.
 
 <a name="vault-internals"></a>
 

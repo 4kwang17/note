@@ -9,6 +9,16 @@
 /programs/
 # Pictures and videos the Gallery shows (GALLERY/ in the Notes folder).
 /GALLERY/
+# The voice server's Python, models and outputs (voice/README.md sets them up).
+/voice/.venv/
+/voice/models/
+/voice/refs/
+/voice/__pycache__/
+/voice/test-*.wav
+/voice/*.log
+# Generated webpages the Webpage tab shows (WEBPAGE/ in the Notes folder), such as the study
+# site (its own project; the study site import uses it too).
+/WEBPAGE/
 
 # API keys for asking AI (ANTHROPIC_API_KEY, GEMINI_API_KEY; see the guides).
 .env

@@ -34,7 +34,7 @@ impl TextStyle {
                 };
                 TextStyle { size, bold: true, line_height: 1.3, ..body }
             }
-            BlockType::Code | BlockType::Equation => TextStyle { size: 13.5, mono: true, line_height: 1.5, ..body },
+            BlockType::Code | BlockType::Equation | BlockType::Quiz => TextStyle { size: 13.5, mono: true, line_height: 1.5, ..body },
             BlockType::Todo if checked => TextStyle { strike: true, color: p.muted, ..body },
             BlockType::Quote => TextStyle { size: 16.0, ..body },
             _ => body,
@@ -113,6 +113,13 @@ pub fn format(marks: &Marks, style: &TextStyle, p: &Palette) -> TextFormat {
 
 /// Lays out formatted text for a `TextEdit`.
 pub fn layout(ui: &Ui, rich: &RichText, style: &TextStyle, p: &Palette, wrap_width: f32) -> Arc<Galley> {
+    layout_with(ui, rich, style, p, wrap_width, false)
+}
+
+/// [`layout`], with `math_shown` drawing inline equations as readable Unicode instead of
+/// their LaTeX (for text not being edited). The galley keeps a glyph per character, the
+/// characters that show nothing drawn at no width, so positions in it are the text's.
+pub fn layout_with(ui: &Ui, rich: &RichText, style: &TextStyle, p: &Palette, wrap_width: f32, math_shown: bool) -> Arc<Galley> {
     let mut job = LayoutJob::default();
     job.wrap.max_width = wrap_width;
     job.keep_trailing_whitespace = true;
@@ -120,7 +127,23 @@ pub fn layout(ui: &Ui, rich: &RichText, style: &TextStyle, p: &Palette, wrap_wid
         job.append("", 0.0, format(&Marks::default(), style, p));
     }
     for seg in rich.segments() {
-        job.append(seg.text, 0.0, format(seg.marks, style, p));
+        if !(math_shown && seg.marks.math) {
+            job.append(seg.text, 0.0, format(seg.marks, style, p));
+            continue;
+        }
+        let shown = format(&Marks { math: false, ..seg.marks.clone() }, style, p);
+        let hidden = TextFormat { font_id: FontId::new(0.01, shown.font_id.family.clone()), color: Color32::TRANSPARENT, ..shown.clone() };
+        // Runs of shown and of hidden characters.
+        let mut run = (String::new(), true);
+        for (source, out) in seg.text.chars().zip(note_core::math::latex_by_char(seg.text)) {
+            let visible = out.is_some();
+            if visible != run.1 && !run.0.is_empty() {
+                job.append(&std::mem::take(&mut run.0), 0.0, if run.1 { shown.clone() } else { hidden.clone() });
+            }
+            run.1 = visible;
+            run.0.push(out.unwrap_or(source));
+        }
+        job.append(&run.0, 0.0, if run.1 { shown } else { hidden });
     }
     ui.fonts_mut(|f| f.layout_job(job))
 }
