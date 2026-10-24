@@ -8,7 +8,7 @@
 
 🌐 [English](README.en.md) · **한국어** · [日本語](README.ja.md)
 
-![macOS 11+](https://img.shields.io/badge/macOS-11%2B-111?logo=apple&logoColor=white) ![Rust 1.88+](https://img.shields.io/badge/Rust-1.88%2B-b7410e?logo=rust&logoColor=white)
+![macOS 11+](https://img.shields.io/badge/macOS-11%2B-111?logo=apple&logoColor=white) ![Rust 1.95+](https://img.shields.io/badge/Rust-1.95%2B-b7410e?logo=rust&logoColor=white)
 
 [← 프로젝트 첫 페이지로](../README.md)
 
@@ -285,7 +285,7 @@ Obsidian 볼트나 Markdown 노트 폴더를 계속 쓰려면 그냥 볼트로 �
 
 ### 🧰 요구 사항
 
-- Rust 1.88 이상(edition 2024).
+- Rust 1.95 이상(edition 2024).
 - `scripts/bundle-macos.sh`는 macOS 전용입니다. 앱은 순수한 [eframe](https://github.com/emilk/egui)이고 Windows에서도 빌드되지만, 테스트를 돌리는 환경은 macOS이며 Windows와 Linux는 테스트하지 않았습니다.
 
 <a name="build"></a>

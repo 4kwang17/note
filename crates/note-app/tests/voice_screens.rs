@@ -157,7 +157,7 @@ fn reading_aloud_and_dictation() {
     }
 
     // While reading, the bar changes the voice and the speed: what's next is read with them.
-    h.get_by_label_contains("Megumin").click();
+    h.get(egui_kittest::kittest::by().role(egui::accesskit::Role::Button).label_contains("Megumin")).click();
     h.run_steps(3);
     shot(&mut h, "voice-01b-voice-menu");
     h.get_by_label("Arona").click();
@@ -176,7 +176,7 @@ fn reading_aloud_and_dictation() {
     h.run_steps(2);
     h.state_mut().state.prefs.voice.accent = 0.0;
     h.run_steps(2);
-    assert!(h.query_by_label_contains("Arona").is_some() && h.query_by_label("1.5×").is_some(), "the bar shows them");
+    assert!(h.query(egui_kittest::kittest::by().role(egui::accesskit::Role::Button).label_contains("Arona")).is_some() && h.query_by_label("1.5×").is_some(), "the bar shows them");
     h.state_mut().state.voice.toggle_pause();
     wait(&mut h, "the end", |st| st.voice.reading.is_none());
     {

@@ -205,7 +205,7 @@ pub fn bar(ui: &mut Ui, st: &mut State) {
     }
     let p = st.palette;
     let card = if p.dark { p.sidebar } else { Color32::WHITE };
-    egui::Area::new(egui::Id::new("voice-bar")).anchor(Align2::CENTER_BOTTOM, vec2(0.0, -24.0)).order(egui::Order::Foreground).show(ui.ctx(), |ui| {
+    egui::Area::new(egui::Id::unique("voice-bar")).anchor(Align2::CENTER_BOTTOM, vec2(0.0, -24.0)).order(egui::Order::Foreground).show(ui.ctx(), |ui| {
         Frame::new()
             .fill(card)
             .stroke(Stroke::new(1.0, p.border))

@@ -2,7 +2,7 @@
 //! time inputs, choice chips, a segmented toggle and compact buttons.
 
 use chrono::{Datelike, Days, NaiveDate, NaiveTime};
-use egui::{Align, Align2, Color32, CornerRadius, Frame, Layout, Margin, Rect, Response, RichText, Sense, Stroke, StrokeKind, TextEdit, Ui, WidgetInfo, WidgetType, pos2, vec2};
+use egui::{Align, Align2, Color32, CornerRadius, Frame, Layout, Margin, Rect, Response, RichText, Role, Sense, Stroke, StrokeKind, TextEdit, Ui, WidgetInfo, pos2, vec2};
 use egui_material_icons::MaterialIcon;
 use egui_material_icons::icons::{ICON_CHEVRON_LEFT, ICON_CHEVRON_RIGHT, ICON_CLOSE};
 use note_core::calendar::{date_key, parse_date_key};
@@ -26,13 +26,13 @@ pub fn caption(ui: &mut Ui, text: &str, p: &Palette) -> Response {
 /// A caption and, under it, a single-line field `width` wide that the caption labels.
 pub fn field(ui: &mut Ui, label: &str, text: &mut String, hint: &str, width: f32, p: &Palette) -> Response {
     let caption = caption(ui, label, p);
-    text_field(ui, ui.id().with(("field", label)), text, hint, width, p).labelled_by(caption.id)
+    text_field(ui, ui.scope_id().with(("field", label)), text, hint, width, p).labelled_by(caption.id)
 }
 
 /// A caption and a field of several lines under it.
 pub fn area(ui: &mut Ui, label: &str, text: &mut String, hint: &str, rows: usize, p: &Palette) -> Response {
     let caption = caption(ui, label, p);
-    text_area(ui, ui.id().with(("field", label)), text, hint, rows, p).labelled_by(caption.id)
+    text_area(ui, ui.scope_id().with(("field", label)), text, hint, rows, p).labelled_by(caption.id)
 }
 
 /// The frame of the health dialogs: the popup look with room to breathe.
@@ -133,7 +133,7 @@ pub fn relative_day(day: NaiveDate, today: NaiveDate) -> String {
 /// Returns the date while the text is a valid one.
 pub fn date_field(ui: &mut Ui, label: &str, text: &mut String, today: NaiveDate, p: &Palette) -> Option<NaiveDate> {
     let caption = caption(ui, label, p);
-    let id = ui.id().with(("field", label));
+    let id = ui.scope_id().with(("field", label));
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         let parsed = parse_date_key(text.trim());
@@ -208,7 +208,7 @@ pub fn thousands(n: i64) -> String {
 /// A small square icon button for stepping (‹ ›).
 fn step_button(ui: &mut Ui, icon: MaterialIcon, tip: &str, p: &Palette) -> Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(24.0, CONTROL_H), Sense::click());
-    resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, tip));
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, tip));
     if resp.hovered() {
         ui.painter().rect_filled(rect, CornerRadius::same(6), p.hover);
     }
@@ -234,7 +234,7 @@ pub fn chips(ui: &mut Ui, labels: &[&str], chosen: Option<usize>, p: &Palette) -
 pub fn chip(ui: &mut Ui, label: &str, chosen: bool, p: &Palette) -> Response {
     let galley = ui.painter().layout_no_wrap(label.to_owned(), font(13.5), p.text);
     let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x + 22.0, CONTROL_H - 2.0), Sense::click());
-    resp.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, chosen, label));
+    resp.widget_info(|| WidgetInfo::selected(Role::Button, true, chosen, label));
     let (fill, stroke) = if chosen {
         (p.accent.gamma_multiply(0.12), Stroke::new(1.0, p.accent.gamma_multiply(0.8)))
     } else if resp.hovered() {
@@ -255,8 +255,8 @@ pub fn stars(ui: &mut Ui, value: &mut Option<u8>, names: &[&str; 5], p: &Palette
     let responses: Vec<Response> = (0..5u8)
         .map(|i| {
             let rect = Rect::from_min_size(pos2(row.left() + size.x * f32::from(i), row.top()), size);
-            let resp = ui.interact(rect, ui.id().with(("star", i)), Sense::click());
-            resp.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, *value == Some(i + 1), names[usize::from(i)]));
+            let resp = ui.interact(rect, ui.scope_id().with(("star", i)), Sense::click());
+            resp.widget_info(|| WidgetInfo::selected(Role::Button, true, *value == Some(i + 1), names[usize::from(i)]));
             resp
         })
         .collect();
@@ -285,9 +285,9 @@ pub fn segmented<T: Copy + PartialEq>(ui: &mut Ui, value: T, options: &[(T, &str
     for (((option, label), galley), w) in options.iter().zip(galleys).zip(widths) {
         let rect = Rect::from_min_size(pos2(x, outer.top() + 2.0), vec2(w, outer.height() - 4.0));
         x += w;
-        let resp = ui.interact(rect, ui.id().with(("segment", *label)), Sense::click());
+        let resp = ui.interact(rect, ui.scope_id().with(("segment", *label)), Sense::click());
         let chosen = *option == value;
-        resp.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, chosen, *label));
+        resp.widget_info(|| WidgetInfo::selected(Role::Button, true, chosen, *label));
         if chosen {
             ui.painter().rect(rect, CornerRadius::same(5), p.bg, Stroke::new(1.0, p.border), StrokeKind::Inside);
         }
@@ -323,7 +323,7 @@ pub fn button(ui: &mut Ui, icon: Option<MaterialIcon>, text: &str, look: Look, e
     let pad = if icon.is_some() { 10.0 } else { 12.0 };
     let size = vec2(galley.size().x + icon_w + pad * 2.0, CONTROL_H);
     let (rect, resp) = ui.allocate_exact_size(size, if enabled { Sense::click() } else { Sense::hover() });
-    resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, text));
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, text));
     let hovered = enabled && resp.hovered();
     let (fill, stroke) = match look {
         Look::Accent => (if hovered { p.accent.gamma_multiply(0.88) } else { p.accent }, Stroke::NONE),

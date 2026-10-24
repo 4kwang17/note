@@ -627,7 +627,7 @@ fn finish_drag(ui: &Ui, st: &mut State, m: &Model, days: &[(Rect, NaiveDate)]) {
         ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
         if let Some(pos) = pos {
             let p = m.p;
-            egui::Area::new(EguiId::new("cal-drag-ghost")).order(Order::Tooltip).interactable(false).fixed_pos(pos + vec2(12.0, 8.0)).show(ui.ctx(), |ui| {
+            egui::Area::new(EguiId::unique("cal-drag-ghost")).order(Order::Tooltip).interactable(false).fixed_pos(pos + vec2(12.0, 8.0)).show(ui.ctx(), |ui| {
                 let g = one_line(ui, &[(event.title.as_str(), font(12.5), p.text)], 220.0);
                 let (rect, _) = ui.allocate_exact_size(vec2(g.size().x + 18.0, 24.0), Sense::hover());
                 let shadow = ui.visuals().popup_shadow;
@@ -693,7 +693,7 @@ fn sheet(ui: &Ui, m: &Model, day: NaiveDate, full: Rect, out: &mut Out) {
     let p = m.p;
     let width = (full.width() - 24.0).min(560.0);
     let left = full.center().x - width / 2.0;
-    egui::Area::new(EguiId::new("cal-day-sheet")).order(Order::Middle).pivot(Align2::LEFT_BOTTOM).fixed_pos(pos2(left, full.bottom())).show(ui.ctx(), |ui| {
+    egui::Area::new(EguiId::unique("cal-day-sheet")).order(Order::Middle).pivot(Align2::LEFT_BOTTOM).fixed_pos(pos2(left, full.bottom())).show(ui.ctx(), |ui| {
         let r = CornerRadius { nw: 14, ne: 14, sw: 0, se: 0 };
         Frame::new()
             .fill(ui.visuals().window_fill)

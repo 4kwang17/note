@@ -340,7 +340,7 @@ fn past_header(ui: &mut Ui, p: &Palette, count: usize, open: bool) -> egui::Resp
     let text = format!("Past invites ({count})");
     let g = ui.painter().layout_no_wrap(text, font(13.5), p.muted);
     let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + 34.0, 28.0), Sense::click());
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Past invites ({count})")));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Past invites ({count})")));
     if resp.hovered() {
         ui.painter().rect_filled(rect, CornerRadius::same(6), p.hover);
     }

@@ -51,7 +51,7 @@ pub(super) fn show(ui: &mut Ui, m: &Model, out: &mut Out) {
     }
     painter.hline(rect.x_range(), painter.round_to_pixel_center(body_top), stroke);
     painter.text(pos2(rect.left() + GUTTER - 8.0, all_day_top + 4.0 + LINE / 2.0 - 1.0), Align2::RIGHT_CENTER, "all-day", font(11.0), p.muted);
-    paint_week_bars(ui, m, &days, &bars, &limits, x, all_day_top + 4.0, EguiId::new("cal-week-bar"), out);
+    paint_week_bars(ui, m, &days, &bars, &limits, x, all_day_top + 4.0, EguiId::unique("cal-week-bar"), out);
 
     // The hours scroll; they open at the week's first hour, 08:00 at the latest.
     let first_hour = days
@@ -77,8 +77,8 @@ pub(super) fn show(ui: &mut Ui, m: &Model, out: &mut Out) {
 fn head(ui: &Ui, m: &Model, column: Rect, top: Rect, last: bool, day: NaiveDate, out: &mut Out) {
     let p = &m.p;
     let radius = CornerRadius { ne: if last { RADIUS } else { 0 }, ..CornerRadius::ZERO };
-    let resp = ui.interact(top, EguiId::new(("cal-week-day", day)), Sense::click());
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, day_label(day)));
+    let resp = ui.interact(top, EguiId::unique(("cal-week-day", day)), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, day_label(day)));
     if m.highlights.contains_key(&day) {
         ui.painter().rect_filled(top, radius, p.workout);
     }
@@ -94,19 +94,19 @@ fn head(ui: &Ui, m: &Model, column: Rect, top: Rect, last: bool, day: NaiveDate,
     let number = paint_day_number(ui, &day.format("%-d").to_string(), pos2(x - 5.0, top.top() + 35.0), Align2::LEFT_CENTER, today, p.text, p, 15.0);
     let mut after = number.right();
     if m.note_days.contains(&day) {
-        after = note_dot(ui, pos2(number.right() + 5.0, number.center().y), EguiId::new(("cal-week-note", day)), p).right();
+        after = note_dot(ui, pos2(number.right() + 5.0, number.center().y), EguiId::unique(("cal-week-note", day)), p).right();
     }
     if let Some(label) = m.highlights.get(&day) {
         let tick = Rect::from_center_size(pos2(after + 9.0, number.center().y), vec2(16.0, 16.0));
         paint_icon(ui, ICON_CHECK, tick.center(), 15.0, p.workout_chip);
-        ui.interact(tick, EguiId::new(("cal-week-workout", day)), Sense::hover()).on_hover_text(format!("Your workout: {label}"));
+        ui.interact(tick, EguiId::unique(("cal-week-workout", day)), Sense::hover()).on_hover_text(format!("Your workout: {label}"));
     }
     if let Some(counts) = m.markers.get(&day) {
         let right = top.right() - 7.0;
         let left = paint_markers(ui, counts, right, name_y, name.right() + 6.0, p);
         if left < right {
             let area = Rect::from_min_max(pos2(left, name_y - 8.0), pos2(right, name_y + 8.0));
-            ui.interact(area, EguiId::new(("cal-week-markers", day)), Sense::hover()).on_hover_text(markers_text(counts));
+            ui.interact(area, EguiId::unique(("cal-week-markers", day)), Sense::hover()).on_hover_text(markers_text(counts));
         }
     }
     if m.selected == Some(day) {
@@ -129,7 +129,7 @@ fn time_grid(ui: &mut Ui, m: &Model, days: &[NaiveDate], col_w: f32, out: &mut O
     let col = |c: usize| Rect::from_min_size(pos2(x0 + c as f32 * col_w, rect.top()), vec2(col_w, rect.height()));
     for (c, day) in days.iter().enumerate() {
         let column = col(c);
-        let resp = ui.interact(column, EguiId::new(("cal-week-col", *day)), Sense::click());
+        let resp = ui.interact(column, EguiId::unique(("cal-week-col", *day)), Sense::click());
         if m.drop_hover(ui, column) {
             ui.painter().rect_filled(column, 0.0, p.block_selection);
         }
@@ -185,7 +185,7 @@ fn blocks(ui: &Ui, m: &Model, day: NaiveDate, column: Rect, out: &mut Out) {
         let x = column.left() + 2.0 + lane as f32 * lane_w;
         let y = column.top() + top / 60.0 * HOUR + 1.0;
         let rect = Rect::from_min_size(pos2(x, y), vec2(lane_w - 2.0, (height / 60.0 * HOUR - 2.0).max(16.0)));
-        let id = EguiId::new(("cal-block", e.id, day));
+        let id = EguiId::unique(("cal-block", e.id, day));
         let resp = chip_response(ui, m, rect, id, e, |_| day, out);
         paint_chip(ui, rect, e, p, ChipLook { starts: true, ends: true, hovered: resp.hovered() && m.drag.is_none(), lifted: m.dragging(e) });
         block_text(ui, m, rect, e, id, out);

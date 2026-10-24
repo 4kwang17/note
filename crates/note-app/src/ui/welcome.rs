@@ -142,8 +142,8 @@ fn choice_card(ui: &mut Ui, st: &State, icon: egui_material_icons::MaterialIcon,
             });
         })
         .response;
-    let click = ui.interact(resp.rect, ui.id().with(title), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-    click.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, title));
+    let click = ui.interact(resp.rect, ui.scope_id().with(title), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    click.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, title));
     if click.hovered() {
         ui.painter().rect_stroke(resp.rect, CornerRadius::same(10), Stroke::new(1.5, p.accent), egui::StrokeKind::Inside);
     }

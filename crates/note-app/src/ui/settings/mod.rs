@@ -302,7 +302,7 @@ fn nav_heading(ui: &mut Ui, p: &Palette, text: &str) {
 fn nav_row(ui: &mut Ui, p: &Palette, s: Section, active: bool, vault: bool) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
     let label = s.label_in(vault);
-    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, active, label));
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, active, label));
     if active {
         ui.painter().rect_filled(rect, CornerRadius::same(6), p.selected);
     } else if resp.hovered() {
@@ -324,7 +324,7 @@ fn nav_row(ui: &mut Ui, p: &Palette, s: Section, active: bool, vault: bool) -> e
 fn tab(ui: &mut Ui, p: &Palette, s: Section, active: bool, vault: bool) -> egui::Response {
     let g = ui.painter().layout_no_wrap(s.short_label(vault).to_owned(), font(13.5), Color32::PLACEHOLDER);
     let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + 20.0, 38.0), Sense::click());
-    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, active, s.label_in(vault)));
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, active, s.label_in(vault)));
     let color = if active || resp.hovered() { p.text } else { p.muted };
     ui.painter().galley(pos2(rect.left() + 10.0, rect.center().y - g.size().y / 2.0), g, color);
     if active {

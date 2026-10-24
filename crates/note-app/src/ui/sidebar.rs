@@ -150,7 +150,7 @@ fn section_header(ui: &mut Ui, st: &mut State, title: &str, add: Option<Material
     let p = st.palette;
     let open = !st.prefs.collapsed_sections.contains(title);
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::CollapsingHeader, true, title));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, title));
     if resp.hovered() {
         ui.painter().rect_filled(rect, CornerRadius::same(5), p.hover);
     }
@@ -165,7 +165,7 @@ fn section_header(ui: &mut Ui, st: &mut State, title: &str, add: Option<Material
         && (resp.hovered() || ui.rect_contains_pointer(rect))
     {
         let r = Rect::from_center_size(pos2(rect.right() - 14.0, rect.center().y), vec2(22.0, 22.0));
-        let b = ui.interact(r, EguiId::new(("section-add", title)), Sense::click()).on_hover_text("New page");
+        let b = ui.interact(r, EguiId::unique(("section-add", title)), Sense::click()).on_hover_text("New page");
         if b.hovered() {
             ui.painter().rect_filled(r, CornerRadius::same(4), p.hover);
         }
@@ -187,7 +187,7 @@ fn section_header(ui: &mut Ui, st: &mut State, title: &str, add: Option<Material
 
 fn plain_row(ui: &mut Ui, p: &Palette, icon: MaterialIcon, label: &str, active: bool) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
     if active {
         ui.painter().rect_filled(rect, CornerRadius::same(5), p.selected);
     } else if resp.hovered() {
@@ -337,9 +337,9 @@ fn tree_row(ui: &mut Ui, st: &mut State, node: &TreeNode, depth: usize, section:
     let id = page.id;
     let open = st.prefs.expanded.contains(&id);
     let active = st.route == Route::Page(id);
-    let row_id = EguiId::new(("tree-row", section, id));
+    let row_id = EguiId::unique(("tree-row", section, id));
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click_and_drag());
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, page.display_title()));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, page.display_title()));
     let me_email = st.me.as_ref().map(|m| m.email.clone()).unwrap_or_default();
     let draggable = can_drag_page(id, &st.tree, &me_email);
 
@@ -387,7 +387,7 @@ fn tree_row(ui: &mut Ui, st: &mut State, node: &TreeNode, depth: usize, section:
             let te = child.add(TextEdit::singleline(text).desired_width(r.width()).margin(egui::Margin::symmetric(4, 2)));
             // Enter or clicking elsewhere saves; the field takes focus when renaming starts.
             if te.lost_focus() {
-                child.ctx().data_mut(|d| d.insert_temp(EguiId::new("rename-commit"), true));
+                child.ctx().data_mut(|d| d.insert_temp(EguiId::unique("rename-commit"), true));
             } else if !te.has_focus() {
                 te.request_focus();
             }
@@ -654,7 +654,7 @@ fn finish_drag(ui: &mut Ui, st: &mut State) {
     ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
     if let Some(pos) = ui.ctx().pointer_hover_pos() {
         let title = st.page_title(active);
-        egui::Area::new(EguiId::new("tree-drag-ghost")).order(egui::Order::Tooltip).fixed_pos(pos + vec2(12.0, 4.0)).show(ui.ctx(), |ui| {
+        egui::Area::new(EguiId::unique("tree-drag-ghost")).order(egui::Order::Tooltip).fixed_pos(pos + vec2(12.0, 4.0)).show(ui.ctx(), |ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 ui.label(title);
             });
@@ -717,7 +717,7 @@ pub fn move_pages(st: &mut State, pages: Vec<Id>, parent: Option<Id>, position: 
 }
 
 fn rename_commit(ui: &mut Ui, st: &mut State) {
-    let commit = ui.ctx().data_mut(|d| d.remove_temp::<bool>(EguiId::new("rename-commit"))).unwrap_or(false);
+    let commit = ui.ctx().data_mut(|d| d.remove_temp::<bool>(EguiId::unique("rename-commit"))).unwrap_or(false);
     // Escape cancels (the field lost focus to it, which would otherwise save).
     if st.ui.sidebar.renaming.is_some() && ui.input(|i| i.key_pressed(Key::Escape)) {
         st.ui.sidebar.renaming = None;
@@ -733,7 +733,7 @@ fn workspace_dialogs(ui: &mut Ui, st: &mut State) {
     if let Some(name) = st.ui.sidebar.new_workspace.clone() {
         let mut name = name;
         let mut done: Option<bool> = None;
-        egui::Modal::new(EguiId::new("new-workspace")).show(ui.ctx(), |ui| {
+        egui::Modal::new(EguiId::unique("new-workspace")).show(ui.ctx(), |ui| {
             ui.set_width(340.0);
             ui.label(RichText::new("Create a workspace").font(bold(16.0)));
             ui.add_space(8.0);
@@ -771,7 +771,7 @@ fn workspace_dialogs(ui: &mut Ui, st: &mut State) {
     if let Some(link) = st.ui.sidebar.join.clone() {
         let mut link = link;
         let mut done: Option<bool> = None;
-        egui::Modal::new(EguiId::new("join-workspace")).show(ui.ctx(), |ui| {
+        egui::Modal::new(EguiId::unique("join-workspace")).show(ui.ctx(), |ui| {
             ui.set_width(380.0);
             ui.label(RichText::new("Join a workspace").font(bold(16.0)));
             ui.label(RichText::new("Paste the invite link someone sent you.").color(p.muted));

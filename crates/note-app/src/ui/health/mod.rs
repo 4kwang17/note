@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use chrono::{Days, Local, NaiveDate};
 use egui::text::{LayoutJob, TextWrapping};
-use egui::{Align, Align2, Color32, CornerRadius, FontId, Galley, Layout, Rect, RichText, ScrollArea, Sense, Stroke, Ui, WidgetInfo, WidgetType, pos2, vec2};
+use egui::{Align, Align2, Color32, CornerRadius, FontId, Galley, Layout, Rect, RichText, ScrollArea, Sense, Stroke, Ui, WidgetInfo, pos2, vec2};
 use egui_material_icons::MaterialIcon;
 use egui_material_icons::icons::*;
 use note_core::api::{Food, HealthEntry, HealthKind, Id, Member, Role, User};
@@ -667,7 +667,7 @@ fn log_button(ui: &mut Ui, v: &View<'_>, acts: &mut Vec<Act>) {
 /// a check when chosen.
 fn menu_row(ui: &mut Ui, label: &str, chosen: bool, p: &Palette, lead: impl FnOnce(&egui::Painter, egui::Pos2)) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width().max(160.0), 30.0), Sense::click());
-    resp.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, chosen, label));
+    resp.widget_info(|| WidgetInfo::selected(egui::Role::Button, true, chosen, label));
     if resp.hovered() {
         ui.painter().rect_filled(rect, CornerRadius::same(5), p.hover);
     }
@@ -718,7 +718,7 @@ fn tab_button(ui: &mut Ui, tab: Tab, chosen: bool, p: &Palette) -> egui::Respons
     let font_id = if chosen { bold(14.0) } else { font(14.0) };
     let galley = ui.painter().layout_no_wrap(label.to_owned(), font_id, p.text);
     let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x + 20.0, 36.0), Sense::click());
-    resp.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, chosen, label));
+    resp.widget_info(|| WidgetInfo::selected(egui::Role::Button, true, chosen, label));
     let color = if chosen || resp.hovered() { p.text } else { p.muted };
     if resp.hovered() && !chosen {
         ui.painter().rect_filled(rect.shrink2(vec2(0.0, 4.0)), CornerRadius::same(6), p.hover);
@@ -747,7 +747,7 @@ fn member_filter(ui: &mut Ui, v: &View<'_>, acts: &mut Vec<Act>) {
     let label = current.as_ref().map_or("Everyone", |c| c.label.as_str()).to_owned();
     let galley = ui.painter().layout_no_wrap(label.clone(), font(13.5), p.text);
     let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x + 58.0, fields::CONTROL_H), Sense::click());
-    resp.widget_info(|| WidgetInfo::labeled(WidgetType::ComboBox, true, format!("Member: {label}")));
+    resp.widget_info(|| WidgetInfo::labeled(egui::Role::ComboBox, true, format!("Member: {label}")));
     let fill = if resp.hovered() { p.hover } else { Color32::TRANSPARENT };
     ui.painter().rect(rect, CornerRadius::same(6), fill, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
     let lead = pos2(rect.left() + 17.0, rect.center().y);

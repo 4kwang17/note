@@ -252,7 +252,7 @@ fn graph_walkthrough() {
     let (a, b) = (st(&h).ui.graph.screen_pos(team).unwrap(), st(&h).ui.graph.screen_pos(meetings).unwrap());
     h.hover_at(a);
     h.step();
-    h.event(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, 100.0), phase: egui::TouchPhase::Move, modifiers: egui::Modifiers::NONE });
+    h.event(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, 100.0), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Wheel, modifiers: egui::Modifiers::NONE });
     h.run_steps(40);
     let (a2, b2) = (st(&h).ui.graph.screen_pos(team).unwrap(), st(&h).ui.graph.screen_pos(meetings).unwrap());
     assert!(a2.distance(a) < 1.0, "the node under the pointer stays put: {a:?} → {a2:?}");

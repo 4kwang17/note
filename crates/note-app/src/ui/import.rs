@@ -487,7 +487,7 @@ fn tile(ui: &mut Ui, st: &State, t: &SourceTile) -> egui::Response {
     let p = st.palette;
     let width = ui.available_width();
     let (rect, resp) = ui.allocate_exact_size(vec2(width, 52.0), Sense::click());
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, t.title));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, t.title));
     if resp.hovered() {
         ui.painter().rect_filled(rect, 6.0, p.hover);
     }
@@ -540,7 +540,7 @@ pub fn show(ui: &mut Ui, st: &mut State) {
         Events(bool),
     }
     let mut act: Option<Act> = None;
-    let modal = egui::Modal::new(egui::Id::new("import")).show(ui.ctx(), |ui| {
+    let modal = egui::Modal::new(egui::Id::unique("import")).show(ui.ctx(), |ui| {
         ui.set_width(460.0);
         let Some(d) = &st.ui.import else { return };
         let title = match parent {
@@ -736,7 +736,7 @@ pub fn drops(ui: &mut Ui, st: &mut State) {
     if hovering && can {
         let p = st.palette;
         let rect = ui.ctx().content_rect();
-        let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("drop-hint")));
+        let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("drop-hint")));
         painter.rect_filled(rect, 0.0, if p.dark { Color32::from_black_alpha(225) } else { Color32::from_white_alpha(235) });
         painter.rect_stroke(rect.shrink(12.0), 12.0, egui::Stroke::new(2.0, p.accent), egui::StrokeKind::Inside);
         painter.text(rect.center(), egui::Align2::CENTER_CENTER, "Drop to import", bold(22.0), p.text);

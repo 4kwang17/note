@@ -3,8 +3,9 @@
 //! Users sign up with an email and password (argon2id). A session is a random bearer
 //! token; only its SHA-256 is stored, so a leaked database doesn't leak sessions.
 
-use argon2::password_hash::SaltString;
-use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
+use argon2::Argon2;
+use argon2::password_hash::phc::PasswordHash;
+use argon2::password_hash::{PasswordHasher, PasswordVerifier};
 use axum::extract::{FromRequestParts, Query, State};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, header};
@@ -50,7 +51,7 @@ pub fn bearer(headers: &HeaderMap) -> Option<String> {
 }
 
 pub fn token_hash(token: &str) -> String {
-    format!("{:x}", Sha256::digest(token.as_bytes()))
+    Sha256::digest(token.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// Looks up a session token.
@@ -94,8 +95,7 @@ fn check_password(password: &str) -> ApiResult<()> {
 }
 
 pub fn hash_password(password: &str) -> ApiResult<String> {
-    let salt = SaltString::encode_b64(&rand::random::<[u8; 16]>()).map_err(AppError::internal)?;
-    Argon2::default().hash_password(password.as_bytes(), &salt).map(|h| h.to_string()).map_err(AppError::internal)
+    Argon2::default().hash_password_with_salt(password.as_bytes(), &rand::random::<[u8; 16]>()).map(|h: PasswordHash| h.to_string()).map_err(AppError::internal)
 }
 
 fn verify_password(password: &str, hash: &str) -> bool {

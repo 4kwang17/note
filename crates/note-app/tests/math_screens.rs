@@ -31,7 +31,7 @@ const SAMPLES: &[&str] = &[
 
 #[test]
 fn equations() {
-    let mut h = Harness::builder().with_size([960.0, 1700.0]).with_theme(egui::Theme::Light).build_ui(|ui| {
+    let mut h = Harness::builder().with_size([960.0, 1700.0]).with_theme(egui::Theme::Light).with_context_setup(|ctx| ctx.set_fonts(note_app::theme::fonts())).build_ui(|ui| {
         ui.painter().rect_filled(ui.max_rect(), 0.0, Color32::WHITE);
         ui.spacing_mut().item_spacing.y = 6.0;
         for source in SAMPLES {
@@ -43,7 +43,6 @@ fn equations() {
             ui.add_space(8.0);
         }
     });
-    h.ctx.set_fonts(note_app::theme::fonts());
     h.run_steps(3);
     let dir = std::env::var("NOTES_SCREENS").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("screens"));
     std::fs::create_dir_all(&dir).unwrap();

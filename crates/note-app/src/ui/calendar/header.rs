@@ -101,8 +101,8 @@ fn view_toggle(ui: &mut Ui, p: &Palette, view: CalendarView, compact: bool) -> O
     let mut picked = None;
     for (k, (v, label, key, icon)) in options.into_iter().enumerate() {
         let r = Rect::from_min_size(pos2(rect.left() + 2.0 + k as f32 * seg, rect.top() + 2.0), vec2(seg, 24.0));
-        let resp = ui.interact(r, EguiId::new(("cal-view", k)), Sense::click());
-        resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, v == view, label));
+        let resp = ui.interact(r, EguiId::unique(("cal-view", k)), Sense::click());
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, v == view, label));
         let on = v == view;
         if on {
             ui.painter().rect_filled(r, CornerRadius::same(5), if p.dark { p.selected } else { p.bg });
@@ -125,7 +125,7 @@ fn view_toggle(ui: &mut Ui, p: &Palette, view: CalendarView, compact: bool) -> O
 fn outline_button(ui: &mut Ui, text: &str, p: &Palette) -> Response {
     let g = ui.painter().layout_no_wrap(text.to_owned(), font(13.0), p.text);
     let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + 22.0, 28.0), Sense::click());
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, text));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, text));
     if resp.hovered() {
         ui.painter().rect_filled(rect, CornerRadius::same(6), p.hover);
     }
@@ -140,7 +140,7 @@ fn new_event_button(ui: &mut Ui, p: &Palette, compact: bool) -> Response {
     let g = ui.painter().layout_no_wrap("New event".to_owned(), font(13.0), fg);
     let w = if compact { 28.0 } else { g.size().x + 40.0 };
     let (rect, resp) = ui.allocate_exact_size(vec2(w, 28.0), Sense::click());
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "New event"));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "New event"));
     let fill = if resp.hovered() { p.accent.gamma_multiply(0.86) } else { p.accent };
     ui.painter().rect_filled(rect, CornerRadius::same(6), fill);
     if compact {

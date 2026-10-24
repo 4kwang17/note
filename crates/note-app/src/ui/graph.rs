@@ -60,7 +60,7 @@ impl Default for Options {
 
 impl Options {
     fn key() -> egui::Id {
-        egui::Id::new("graph-options")
+        egui::Id::unique("graph-options")
     }
 
     fn load(ctx: &egui::Context) -> Options {
@@ -673,7 +673,7 @@ fn switches(ui: &mut Ui, options: &mut Options, p: &Palette) -> bool {
 }
 
 fn filter_box(ui: &mut Ui, filter: &mut String, width: f32, p: &Palette) {
-    let id = egui::Id::new("graph-filter");
+    let id = egui::Id::unique("graph-filter");
     let (rect, resp) = ui.allocate_exact_size(vec2(width, 30.0), Sense::click());
     if resp.clicked() {
         ui.memory_mut(|m| m.request_focus(id));
@@ -709,7 +709,7 @@ fn switch(ui: &mut Ui, on: &mut bool, label: &str, p: &Palette) -> bool {
     if flipped {
         *on = !*on;
     }
-    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, *on, label));
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, *on, label));
     let t = ui.ctx().animate_bool_responsive(resp.id, *on);
     let track = Rect::from_min_size(pos2(rect.left(), rect.center().y - SWITCH.y / 2.0), SWITCH);
     let off = if resp.hovered() { p.faint } else { p.border.lerp_to_gamma(p.faint, 0.6) };
@@ -729,8 +729,8 @@ fn canvas(ui: &mut Ui, st: &mut State, rect: Rect, options: Options) {
     let p = st.palette;
     let current = st.workspace.and_then(|ws| st.prefs.last_page.get(&ws).copied());
     let loading = st.workspace.is_some() && (!st.tree_loaded || st.ui.graph.links_for.is_none());
-    let resp = ui.interact(rect, egui::Id::new("graph-canvas"), Sense::click_and_drag());
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, "Graph"));
+    let resp = ui.interact(rect, egui::Id::unique("graph-canvas"), Sense::click_and_drag());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Unknown, true, "Graph"));
     let dt = ui.input(|i| i.stable_dt).clamp(1.0 / 240.0, 0.1);
     let g = &mut st.ui.graph;
     g.canvas = rect;
@@ -806,6 +806,6 @@ fn camera_buttons(ui: &mut Ui, g: &mut GraphState, canvas: Rect, p: &Palette) ->
 
 fn camera_button(ui: &mut Ui, icon: egui_material_icons::MaterialIcon, tip: &str, p: &Palette) -> bool {
     let resp = icon_button(ui, icon, tip, p);
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tip));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
     resp.clicked()
 }

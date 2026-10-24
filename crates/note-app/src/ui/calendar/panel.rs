@@ -89,8 +89,8 @@ fn section(ui: &mut Ui, title: &str, add: Option<&str>, p: &Palette) -> Option<R
     let label = add?;
     let g = ui.painter().layout_no_wrap(label.to_owned(), font(12.5), p.muted);
     let button = Rect::from_min_max(pos2(rect.right() - g.size().x - 30.0, rect.top()), rect.max);
-    let resp = ui.interact(button, ui.id().with(("cal-section-add", title)), Sense::click());
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("+ {label}")));
+    let resp = ui.interact(button, ui.scope_id().with(("cal-section-add", title)), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("+ {label}")));
     let color = if resp.hovered() { p.text } else { p.muted };
     if resp.hovered() {
         ui.painter().rect_filled(button, CornerRadius::same(5), p.hover);
@@ -103,7 +103,7 @@ fn section(ui: &mut Ui, title: &str, add: Option<&str>, p: &Palette) -> Option<R
 /// A full-width button with a thin border and an icon.
 fn wide_button(ui: &mut Ui, icon: MaterialIcon, text: &str, p: &Palette) -> Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, text));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, text));
     if resp.hovered() {
         ui.painter().rect_filled(rect, CornerRadius::same(6), p.hover);
     }
@@ -122,7 +122,7 @@ fn event_card(ui: &mut Ui, m: &Model, e: &CalendarEvent, out: &mut Out) {
     let time = one_line(ui, &[(when(e).as_str(), font(12.0), p.muted)], w - 22.0);
     let h = 8.0 + title.size().y + 2.0 + time.size().y + if page.is_some() { 24.0 } else { 0.0 } + 8.0;
     let (rect, resp) = ui.allocate_exact_size(vec2(w, h), Sense::click());
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &e.title));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &e.title));
     paint_chip(ui, rect, e, p, ChipLook { starts: true, ends: true, hovered: resp.hovered(), lifted: false });
     let x = rect.left() + 13.0;
     let mut y = rect.top() + 8.0;
@@ -135,7 +135,7 @@ fn event_card(ui: &mut Ui, m: &Model, e: &CalendarEvent, out: &mut Out) {
     if let Some(page) = page {
         let g = one_line(ui, &[(page.title.as_str(), font(12.5), p.text)], w - 44.0);
         let line = Rect::from_min_size(pos2(x - 4.0, y + 4.0), vec2(g.size().x + 26.0, 20.0));
-        let link = ui.interact(line, ui.id().with(("cal-panel-page", e.id)), if page.known { Sense::click() } else { Sense::hover() });
+        let link = ui.interact(line, ui.scope_id().with(("cal-panel-page", e.id)), if page.known { Sense::click() } else { Sense::hover() });
         let color = if !page.known {
             p.muted
         } else if link.hovered() {
@@ -168,7 +168,7 @@ fn health_row(ui: &mut Ui, entry: &DayEntry, editable: bool, p: &Palette) -> Res
     let meta = wrapped(ui, &meta, font(12.0), p.muted, w - 44.0, 2);
     let h = 7.0 + summary.size().y + 2.0 + meta.size().y + 7.0;
     let (rect, resp) = ui.allocate_exact_size(vec2(w, h), Sense::click());
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &entry.summary));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &entry.summary));
     if resp.hovered() {
         ui.painter().rect_filled(rect, CornerRadius::same(6), p.hover);
     }

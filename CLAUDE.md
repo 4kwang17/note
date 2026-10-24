@@ -29,6 +29,11 @@ Do **not** run `cargo fmt`: the code isn't formatted with default rustfmt settin
 - User-facing text (README, UI strings) doesn't mention other apps the project was derived from. Notion and Obsidian may be named as import sources or apps that open the same files, not as models.
 - Commit or push only when asked. Remote: https://github.com/4kwang17/note (branch `main`).
 
+## Dependencies
+
+- Rust 1.95+ (`rust-version` in Cargo.toml; README.md and the guides say the same). Upgraded together on 2026-10-24: egui/eframe/egui_extras/egui_kittest 0.37, egui_material_icons 0.9, reqwest 0.13 (`rustls` feature; the server tests also need `query`), tokio-tungstenite 0.30, zip 9, scraper 0.29, rodio 0.23, argon2 0.6 (hashes parsed with `password_hash::phc::PasswordHash`), rand 0.10, sha2 0.11, tower-http 0.7, base64 0.23.
+- egui 0.37: ids are `Id::unique(...)` (`Id::new` is deprecated), or `ui.scope_id().with(...)` for ones local to a widget; accessibility roles are `egui::Role` (was `WidgetType`). Its `monochrome_emoji_fonts` feature keeps egui's own emoji font as the fallback after the bundled Noto Emoji (`theme.rs`).
+
 ## Decisions
 
 - Desktop app only (no web or mobile client). Invite and share links open a short server-rendered page explaining how to open them in the app.

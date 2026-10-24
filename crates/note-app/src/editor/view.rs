@@ -255,7 +255,7 @@ fn hover_shade(ui: &Ui, resp: &Response, p: &Palette) {
 
 impl PageEditor {
     fn text_id(&self, target: &TextTarget) -> EguiId {
-        EguiId::new(("block-text", self.page_id, target))
+        EguiId::unique(("block-text", self.page_id, target))
     }
 
     /// Draws the page body; returns what the app should do.
@@ -343,7 +343,7 @@ impl PageEditor {
             // still reaches the text under it.
             if selected && editable && self.drag.is_none() {
                 let body = Rect::from_min_max(pos2(rect.left() + indent, rect.top()), rect.max);
-                if ui.interact(body, EguiId::new(("grab", &id)), Sense::drag()).drag_started() {
+                if ui.interact(body, EguiId::unique(("grab", &id)), Sense::drag()).drag_started() {
                     self.drag = Some(Drag { ids: self.selection_roots(), target: None });
                     self.menu_for = None;
                     self.caret = None;
@@ -373,7 +373,7 @@ impl PageEditor {
         // Click below the last block: keep typing at the end.
         let rest = ui.available_rect_before_wrap();
         let below = Rect::from_min_size(rest.min, vec2(rest.width(), rest.height().max(120.0)));
-        let below_resp = ui.interact(below, EguiId::new(("below", self.page_id)), Sense::click());
+        let below_resp = ui.interact(below, EguiId::unique(("below", self.page_id)), Sense::click());
         if below_resp.clicked() && editable {
             match self.rows.last() {
                 Some(last) if last.block.kind == BlockType::Paragraph && last.block.text.is_empty() && last.depth == 0 => {
@@ -1449,7 +1449,7 @@ impl PageEditor {
         }
         let p = cx.palette;
         let mut chosen = None;
-        egui::Area::new(EguiId::new(("slash", self.page_id))).order(egui::Order::Foreground).fixed_pos(s.anchor + vec2(0.0, 4.0)).show(ui.ctx(), |ui| {
+        egui::Area::new(EguiId::unique(("slash", self.page_id))).order(egui::Order::Foreground).fixed_pos(s.anchor + vec2(0.0, 4.0)).show(ui.ctx(), |ui| {
             Frame::popup(ui.style()).inner_margin(Margin::same(6)).show(ui, |ui| {
                 ui.set_width(300.0);
                 egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
@@ -1491,7 +1491,7 @@ impl PageEditor {
         }
         let sel = pk.selected.min(n - 1);
         let mut chosen: Option<usize> = choose_now.then_some(sel);
-        egui::Area::new(EguiId::new(("picker", self.page_id))).order(egui::Order::Foreground).fixed_pos(pk.anchor + vec2(0.0, 4.0)).show(ui.ctx(), |ui| {
+        egui::Area::new(EguiId::unique(("picker", self.page_id))).order(egui::Order::Foreground).fixed_pos(pk.anchor + vec2(0.0, 4.0)).show(ui.ctx(), |ui| {
             Frame::popup(ui.style()).inner_margin(Margin::same(6)).show(ui, |ui| {
                 ui.set_width(320.0);
                 ui.label(egui::RichText::new("Link to page").size(11.5).color(p.muted));
@@ -1533,13 +1533,13 @@ impl PageEditor {
         if let Some((target, range, mut url)) = self.ui_link_edit.take() {
             let anchor = self.galleys.get(&target).map(|(g, pos)| *pos + g.pos_from_cursor(CCursor::new(range.start)).left_bottom().to_vec2()).unwrap_or(ui.max_rect().center());
             let mut keep = true;
-            egui::Area::new(EguiId::new(("link-edit", self.page_id))).order(egui::Order::Foreground).fixed_pos(anchor + vec2(0.0, 6.0)).show(ui.ctx(), |ui| {
+            egui::Area::new(EguiId::unique(("link-edit", self.page_id))).order(egui::Order::Foreground).fixed_pos(anchor + vec2(0.0, 6.0)).show(ui.ctx(), |ui| {
                 Frame::popup(ui.style()).show(ui, |ui| {
                     ui.horizontal(|ui| {
                         let r = ui.add(TextEdit::singleline(&mut url).hint_text("Paste a link…").desired_width(260.0));
                         let entered = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                         // Take focus from the text once, when the popup opens.
-                        let opened = EguiId::new(("link-edit-focused", self.page_id));
+                        let opened = EguiId::unique(("link-edit-focused", self.page_id));
                         if !ui.ctx().data(|d| d.get_temp::<bool>(opened).unwrap_or(false)) {
                             r.request_focus();
                             ui.ctx().data_mut(|d| d.insert_temp(opened, true));
@@ -1561,7 +1561,7 @@ impl PageEditor {
             if keep {
                 self.ui_link_edit = Some((target, range, url));
             } else {
-                ui.ctx().data_mut(|d| d.remove_temp::<bool>(EguiId::new(("link-edit-focused", self.page_id))));
+                ui.ctx().data_mut(|d| d.remove_temp::<bool>(EguiId::unique(("link-edit-focused", self.page_id))));
             }
             return;
         }
@@ -1597,7 +1597,7 @@ impl PageEditor {
         let mut action: Option<MarkPatch> = None;
         let mut turn: Option<(BlockType, u8)> = None;
         let (ai, mut rewrite, mut ask_about) = (self.ai.available, None, false);
-        let shown = egui::Area::new(EguiId::new(("toolbar", self.page_id))).order(egui::Order::Foreground).fixed_pos(top.left_top() - vec2(0.0, 40.0)).show(ui.ctx(), |ui| {
+        let shown = egui::Area::new(EguiId::unique(("toolbar", self.page_id))).order(egui::Order::Foreground).fixed_pos(top.left_top() - vec2(0.0, 40.0)).show(ui.ctx(), |ui| {
             Frame::popup(ui.style()).inner_margin(Margin::symmetric(4, 2)).show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
@@ -1704,8 +1704,8 @@ impl PageEditor {
         let plus = Rect::from_center_size(pos2(x - 34.0, y), vec2(22.0, 24.0));
         let handle = Rect::from_center_size(pos2(x - 12.0, y), vec2(18.0, 24.0));
 
-        let plus_resp = ui.interact(plus, EguiId::new(("plus", &id)), Sense::click());
-        let handle_resp = ui.interact(handle, EguiId::new(("handle", &id)), Sense::click_and_drag());
+        let plus_resp = ui.interact(plus, EguiId::unique(("plus", &id)), Sense::click());
+        let handle_resp = ui.interact(handle, EguiId::unique(("handle", &id)), Sense::click_and_drag());
         for (r, glyph) in [(&plus_resp, ICON_ADD), (&handle_resp, ICON_DRAG_INDICATOR)] {
             if r.hovered() {
                 ui.painter().rect_filled(r.rect, CornerRadius::same(4), p.hover);
@@ -1736,7 +1736,7 @@ impl PageEditor {
         }
         if self.menu_for.as_deref() == Some(id.as_str()) {
             let mut close = false;
-            let popup = egui::Popup::new(EguiId::new(("block-menu", &id)), ui.ctx().clone(), egui::PopupAnchor::from(handle), ui.layer_id())
+            let popup = egui::Popup::new(EguiId::unique(("block-menu", &id)), ui.ctx().clone(), egui::PopupAnchor::from(handle), ui.layer_id())
                 .open(true)
                 .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
             let shown = popup.show(|ui| {
@@ -1796,7 +1796,7 @@ impl PageEditor {
                     close = true;
                 }
                 ui.separator();
-                if ui.button(egui::RichText::new("Delete   ⌫").color(p.danger)).clicked() {
+                if ui.button(egui::RichText::new(format!("Delete   {}", ICON_BACKSPACE.codepoint)).color(p.danger)).clicked() {
                     for t in &targets {
                         if let Some(row) = self.row(t)
                             && row.block.kind == BlockType::Subpage
@@ -1819,7 +1819,7 @@ impl PageEditor {
     /// the box touches, and a click there clears the selection. Call it before the page is
     /// drawn, so that texts, handles and buttons drawn over `area` keep their own drags.
     pub fn marquee_ui(&mut self, ui: &mut Ui, area: Rect, palette: &Palette) {
-        let resp = ui.interact(area, EguiId::new(("marquee", self.page_id)), Sense::click_and_drag());
+        let resp = ui.interact(area, EguiId::unique(("marquee", self.page_id)), Sense::click_and_drag());
         // The page scrolls under the box: keep its start fixed to the page, not the screen.
         let origin = ui.max_rect().min;
         if resp.clicked() {
@@ -1844,7 +1844,7 @@ impl PageEditor {
         let rect = Rect::from_two_pos(origin + start, pos);
         self.selected = self.row_rects.iter().filter(|(_, r)| r.intersects(rect)).map(|(id, _)| id.clone()).collect();
         self.select_anchor = self.selected.first().cloned();
-        let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, EguiId::new(("marquee-box", self.page_id)))).with_clip_rect(area);
+        let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, EguiId::unique(("marquee-box", self.page_id)))).with_clip_rect(area);
         painter.rect(rect, CornerRadius::same(2), palette.block_selection, Stroke::new(1.0, palette.accent.gamma_multiply(0.6)), egui::StrokeKind::Inside);
         // Near the top or bottom edge, scroll to reach blocks out of view.
         let edge = 40.0;
@@ -1883,7 +1883,7 @@ impl PageEditor {
             Discard,
         }
         let mut act = None;
-        egui::Area::new(EguiId::new(("ai-suggestion", self.page_id))).order(egui::Order::Foreground).fixed_pos(anchor + vec2(0.0, 6.0)).show(ui.ctx(), |ui| {
+        egui::Area::new(EguiId::unique(("ai-suggestion", self.page_id))).order(egui::Order::Foreground).fixed_pos(anchor + vec2(0.0, 6.0)).show(ui.ctx(), |ui| {
             Frame::popup(ui.style()).inner_margin(Margin::same(10)).show(ui, |ui| {
                 ui.set_width(width);
                 let title = match s.kind {
@@ -1986,7 +1986,7 @@ impl PageEditor {
             return;
         };
         self.ui_complete_at = Some((target.clone(), at, rect));
-        let resp = ui.interact(rect, EguiId::new(("ai-complete", self.page_id)), Sense::click()).on_hover_text("Suggest how this goes on  ⌃Space");
+        let resp = ui.interact(rect, EguiId::unique(("ai-complete", self.page_id)), Sense::click()).on_hover_text("Suggest how this goes on  ⌃Space");
         let color = if resp.hovered() { cx.palette.link } else { cx.palette.faint };
         ui.painter().text(rect.center(), Align2::CENTER_CENTER, ICON_AUTO_AWESOME.codepoint, egui::FontId::new(16.0, ICON_AUTO_AWESOME.font_family()), color);
         if resp.clicked() {
@@ -2032,7 +2032,7 @@ impl PageEditor {
                 _ if drag.ids.len() == 1 => String::new(),
                 _ => format!("{} blocks", drag.ids.len()),
             };
-            egui::Area::new(EguiId::new("drag-ghost")).order(egui::Order::Tooltip).fixed_pos(pos + vec2(14.0, 6.0)).show(ui.ctx(), |ui| {
+            egui::Area::new(EguiId::unique("drag-ghost")).order(egui::Order::Tooltip).fixed_pos(pos + vec2(14.0, 6.0)).show(ui.ctx(), |ui| {
                 Frame::popup(ui.style()).show(ui, |ui| {
                     ui.label(if label.is_empty() { "Block".to_owned() } else { label });
                 });
@@ -2182,7 +2182,7 @@ impl PageEditor {
             let egui_id = self.text_id(&target);
             // The language and the copy button show while the block is pointed at or edited.
             let pointer = ui.ctx().pointer_hover_pos();
-            let menu_open = egui::Popup::is_id_open(ui.ctx(), EguiId::new(("lang", &id)));
+            let menu_open = egui::Popup::is_id_open(ui.ctx(), EguiId::unique(("lang", &id)));
             let active = menu_open || ui.memory(|m| m.has_focus(egui_id)) || self.row_rects.iter().any(|(r, rect)| *r == id && pointer.is_some_and(|q| rect.contains(q)));
             // Language picker in the corner.
             let lang_rect = Rect::from_min_size(top - vec2(8.0, 26.0), vec2(160.0, 22.0));
@@ -2191,7 +2191,7 @@ impl PageEditor {
             if editable && active {
                 let label = egui::RichText::new(format!("{shown} {}", ICON_EXPAND_MORE.codepoint)).size(11.5).color(p.muted);
                 let btn = child.add(egui::Button::new(label).frame_when_inactive(false).min_size(vec2(0.0, 20.0)));
-                egui::Popup::menu(&btn).id(EguiId::new(("lang", &id))).show(|ui| {
+                egui::Popup::menu(&btn).id(EguiId::unique(("lang", &id))).show(|ui| {
                     ui.set_min_width(140.0);
                     egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
                         for l in CODE_LANGUAGES {
@@ -2243,7 +2243,7 @@ impl PageEditor {
             // Copy button.
             if active {
                 let copy_rect = Rect::from_min_size(pos2(ui.max_rect().right() - 18.0, top.y - 26.0), vec2(24.0, 22.0));
-                let copy = ui.interact(copy_rect, EguiId::new(("copy-code", &id)), Sense::click()).on_hover_text("Copy code");
+                let copy = ui.interact(copy_rect, EguiId::unique(("copy-code", &id)), Sense::click()).on_hover_text("Copy code");
                 if copy.hovered() {
                     ui.painter().rect_filled(copy_rect, CornerRadius::same(4), p.hover);
                 }
@@ -2283,7 +2283,7 @@ impl PageEditor {
                     equation(ui, &id, &source, 19.0, p.text);
                 })
                 .response;
-            let click = ui.interact(resp.rect, EguiId::new(("equation", &id)), Sense::click()).on_hover_text(&source);
+            let click = ui.interact(resp.rect, EguiId::unique(("equation", &id)), Sense::click()).on_hover_text(&source);
             if editable {
                 hover_shade(ui, &click, p);
             }
@@ -2342,7 +2342,7 @@ impl PageEditor {
                         ui.label(egui::RichText::new(if editable { "Add an image" } else { "Empty image" }).color(p.muted));
                     });
                 });
-                let click = ui.interact(resp.response.rect, EguiId::new(("img-add", &id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                let click = ui.interact(resp.response.rect, EguiId::unique(("img-add", &id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
                 hover_shade(ui, &click, &p);
                 if click.clicked() && editable {
                     events.push(EditorEvent::PickFile { block: id.clone(), image: true });
@@ -2371,7 +2371,7 @@ impl PageEditor {
                     // Drag the right edge to resize.
                     if editable && resp.hovered() || self.ui_resizing.as_deref() == Some(id.as_str()) {
                         let handle = Rect::from_center_size(pos2(resp.rect.right() - 6.0, resp.rect.center().y), vec2(6.0, (resp.rect.height() * 0.3).max(24.0)));
-                        let h = ui.interact(handle.expand(4.0), EguiId::new(("img-resize", &id)), Sense::drag());
+                        let h = ui.interact(handle.expand(4.0), EguiId::unique(("img-resize", &id)), Sense::drag());
                         ui.painter().rect_filled(handle, CornerRadius::same(3), Color32::from_black_alpha(140));
                         if h.hovered() || h.dragged() {
                             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
@@ -2444,7 +2444,7 @@ impl PageEditor {
                 }
             });
         });
-        let click = ui.interact(resp.response.rect, EguiId::new(("file", &id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        let click = ui.interact(resp.response.rect, EguiId::unique(("file", &id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         hover_shade(ui, &click, p);
         // The block's own click covers the button too: a click there is the button's.
         let download = download.is_some_and(|d: egui::Response| d.clicked() || (click.clicked() && d.hovered()));

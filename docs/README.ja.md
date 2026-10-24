@@ -8,7 +8,7 @@
 
 🌐 [English](README.en.md) · [한국어](README.ko.md) · **日本語**
 
-![macOS 11+](https://img.shields.io/badge/macOS-11%2B-111?logo=apple&logoColor=white) ![Rust 1.88+](https://img.shields.io/badge/Rust-1.88%2B-b7410e?logo=rust&logoColor=white)
+![macOS 11+](https://img.shields.io/badge/macOS-11%2B-111?logo=apple&logoColor=white) ![Rust 1.95+](https://img.shields.io/badge/Rust-1.95%2B-b7410e?logo=rust&logoColor=white)
 
 [← プロジェクトのトップへ](../README.md)
 
@@ -285,7 +285,7 @@ Obsidian の Vault や Markdown ノートのフォルダを使い続けるなら
 
 ### 🧰 必要なもの
 
-- Rust 1.88 以降(edition 2024)。
+- Rust 1.95 以降(edition 2024)。
 - `scripts/bundle-macos.sh` は macOS 専用です。アプリは素の [eframe](https://github.com/emilk/egui) で Windows でもビルドできますが、テストを実行しているのは macOS で、Windows と Linux は未テストです。
 
 <a name="build"></a>

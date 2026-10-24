@@ -134,12 +134,12 @@ fn table_of_contents(ui: &mut Ui, st: &mut State, id: Id) {
     let min_level = headings.iter().map(|h| h.1).min().unwrap_or(1);
     let top = area.top() + crate::ui::widgets::TOP_BAR + 16.0;
     let rail = egui::Rect::from_min_size(egui::pos2(area.left() + 14.0, top), vec2(28.0, headings.len() as f32 * 9.0 + 8.0));
-    let open_id = EguiId::new(("toc-open", id));
-    ui.interact(rail, EguiId::new(("toc-rail", id)), Sense::hover()).widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, "Table of contents"));
+    let open_id = EguiId::unique(("toc-open", id));
+    ui.interact(rail, EguiId::unique(("toc-rail", id)), Sense::hover()).widget_info(|| egui::WidgetInfo::labeled(egui::Role::Unknown, true, "Table of contents"));
     let was_open = ui.ctx().data(|d| d.get_temp::<egui::Rect>(open_id));
     // Not `rect_contains_pointer`: that is false over the list's own layer, which would
     // close it as soon as the pointer moved onto it. Still nothing through other popups.
-    let toc_area = EguiId::new(("toc", id));
+    let toc_area = EguiId::unique(("toc", id));
     let pointer = ui.ctx().pointer_hover_pos();
     let on_top = pointer.and_then(|pos| ui.ctx().layer_id_at(pos)).is_some_and(|l| l == ui.layer_id() || l.id == toc_area);
     let over = |r: egui::Rect| on_top && pointer.is_some_and(|pos| r.contains(pos));
@@ -339,7 +339,7 @@ fn title_block(ui: &mut Ui, st: &mut State, page: &Page, editable: bool) {
     let p = st.palette;
     let id = page.id;
     // Icon: big when set; "Add icon" on hover when not.
-    let icon_id = EguiId::new(("page-icon-btn", id));
+    let icon_id = EguiId::unique(("page-icon-btn", id));
     if page.icon.is_some() {
         let resp = ui.add(egui::Button::new(crate::editor::view::icon_text(page.icon.as_deref(), 54.0)).frame_when_inactive(false).sense(if editable { Sense::click() } else { Sense::hover() }));
         if editable && let Some(pick) = page_icon_popup(&resp, true) {
@@ -351,7 +351,7 @@ fn title_block(ui: &mut Ui, st: &mut State, page: &Page, editable: bool) {
         ui.add_space(6.0);
     } else if editable {
         // "Add icon", shown while the pointer is over the page's heading (like Notion).
-        let header_id = EguiId::new(("page-header-rect", id));
+        let header_id = EguiId::unique(("page-header-rect", id));
         let header: Option<egui::Rect> = ui.ctx().data(|d| d.get_temp(header_id));
         let (rect, resp) = ui.allocate_exact_size(vec2(96.0, 26.0), Sense::click());
         let near = resp.hovered() || header.is_some_and(|h| ui.rect_contains_pointer(h.union(rect)));
@@ -372,7 +372,7 @@ fn title_block(ui: &mut Ui, st: &mut State, page: &Page, editable: bool) {
 
     // Title.
     let title_top = ui.cursor().top();
-    let title_id = EguiId::new(("page-title", id));
+    let title_id = EguiId::unique(("page-title", id));
     let mut title = page.title.clone();
     let te = TextEdit::multiline(&mut title)
         .id(title_id)
@@ -386,7 +386,7 @@ fn title_block(ui: &mut Ui, st: &mut State, page: &Page, editable: bool) {
         .return_key(None);
     let resp = ui.add(te);
     let header = egui::Rect::from_min_max(egui::pos2(resp.rect.left(), title_top - 40.0), resp.rect.right_bottom());
-    ui.ctx().data_mut(|d| d.insert_temp(EguiId::new(("page-header-rect", id)), header));
+    ui.ctx().data_mut(|d| d.insert_temp(EguiId::unique(("page-header-rect", id)), header));
     if st.ui.focus_title == Some(id) && editable {
         st.ui.focus_title = None;
         resp.request_focus();

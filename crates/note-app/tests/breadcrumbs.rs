@@ -68,7 +68,7 @@ fn a_breadcrumb_opens_the_parent() {
     wait(&mut h, "a third page", |st| st.editor.as_ref().is_some_and(|e| e.synced && e.page_id != parent && e.page_id != child && e.page_id != first));
     let page = h.state().state.editor.as_ref().unwrap().page_id;
     h.state_mut().state.set_title(page, "Keys".into());
-    let title = egui::Id::new(("page-title", page));
+    let title = egui::Id::unique(("page-title", page));
     let line = h.state().state.editor.as_ref().unwrap().rows[0].block.id.clone();
     h.state_mut().state.editor.as_mut().unwrap().focus(&line, CursorReq::Start);
     h.run_steps(3);

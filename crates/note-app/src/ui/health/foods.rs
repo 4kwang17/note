@@ -6,7 +6,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
 use egui::text::{LayoutJob, TextFormat, TextWrapping};
-use egui::{Align, Align2, CornerRadius, Frame, Galley, Key, Layout, Margin, Rect, RichText, Sense, Stroke, Ui, WidgetInfo, WidgetType, pos2, vec2};
+use egui::{Align, Align2, CornerRadius, Frame, Galley, Key, Layout, Margin, Rect, RichText, Role, Sense, Stroke, Ui, WidgetInfo, pos2, vec2};
 use egui_material_icons::icons::{ICON_ADD, ICON_CHEVRON_RIGHT, ICON_CLOSE, ICON_DELETE, ICON_EDIT, ICON_EXPAND_MORE};
 use note_core::api::{Food, FoodInput, FoodUnit, Id, MealItem, Nutrients};
 use note_core::health::{MealTotals, NUTRIENT_KEYS, item_from_food, meal_totals, nutrient, nutrient_label, search_foods, set_nutrient, validate_food};
@@ -245,7 +245,7 @@ fn nutrient_grid(ui: &mut Ui, form: &mut FoodForm, keys: &[usize], p: &Palette) 
 fn disclosure(ui: &mut Ui, label: &str, open: bool, p: &Palette) -> egui::Response {
     let galley = ui.painter().layout_no_wrap(label.to_owned(), font(13.0), p.muted);
     let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x + 30.0, 26.0), Sense::click());
-    resp.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, open, label));
+    resp.widget_info(|| WidgetInfo::selected(Role::Button, true, open, label));
     if resp.hovered() {
         ui.painter().rect_filled(rect, CornerRadius::same(5), p.hover);
     }
@@ -277,7 +277,7 @@ fn per_serving(food: &Food, per100: f64) -> i64 {
 /// the person asks to add it as a new food.
 pub fn meal_foods(ui: &mut Ui, items: &mut Vec<ItemRow>, query: &mut String, foods: &[Food], can_create: bool, focus: bool, p: &Palette) -> Option<String> {
     let mut create = None;
-    let search_id = ui.id().with("food-search");
+    let search_id = ui.scope_id().with("food-search");
     let search = fields::text_field(ui, search_id, query, "Search foods to add…", ui.available_width(), p);
     if focus {
         search.request_focus();
@@ -337,7 +337,7 @@ pub fn meal_foods(ui: &mut Ui, items: &mut Vec<ItemRow>, query: &mut String, foo
 
 fn result_row(ui: &mut Ui, food: &Food, p: &Palette) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
-    resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, &food.name));
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, &food.name));
     if resp.hovered() {
         ui.painter().rect_filled(rect, CornerRadius::same(5), p.hover);
     }
@@ -352,7 +352,7 @@ fn result_row(ui: &mut Ui, food: &Food, p: &Palette) -> egui::Response {
 fn new_food_row(ui: &mut Ui, name: &str, p: &Palette) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
     let label = format!("New food \u{201c}{name}\u{201d}");
-    resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, &label));
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, &label));
     if resp.hovered() {
         ui.painter().rect_filled(rect, CornerRadius::same(5), p.hover);
     }
@@ -375,9 +375,9 @@ fn item_rows(ui: &mut Ui, items: &mut Vec<ItemRow>, p: &Palette) {
             let full = name.elided;
             ui.painter().galley(pos2(rect.left(), rect.center().y - name.size().y / 2.0), name, p.text);
             if full {
-                ui.interact(rect, ui.id().with(("item-name", i)), Sense::hover()).on_hover_text(format!("{} · {}", row.item.name, row.item.brand));
+                ui.interact(rect, ui.scope_id().with(("item-name", i)), Sense::hover()).on_hover_text(format!("{} · {}", row.item.name, row.item.brand));
             }
-            fields::text_field(ui, ui.id().with(("amount", i, &row.item.name)), &mut row.amount, "0", amount_w, p);
+            fields::text_field(ui, ui.scope_id().with(("amount", i, &row.item.name)), &mut row.amount, "0", amount_w, p);
             let (unit_rect, _) = ui.allocate_exact_size(vec2(unit_w, fields::CONTROL_H), Sense::hover());
             ui.painter().text(pos2(unit_rect.left(), unit_rect.center().y), Align2::LEFT_CENTER, row.item.unit.as_str(), font(13.0), p.muted);
             let item = row.item();
@@ -431,7 +431,7 @@ pub(super) fn show(ui: &mut Ui, st: &mut State) {
     let loaded = st.ui.health.foods_loaded;
     let error = st.ui.health.foods_error.as_deref();
     let mut outcome = Outcome::None;
-    let modal = egui::Modal::new(egui::Id::new("health-foods")).frame(fields::dialog_frame(ui)).show(ui.ctx(), |ui| {
+    let modal = egui::Modal::new(egui::Id::unique("health-foods")).frame(fields::dialog_frame(ui)).show(ui.ctx(), |ui| {
         fields::dialog_width(ui, 520.0);
         outcome = match &mut d.form {
             Some(form) => match food_form(ui, form, &p) {
@@ -475,7 +475,7 @@ fn food_list(ui: &mut Ui, d: &mut FoodsDialog, foods: &[Food], status: (bool, Op
     ui.add_space(12.0);
     ui.horizontal(|ui| {
         let new_w = if editor { 118.0 } else { 0.0 };
-        let search = fields::text_field(ui, ui.id().with("foods-search"), query, "Search foods", ui.available_width() - new_w, p);
+        let search = fields::text_field(ui, ui.scope_id().with("foods-search"), query, "Search foods", ui.available_width() - new_w, p);
         widgets::dialog_field_focus(ui, &search);
         if editor && fields::button(ui, Some(ICON_ADD), "New food", Look::Outline, true, p).clicked() {
             outcome = Outcome::New;
@@ -528,7 +528,7 @@ fn food_list(ui: &mut Ui, d: &mut FoodsDialog, foods: &[Food], status: (bool, Op
 /// hover for editors.
 fn food_row(ui: &mut Ui, food: &Food, editor: bool, p: &Palette) -> Option<Outcome> {
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 48.0), Sense::click());
-    resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, &food.name));
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, &food.name));
     let hovered = ui.rect_contains_pointer(rect);
     if hovered {
         ui.painter().rect_filled(rect, CornerRadius::same(6), p.hover);
@@ -549,8 +549,8 @@ fn food_row(ui: &mut Ui, food: &Food, editor: bool, p: &Palette) -> Option<Outco
         for (icon, tip, delete) in [(ICON_DELETE, "Delete", true), (ICON_EDIT, "Edit", false)] {
             let r = Rect::from_center_size(pos2(right - 14.0, rect.center().y), vec2(28.0, 28.0));
             right -= 30.0;
-            let b = ui.interact(r, ui.id().with(("food-action", food.id, tip)), Sense::click());
-            b.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, format!("{tip} {}", food.name)));
+            let b = ui.interact(r, ui.scope_id().with(("food-action", food.id, tip)), Sense::click());
+            b.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("{tip} {}", food.name)));
             if b.hovered() {
                 ui.painter().rect_filled(r, CornerRadius::same(6), p.hover);
             }

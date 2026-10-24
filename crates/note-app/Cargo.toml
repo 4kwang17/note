@@ -21,23 +21,23 @@ base64.workspace = true
 arboard = "3"
 chrono.workspace = true
 directories = "6"
-eframe = { version = "0.36", features = ["persistence"] }
-egui = "0.36"
-egui_extras = { version = "0.36", features = ["image", "gif", "webp", "syntect"] }
-egui_material_icons = "0.8"
+eframe = { version = "0.37", features = ["persistence"] }
+egui = { version = "0.37", features = ["monochrome_emoji_fonts"] }
+egui_extras = { version = "0.37", features = ["image", "gif", "webp", "syntect"] }
+egui_material_icons = "0.9"
 futures-util = "0.3"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 # Drawing the study site's inline SVG diagrams as pictures when importing it (ui/import.rs).
 resvg = "0.48"
 # Reading pages aloud and recording dictation (voice.rs); its cpal records the microphone.
-rodio = { version = "0.22", default-features = false, features = ["playback", "recording", "wav"] }
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "multipart", "stream"] }
+rodio = { version = "0.23", default-features = false, features = ["playback", "recording", "wav"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "multipart", "stream"] }
 rfd = "0.17"
 serde.workspace = true
 serde_json.workspace = true
-sha2 = "0.10"
+sha2 = "0.11"
 tokio.workspace = true
-tokio-tungstenite = { version = "0.27", features = ["rustls-tls-webpki-roots"] }
+tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
 uuid.workspace = true
@@ -45,7 +45,7 @@ webbrowser = "1"
 yrs.workspace = true
 iana-time-zone = "0.1"
 # Unpacking the programs that open attached files (open_with.rs).
-zip = { version = "8.6", default-features = false, features = ["deflate"] }
+zip = { version = "9.0", default-features = false, features = ["deflate"] }
 
 # build.rs: the exe's icon on Windows.
 [target.'cfg(windows)'.build-dependencies]
@@ -53,5 +53,5 @@ image = { version = "0.25", default-features = false, features = ["png", "ico"] 
 winresource = "0.1"
 
 [dev-dependencies]
-egui_kittest = { version = "0.36", features = ["wgpu", "snapshot", "eframe"] }
+egui_kittest = { version = "0.37", features = ["wgpu", "snapshot", "eframe"] }
 tempfile = "3"

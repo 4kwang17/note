@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use egui::load::TexturePoll;
-use egui::{Align, Align2, Color32, CornerRadius, Key, Layout, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, TextEdit, Ui, Vec2, WidgetInfo, WidgetType, pos2, vec2};
+use egui::{Align, Align2, Color32, CornerRadius, Key, Layout, Pos2, Rect, RichText, Role, ScrollArea, Sense, Stroke, TextEdit, Ui, Vec2, WidgetInfo, pos2, vec2};
 use egui_material_icons::icons::*;
 use note_core::api::is_video_name;
 
@@ -332,7 +332,7 @@ fn apply(st: &mut State, act: Act) {
 
 /// The field for a file's new name: Enter or clicking elsewhere renames it, Esc gives up.
 fn name_field(ui: &mut Ui, r: &mut Renaming, width: f32, acts: &mut Vec<Act>) {
-    let id = egui::Id::new("gallery-rename");
+    let id = egui::Id::unique("gallery-rename");
     let te = ui.add(TextEdit::singleline(&mut r.stem).id(id).font(font(13.5)).desired_width(width).margin(egui::Margin::symmetric(4, 2)));
     if te.lost_focus() {
         acts.push(if ui.input(|i| i.key_pressed(Key::Escape)) { Act::StopRenaming } else { Act::FinishRename });
@@ -424,7 +424,7 @@ fn tab_button(ui: &mut Ui, label: &str, chosen: bool, p: &Palette) -> egui::Resp
     let font_id = if chosen { bold(14.0) } else { font(14.0) };
     let galley = ui.painter().layout_no_wrap(label.to_owned(), font_id, p.text);
     let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x + 20.0, 36.0), Sense::click());
-    resp.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, chosen, label));
+    resp.widget_info(|| WidgetInfo::selected(Role::Button, true, chosen, label));
     let color = if chosen || resp.hovered() { p.text } else { p.muted };
     if resp.hovered() && !chosen {
         ui.painter().rect_filled(rect.shrink2(vec2(0.0, 4.0)), CornerRadius::same(6), p.hover);
@@ -466,8 +466,8 @@ fn grid(ui: &mut Ui, st: &mut State, items: &[Item], acts: &mut Vec<Act>) {
 
 fn tile(ui: &mut Ui, st: &mut State, item: &Item, rect: Rect, acts: &mut Vec<Act>) {
     let p = st.palette;
-    let resp = ui.interact(rect, egui::Id::new(("gallery-tile", &item.path)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-    resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, &item.name));
+    let resp = ui.interact(rect, egui::Id::unique(("gallery-tile", &item.path)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, &item.name));
     // Renamed here unless it's open large.
     let renaming = st.ui.gallery.viewing.is_none() && st.ui.gallery.renaming.as_ref().is_some_and(|r| r.path == item.path);
     let radius = CornerRadius::same(6);
@@ -629,9 +629,9 @@ fn viewer(ui: &mut Ui, st: &mut State, acts: &mut Vec<Act>) {
         acts.push(Act::View(to));
     }
     let screen = ui.ctx().content_rect();
-    egui::Area::new(egui::Id::new("gallery-viewer")).order(egui::Order::Foreground).fixed_pos(screen.min).show(ui.ctx(), |ui| {
+    egui::Area::new(egui::Id::unique("gallery-viewer")).order(egui::Order::Foreground).fixed_pos(screen.min).show(ui.ctx(), |ui| {
         ui.set_min_size(screen.size());
-        let backdrop = ui.interact(screen, egui::Id::new("gallery-backdrop"), Sense::click());
+        let backdrop = ui.interact(screen, egui::Id::unique("gallery-backdrop"), Sense::click());
         ui.painter().rect_filled(screen, 0.0, Color32::from_gray(16));
         if backdrop.clicked() {
             acts.push(Act::Close);
@@ -643,7 +643,7 @@ fn viewer(ui: &mut Ui, st: &mut State, acts: &mut Vec<Act>) {
                 let rect = Rect::from_center_size(room.center(), contain(size, room.size()));
                 egui::Image::from_texture((texture, size)).corner_radius(CornerRadius::same(4)).paint_at(ui, rect);
                 // A click on the picture itself doesn't close it.
-                ui.interact(rect, egui::Id::new("gallery-picture"), Sense::click());
+                ui.interact(rect, egui::Id::unique("gallery-picture"), Sense::click());
             }
             Some(Err(())) => {
                 ui.painter().text(room.center(), Align2::CENTER_CENTER, "Couldn't show this picture", font(15.0), Color32::from_gray(200));
@@ -686,8 +686,8 @@ fn viewer(ui: &mut Ui, st: &mut State, acts: &mut Vec<Act>) {
         for (to, glyph, x, tip) in [(prev, ICON_CHEVRON_LEFT, screen.left() + 36.0, "Previous  ←"), (next, ICON_CHEVRON_RIGHT, screen.right() - 36.0, "Next  →")] {
             let Some(to) = to else { continue };
             let rect = Rect::from_center_size(pos2(x, room.center().y), vec2(44.0, 64.0));
-            let resp = ui.interact(rect, egui::Id::new(("gallery-step", tip)), Sense::click()).on_hover_text(tip);
-            resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, tip));
+            let resp = ui.interact(rect, egui::Id::unique(("gallery-step", tip)), Sense::click()).on_hover_text(tip);
+            resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, tip));
             if resp.hovered() {
                 ui.painter().rect_filled(rect, CornerRadius::same(8), Color32::from_white_alpha(24));
             }

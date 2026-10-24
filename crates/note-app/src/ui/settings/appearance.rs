@@ -74,7 +74,7 @@ fn swatches(ui: &mut Ui, p: &Palette, current: Accent) -> Option<Accent> {
         let (rect, resp) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::click());
         let color = accent.color(p.dark);
         let selected = accent == current;
-        resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, selected, accent.label()));
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, selected, accent.label()));
         if selected {
             ui.painter().circle_stroke(rect.center(), 13.5, Stroke::new(2.0, color));
         } else if resp.hovered() {

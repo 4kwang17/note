@@ -2,7 +2,7 @@
 //! day, the day and value on hover, and days without entries as faint stubs.
 
 use chrono::NaiveDate;
-use egui::{Align2, CornerRadius, Frame, Margin, Order, Rect, Sense, Shape, Stroke, Ui, WidgetInfo, WidgetType, pos2, vec2};
+use egui::{Align2, CornerRadius, Frame, Margin, Order, Rect, Role, Sense, Shape, Stroke, Ui, WidgetInfo, pos2, vec2};
 
 use crate::theme::{Palette, bold, font};
 
@@ -94,7 +94,7 @@ fn plot(ui: &mut Ui, chart: &Chart<'_>, height: f32, p: &Palette) {
     let gutter = (0..=parts).map(|i| ui.painter().layout_no_wrap((chart.tick)(step * i as f64), tick_font.clone(), p.muted).size().x).fold(0.0, f32::max) + 8.0;
 
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), height + DAY_LABELS), Sense::hover());
-    resp.widget_info(|| WidgetInfo::labeled(WidgetType::Other, true, chart.title));
+    resp.widget_info(|| WidgetInfo::labeled(Role::Unknown, true, chart.title));
     let area = Rect::from_min_max(pos2(rect.left() + gutter, rect.top() + 4.0), pos2(rect.right(), rect.bottom() - DAY_LABELS));
     let painter = ui.painter();
     let y_of = |v: f64| area.bottom() - (v / top) as f32 * area.height();
@@ -159,7 +159,7 @@ fn plot(ui: &mut Ui, chart: &Chart<'_>, height: f32, p: &Palette) {
     if let Some(i) = hovered {
         let (day, value) = days[i];
         let text = format!("{} · {}", day.format("%a, %b %-d"), value.map_or_else(|| "Nothing logged".to_owned(), chart.value));
-        let tip = ui.ctx().layer_painter(egui::LayerId::new(Order::Tooltip, ui.id().with("chart-tip")));
+        let tip = ui.ctx().layer_painter(egui::LayerId::new(Order::Tooltip, ui.scope_id().with("chart-tip")));
         let galley = tip.layout_no_wrap(text, font(12.0), p.bg);
         let size = galley.size() + vec2(16.0, 8.0);
         let cx = area.left() + slot * (i as f32 + 0.5);

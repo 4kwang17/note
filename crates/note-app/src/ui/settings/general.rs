@@ -148,7 +148,7 @@ fn icon_box(ui: &mut Ui, p: &Palette, ws: &Workspace, editable: bool) -> egui::R
     if !editable {
         return resp;
     }
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Change icon"));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Change icon"));
     resp.on_hover_text("Change icon").on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 

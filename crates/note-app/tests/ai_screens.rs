@@ -196,7 +196,8 @@ fn ask_ai_and_suggestions() {
     h.key_press_modifiers(Modifiers::COMMAND, Key::J);
     h.state_mut().state.editor.as_mut().unwrap().pending_focus = Some((TextTarget::block(&para), CursorReq::Range(0, 29)));
     h.run_steps(6);
-    click(&mut h, " AI ");
+    h.get(egui_kittest::kittest::by().role(egui::accesskit::Role::Button).label_contains(" AI ")).click();
+    h.run_steps(3);
     shot(&mut h, "ai-3-rewrite-menu");
     click(&mut h, "Make shorter");
     wait(&mut h, "the rewrite", ready);

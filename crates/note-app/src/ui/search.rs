@@ -81,14 +81,14 @@ pub fn show(ui: &mut Ui, st: &mut State) {
 
     let screen = ui.ctx().content_rect();
     // Dim the page behind.
-    egui::Area::new(egui::Id::new("search-backdrop")).order(egui::Order::Middle).fixed_pos(screen.min).show(ui.ctx(), |ui| {
+    egui::Area::new(egui::Id::unique("search-backdrop")).order(egui::Order::Middle).fixed_pos(screen.min).show(ui.ctx(), |ui| {
         let (r, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
         ui.painter().rect_filled(r, 0.0, egui::Color32::from_black_alpha(if p.dark { 120 } else { 60 }));
         if resp.clicked() {
             close = true;
         }
     });
-    egui::Area::new(egui::Id::new("search")).order(egui::Order::Foreground).anchor(Align2::CENTER_TOP, vec2(0.0, screen.height() * 0.12)).show(ui.ctx(), |ui| {
+    egui::Area::new(egui::Id::unique("search")).order(egui::Order::Foreground).anchor(Align2::CENTER_TOP, vec2(0.0, screen.height() * 0.12)).show(ui.ctx(), |ui| {
         Frame::popup(ui.style()).corner_radius(CornerRadius::same(12)).inner_margin(Margin::same(0)).show(ui, |ui| {
             ui.set_width(600.0_f32.min(screen.width() - 40.0));
             // The input.

@@ -73,7 +73,7 @@ pub fn one_line(ui: &Ui, text: &str, font: FontId, color: Color32, width: f32) -
 /// A setting: its name and what it does on the left, `control` on the right — or under them
 /// when the column is narrow. The control's width is measured, so it can be anything.
 pub fn row(ui: &mut Ui, p: &Palette, name: &str, about: impl Into<WidgetText>, control: impl FnOnce(&mut Ui)) {
-    let id = ui.id().with(("setting-row", name));
+    let id = ui.scope_id().with(("setting-row", name));
     let control_w: f32 = ui.data(|d| d.get_temp(id)).unwrap_or(0.0);
     let width = ui.available_width();
     let about = about.into();
@@ -126,9 +126,9 @@ pub fn segmented<T: Copy + PartialEq>(ui: &mut Ui, p: &Palette, current: T, opti
     for (((value, icon, label), g), w) in options.iter().zip(labels).zip(widths) {
         let cell = Rect::from_min_size(pos2(x, rect.top() + pad), vec2(w, rect.height() - 2.0 * pad));
         x += w;
-        let resp = ui.interact(cell, ui.id().with(("segment", *label)), Sense::click());
+        let resp = ui.interact(cell, ui.scope_id().with(("segment", *label)), Sense::click());
         let selected = *value == current;
-        resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, *label));
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, *label));
         if selected {
             let fill = if p.dark { p.selected } else { p.bg };
             ui.painter().rect(cell, CornerRadius::same(6), fill, Stroke::new(1.0, p.border), StrokeKind::Inside);
@@ -152,7 +152,7 @@ pub fn switch(ui: &mut Ui, p: &Palette, on: &mut bool) -> Response {
         resp.mark_changed();
     }
     let value = *on;
-    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, value, ""));
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, value, ""));
     let t = ui.ctx().animate_bool_with_time(resp.id, value, 0.12);
     let off = if p.dark { p.faint } else { p.faint.gamma_multiply(0.55) };
     ui.painter().rect_filled(rect, CornerRadius::same(10), off.lerp_to_gamma(p.accent, t));

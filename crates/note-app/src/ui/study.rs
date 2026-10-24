@@ -357,7 +357,7 @@ fn home(ui: &mut Ui, st: &mut State, site: &Arc<Site>) {
                 });
             });
         });
-        if ui.interact(frame.response.rect, ui.id().with("continue"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+        if ui.interact(frame.response.rect, ui.scope_id().with("continue"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
             open(st, site, last);
         }
         ui.add_space(12.0);
@@ -384,7 +384,7 @@ fn home(ui: &mut Ui, st: &mut State, site: &Arc<Site>) {
             let lectures = if lectures == 1 { "1 lecture".to_owned() } else { format!("{lectures} lectures") };
             ui.label(RichText::new(format!("{lectures} · {}", tally_line(&tally))).size(12.0).color(p.faint));
         });
-        let resp = ui.interact(frame.response.rect, ui.id().with(("unit", u)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        let resp = ui.interact(frame.response.rect, ui.scope_id().with(("unit", u)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         if resp.hovered() {
             ui.painter().rect_stroke(frame.response.rect, CornerRadius::same(10), Stroke::new(1.0, p.accent), egui::StrokeKind::Inside);
         }
@@ -702,7 +702,7 @@ fn cards(ui: &mut Ui, st: &mut State, site: &Arc<Site>) {
             }
         });
     });
-    let flip = ui.interact(card.response.rect, ui.id().with("card"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() || ui.input(|i| i.key_pressed(Key::Space));
+    let flip = ui.interact(card.response.rect, ui.scope_id().with("card"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() || ui.input(|i| i.key_pressed(Key::Space));
     ui.add_space(10.0);
     let mut answer = None;
     ui.horizontal(|ui| {
@@ -813,7 +813,7 @@ fn search(ui: &mut Ui, st: &mut State, site: &Arc<Site>) {
             ui.label(RichText::new(place.join(" › ")).size(12.0).color(p.faint));
             ui.label(RichText::new(snippet(&page.text, &query)).size(13.0).color(p.muted));
         });
-        if ui.interact(r.response.rect, ui.id().with(("hit", i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+        if ui.interact(r.response.rect, ui.scope_id().with(("hit", i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
             open(st, site, i);
         }
         ui.add_space(10.0);

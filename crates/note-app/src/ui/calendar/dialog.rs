@@ -184,7 +184,7 @@ fn draw(ui: &mut Ui, d: &mut EventDialog, p: &Palette, editable: bool, choices: 
     let problem = if d.tried { d.input().err() } else { None };
     let frame = Frame::new().fill(ui.visuals().window_fill).stroke(Stroke::new(1.0, p.border)).corner_radius(CornerRadius::same(12)).inner_margin(Margin::same(22)).shadow(ui.visuals().window_shadow);
     let backdrop = Color32::from_black_alpha(if p.dark { 110 } else { 50 });
-    let modal = egui::Modal::new(EguiId::new("cal-event-dialog")).frame(frame).backdrop_color(backdrop).show(ui.ctx(), |ui| {
+    let modal = egui::Modal::new(EguiId::unique("cal-event-dialog")).frame(frame).backdrop_color(backdrop).show(ui.ctx(), |ui| {
         ui.set_width(392.0);
         ui.spacing_mut().item_spacing = vec2(8.0, 10.0);
         // Text fields get the same thin border as the date and page fields.
@@ -316,7 +316,7 @@ fn switch(ui: &mut Ui, on: &mut bool, p: &Palette) -> Response {
     }
     let value = *on;
     let enabled = ui.is_enabled();
-    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, enabled, value, "All day"));
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, enabled, value, "All day"));
     let t = ui.ctx().animate_bool(resp.id, value);
     ui.painter().rect_filled(rect, CornerRadius::same(10), if value { p.accent } else { p.faint });
     let x = egui::lerp((rect.left() + 10.0)..=(rect.right() - 10.0), t);
@@ -337,7 +337,7 @@ fn field(ui: &Ui, rect: Rect, hovered: bool, p: &Palette) {
 fn date_field(ui: &mut Ui, salt: &str, date: &mut NaiveDate, month: &mut NaiveDate, p: &Palette) -> bool {
     let (rect, resp) = ui.allocate_exact_size(vec2(178.0, 28.0), Sense::click());
     let text = date.format("%a, %b %-d, %Y").to_string();
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &text));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &text));
     field(ui, rect, resp.hovered(), p);
     paint_icon(ui, ICON_CALENDAR_TODAY, pos2(rect.left() + 15.0, rect.center().y), 14.0, p.muted);
     ui.painter().text(pos2(rect.left() + 28.0, rect.center().y), Align2::LEFT_CENTER, text, font(13.5), p.text);
@@ -364,7 +364,7 @@ fn mini_month(ui: &mut Ui, salt: &str, selected: NaiveDate, month: &mut NaiveDat
     ui.painter().text(pos2(head.left() + 6.0, head.center().y), Align2::LEFT_CENTER, month.format("%B %Y").to_string(), bold(13.5), p.text);
     for (k, (icon, step, tip)) in [(ICON_CHEVRON_LEFT, -1, "Previous month"), (ICON_CHEVRON_RIGHT, 1, "Next month")].into_iter().enumerate() {
         let r = Rect::from_center_size(pos2(head.right() - 40.0 + k as f32 * 26.0, head.center().y), vec2(24.0, 24.0));
-        let resp = ui.interact(r, EguiId::new(("cal-mini-step", salt, k)), Sense::click());
+        let resp = ui.interact(r, EguiId::unique(("cal-mini-step", salt, k)), Sense::click());
         if resp.hovered() {
             ui.painter().rect_filled(r, CornerRadius::same(5), p.hover);
         }
@@ -382,7 +382,7 @@ fn mini_month(ui: &mut Ui, salt: &str, selected: NaiveDate, month: &mut NaiveDat
         let (row, _) = ui.allocate_exact_size(vec2(width, cell.y), Sense::hover());
         for (c, day) in week.iter().enumerate() {
             let r = Rect::from_min_size(pos2(row.left() + c as f32 * cell.x, row.top()), cell);
-            let resp = ui.interact(r, EguiId::new(("cal-mini", salt, *day)), Sense::click());
+            let resp = ui.interact(r, EguiId::unique(("cal-mini", salt, *day)), Sense::click());
             let disc = Rect::from_center_size(r.center(), vec2(26.0, 26.0));
             let on = *day == selected;
             if on {
@@ -411,15 +411,15 @@ fn mini_month(ui: &mut Ui, salt: &str, selected: NaiveDate, month: &mut NaiveDat
 
 /// A time typed as HH:MM.
 fn time_field(ui: &mut Ui, text: &mut String, label: &str) -> Response {
-    let resp = ui.add(TextEdit::singleline(text).desired_width(56.0).font(font(14.0)).horizontal_align(Align::Center).margin(Margin::symmetric(4, 5)).char_limit(5).hint_text("HH:MM"));
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, label));
+    let resp = ui.add(TextEdit::singleline(text).desired_width(56.0).font(font(14.0)).align(egui::Align2::CENTER_TOP).margin(Margin::symmetric(4, 5)).char_limit(5).hint_text("HH:MM"));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, label));
     resp
 }
 
 /// The linked page, picked from a searchable list of the workspace's pages.
 fn page_field(ui: &mut Ui, d: &mut EventDialog, choices: &[PageChoice], linked: Option<&PageRef>, p: &Palette) {
     let (rect, resp) = ui.allocate_exact_size(vec2(236.0, 28.0), Sense::click());
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, "Linked page"));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Linked page"));
     field(ui, rect, resp.hovered(), p);
     let center = pos2(rect.left() + 15.0, rect.center().y);
     let (label, color) = match linked {
@@ -472,7 +472,7 @@ fn swatches(ui: &mut Ui, d: &mut EventDialog, p: &Palette) {
     for c in EventColor::ALL {
         let (rect, resp) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
         let (selected, enabled) = (d.color == c, ui.is_enabled());
-        resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, enabled, selected, c.label()));
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, enabled, selected, c.label()));
         let (_, swatch, _) = p.event_colors(c);
         ui.painter().circle_filled(rect.center(), 8.5, swatch);
         if selected {

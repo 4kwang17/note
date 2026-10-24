@@ -154,7 +154,7 @@ pub fn show(ui: &mut Ui, id: &str, question: &Question, source: &str, number: us
 
 /// The field a numeric or short answer is typed in.
 pub fn answer_field(block: &str) -> EguiId {
-    EguiId::new(("quiz-answer", block))
+    EguiId::unique(("quiz-answer", block))
 }
 
 /// "Check", in the accent colour.
@@ -341,7 +341,7 @@ fn option_row(ui: &mut Ui, key: impl std::hash::Hash + std::fmt::Debug, letter: 
     let rect = resp.response.rect;
     ui.painter().set(bg_shape, egui::Shape::rect_filled(rect, CornerRadius::same(8), bg));
     ui.painter().rect_stroke(rect, CornerRadius::same(8), Stroke::new(1.0, stroke), egui::StrokeKind::Inside);
-    let click = ui.interact(rect, EguiId::new(key), Sense::click());
+    let click = ui.interact(rect, EguiId::unique(key), Sense::click());
     if mark.is_none() {
         if click.hovered() && !chosen {
             ui.painter().rect_filled(rect, CornerRadius::same(8), p.hover);

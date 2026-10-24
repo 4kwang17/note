@@ -201,7 +201,7 @@ pub(super) fn note_dot(ui: &Ui, center: Pos2, id: EguiId, p: &Palette) -> Rect {
 pub(super) fn chip_response(ui: &Ui, m: &Model, rect: Rect, id: EguiId, e: &CalendarEvent, day_at: impl Fn(Pos2) -> NaiveDate, out: &mut Out) -> Response {
     let sense = if m.editable { Sense::click_and_drag() } else { Sense::click() };
     let resp = ui.interact(rect, id, sense);
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &e.title));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &e.title));
     if resp.clicked() {
         out.act(Action::OpenEvent(e.id));
     }
@@ -296,7 +296,7 @@ pub(super) fn paint_week_bars(ui: &Ui, m: &Model, week: &[NaiveDate], bars: &[la
         let y = top + limit as f32 * LINE;
         let rect = Rect::from_min_max(pos2(left + 3.0, y), pos2(right - 3.0, y + CHIP));
         let resp = ui.interact(rect, salt.with(("more", *day)), Sense::click());
-        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{hidden} more")));
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{hidden} more")));
         if resp.hovered() {
             ui.painter().rect_filled(rect, CornerRadius::same(4), p.hover);
         }

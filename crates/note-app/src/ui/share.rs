@@ -68,7 +68,7 @@ pub fn show(ui: &mut Ui, st: &mut State) {
     let mut change: Option<(String, ShareRole)> = None;
     let mut remove: Option<String> = None;
     let mut copy = false;
-    let modal = egui::Modal::new(egui::Id::new("share")).show(ui.ctx(), |ui| {
+    let modal = egui::Modal::new(egui::Id::unique("share")).show(ui.ctx(), |ui| {
         ui.set_width(460.0);
         ui.horizontal(|ui| {
             ui.label(RichText::new(format!("Share \u{201c}{}\u{201d}", d.title)).font(bold(16.0)));

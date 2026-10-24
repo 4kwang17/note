@@ -8,7 +8,7 @@
 
 🌐 **English** · [한국어](README.ko.md) · [日本語](README.ja.md)
 
-![macOS 11+](https://img.shields.io/badge/macOS-11%2B-111?logo=apple&logoColor=white) ![Rust 1.88+](https://img.shields.io/badge/Rust-1.88%2B-b7410e?logo=rust&logoColor=white)
+![macOS 11+](https://img.shields.io/badge/macOS-11%2B-111?logo=apple&logoColor=white) ![Rust 1.95+](https://img.shields.io/badge/Rust-1.95%2B-b7410e?logo=rust&logoColor=white)
 
 [← Back to the project page](../README.md)
 
@@ -283,7 +283,7 @@ To put the imported pages inside an existing page, use **Import into this page�
 
 ### 🧰 Requirements
 
-- Rust 1.88 or later (edition 2024).
+- Rust 1.95 or later (edition 2024).
 - macOS for `scripts/bundle-macos.sh`. The app is plain [eframe](https://github.com/emilk/egui) and builds on Windows; macOS is what the tests run on, Windows and Linux are untested.
 
 <a name="build"></a>

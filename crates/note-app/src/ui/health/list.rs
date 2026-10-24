@@ -4,7 +4,7 @@
 use std::cmp::Ordering;
 
 use chrono::{Datelike, NaiveDate};
-use egui::{Align, Color32, CornerRadius, Layout, Rect, RichText, Sense, Ui, WidgetInfo, WidgetType, pos2, vec2};
+use egui::{Align, Color32, CornerRadius, Layout, Rect, RichText, Role, Sense, Ui, WidgetInfo, pos2, vec2};
 use egui_material_icons::MaterialIcon;
 use egui_material_icons::icons::*;
 use note_core::api::{HealthData, HealthEntry, HealthKind, MealType};
@@ -157,7 +157,7 @@ pub(super) fn entry_row(ui: &mut Ui, v: &View<'_>, e: &HealthEntry, acts: &mut V
     let x = rect.left() + 48.0;
     let text_w = rect.right() - x - if hovered { actions + 10.0 } else { 10.0 };
     let text = rules::entry_summary(e);
-    resp.widget_info(|| WidgetInfo::labeled(if editable { WidgetType::Button } else { WidgetType::Other }, true, &text));
+    resp.widget_info(|| WidgetInfo::labeled(if editable { Role::Button } else { Role::Unknown }, true, &text));
     let summary = elided(ui, text.clone(), font(14.0), p.text, text_w);
     let cut = summary.elided;
     ui.painter().galley(pos2(x, rect.top() + 7.0), summary, p.text);
@@ -178,8 +178,8 @@ pub(super) fn entry_row(ui: &mut Ui, v: &View<'_>, e: &HealthEntry, acts: &mut V
             }
             let r = Rect::from_center_size(pos2(right - 14.0, rect.center().y), vec2(28.0, 28.0));
             right -= 30.0;
-            let b = ui.interact(r, ui.id().with(("entry-action", e.id, tip)), Sense::click());
-            b.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, tip));
+            let b = ui.interact(r, ui.scope_id().with(("entry-action", e.id, tip)), Sense::click());
+            b.widget_info(|| WidgetInfo::labeled(Role::Button, true, tip));
             if b.hovered() {
                 ui.painter().rect_filled(r, CornerRadius::same(6), p.hover);
             }

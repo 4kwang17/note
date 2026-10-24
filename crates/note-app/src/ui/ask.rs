@@ -227,7 +227,7 @@ fn body(ui: &mut Ui, st: &mut State) {
 
     // The question box: Enter sends, ⇧Enter starts a new line.
     ui.add_space(6.0);
-    let input_id = EguiId::new("ask-input");
+    let input_id = EguiId::unique("ask-input");
     let enter = ui.memory(|m| m.has_focus(input_id)) && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
     let waiting = st.ui.ask.waiting.is_some();
     let resp = ui.add(TextEdit::multiline(&mut st.ui.ask.input).id(input_id).hint_text("Ask about this page…").desired_rows(3).desired_width(f32::INFINITY));

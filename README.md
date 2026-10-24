@@ -8,7 +8,7 @@
 
 내가 고른 폴더에 Markdown 파일로 쌓이는 노트 · 自分で選んだフォルダに Markdown ファイルとして貯まるノート
 
-![macOS 11+](https://img.shields.io/badge/macOS-11%2B-111?logo=apple&logoColor=white) ![Rust 1.88+](https://img.shields.io/badge/Rust-1.88%2B-b7410e?logo=rust&logoColor=white) ![Plain Markdown files](https://img.shields.io/badge/notes-plain%20Markdown-0a7ea4) ![Live collaboration](https://img.shields.io/badge/live-collaboration-2f7d32) ![No cloud account](https://img.shields.io/badge/cloud%20account-not%20needed-555)
+![macOS 11+](https://img.shields.io/badge/macOS-11%2B-111?logo=apple&logoColor=white) ![Rust 1.95+](https://img.shields.io/badge/Rust-1.95%2B-b7410e?logo=rust&logoColor=white) ![Plain Markdown files](https://img.shields.io/badge/notes-plain%20Markdown-0a7ea4) ![Live collaboration](https://img.shields.io/badge/live-collaboration-2f7d32) ![No cloud account](https://img.shields.io/badge/cloud%20account-not%20needed-555)
 
 ### 📖 Guide · 가이드 · ガイド
 
@@ -86,7 +86,7 @@ scripts/bundle-macos.sh              # or build Notes.app into target/release/bu
 scripts/wifi.sh                      # host a server for others on your Wi-Fi
 ```
 
-Needs Rust 1.88 or later. See the [developer guide](docs/README.en.md#developers) for the server, tests and how it all fits together.
+Needs Rust 1.95 or later. See the [developer guide](docs/README.en.md#developers) for the server, tests and how it all fits together.
 
 ## 🔒 Your data stays yours
 

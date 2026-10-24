@@ -164,7 +164,7 @@ fn window_title(ui: &Ui, st: &State) {
         Route::Settings => "Settings — Notes".into(),
         Route::Home => "Notes".into(),
     };
-    let id = egui::Id::new("window-title");
+    let id = egui::Id::unique("window-title");
     if ui.ctx().data(|d| d.get_temp::<String>(id)).as_deref() != Some(title.as_str()) {
         ui.ctx().send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
         ui.ctx().data_mut(|d| d.insert_temp(id, title));
@@ -301,7 +301,7 @@ fn toasts(ui: &mut Ui, st: &mut State) {
     let p = st.palette;
     let mut run: Option<usize> = None;
     let mut close: Option<usize> = None;
-    egui::Area::new(egui::Id::new("toasts")).order(egui::Order::Foreground).anchor(Align2::RIGHT_BOTTOM, vec2(-16.0, -16.0)).show(ui.ctx(), |ui| {
+    egui::Area::new(egui::Id::unique("toasts")).order(egui::Order::Foreground).anchor(Align2::RIGHT_BOTTOM, vec2(-16.0, -16.0)).show(ui.ctx(), |ui| {
         ui.vertical(|ui| {
             for (k, t) in st.toasts.iter().enumerate() {
                 let fill = if p.dark { Color32::from_rgb(45, 45, 45) } else { Color32::from_rgb(32, 32, 32) };
@@ -338,7 +338,7 @@ fn confirm_dialog(ui: &mut Ui, st: &mut State) {
     let Some(c) = &st.ui.confirm else { return };
     let p = st.palette;
     let mut decided: Option<bool> = None;
-    let modal = egui::Modal::new(egui::Id::new("confirm")).show(ui.ctx(), |ui| {
+    let modal = egui::Modal::new(egui::Id::unique("confirm")).show(ui.ctx(), |ui| {
         ui.set_width(360.0);
         ui.label(egui::RichText::new(&c.title).font(crate::theme::bold(16.0)));
         ui.add_space(4.0);

@@ -46,8 +46,8 @@ pub(super) fn show(ui: &mut Ui, m: &Model, out: &mut Out) {
 fn background(ui: &Ui, m: &Model, rect: Rect, day: NaiveDate, k: usize, out: &mut Out) {
     let p = &m.p;
     let radius = corners(k);
-    let resp = ui.interact(rect, EguiId::new(("cal-day", day)), Sense::click());
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, day_label(day)));
+    let resp = ui.interact(rect, EguiId::unique(("cal-day", day)), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, day_label(day)));
     if m.highlights.contains_key(&day) {
         ui.painter().rect_filled(rect, radius, p.workout);
     } else if day.month() != m.anchor.month() {
@@ -105,7 +105,7 @@ fn week_row(ui: &Ui, m: &Model, week: &[NaiveDate], w: usize, row: Rect, col_w: 
             workout_chip(ui, m, Rect::from_min_size(pos2(left + 3.0, top), vec2(col_w - 6.0, CHIP)), label, *day);
         }
     }
-    paint_week_bars(ui, m, week, &bars, &limits, x, top, EguiId::new(("cal-bar", w)), out);
+    paint_week_bars(ui, m, week, &bars, &limits, x, top, EguiId::unique(("cal-bar", w)), out);
     if let Some(c) = week.iter().position(|d| Some(*d) == m.selected) {
         let (left, right) = x(c);
         let cell = Rect::from_x_y_ranges(left..=right, row.y_range());
@@ -122,14 +122,14 @@ fn head(ui: &Ui, m: &Model, cell: Rect, day: NaiveDate) {
     let number = paint_day_number(ui, &text, pos2(cell.left() + 5.0, y), Align2::LEFT_CENTER, day == m.today, color, p, 12.5);
     let mut used = number.right();
     if m.note_days.contains(&day) {
-        used = note_dot(ui, pos2(number.right() + 5.0, y), EguiId::new(("cal-note", day)), p).right();
+        used = note_dot(ui, pos2(number.right() + 5.0, y), EguiId::unique(("cal-note", day)), p).right();
     }
     if let Some(counts) = m.markers.get(&day) {
         let right = cell.right() - 7.0;
         let left = paint_markers(ui, counts, right, y, used + 4.0, p);
         if left < right {
             let area = Rect::from_min_max(pos2(left, y - 8.0), pos2(right, y + 8.0));
-            ui.interact(area, EguiId::new(("cal-markers", day)), Sense::hover()).on_hover_text(markers_text(counts));
+            ui.interact(area, EguiId::unique(("cal-markers", day)), Sense::hover()).on_hover_text(markers_text(counts));
         }
     }
 }
@@ -140,5 +140,5 @@ fn workout_chip(ui: &Ui, m: &Model, rect: Rect, label: &str, day: NaiveDate) {
     paint_icon(ui, ICON_CHECK, pos2(rect.left() + 10.0, rect.center().y), 13.0, Color32::WHITE);
     let g = one_line(ui, &[(label, bold(11.5), Color32::WHITE)], rect.width() - 24.0);
     ui.painter().galley(pos2(rect.left() + 19.0, rect.center().y - g.size().y / 2.0), g, Color32::WHITE);
-    ui.interact(rect, EguiId::new(("cal-workout", day)), Sense::hover()).on_hover_text(format!("Your workout: {label}"));
+    ui.interact(rect, EguiId::unique(("cal-workout", day)), Sense::hover()).on_hover_text(format!("Your workout: {label}"));
 }
