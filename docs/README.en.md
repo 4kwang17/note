@@ -348,6 +348,7 @@ A server started with `Config::for_vault(folder, cache)` keeps its one workspace
 - **Writing** (`write.rs`): after each change notice and body save, pages are laid out (`vault::layout`: a page keeps its file while its name fits its title), rendered with the export's link rewriting, and written only when the rendering differs from the one recorded at the last read or write. That's what leaves text written in other apps alone. Moves are file renames, the trash is `.trash/`, and writes go through a temporary file and a rename.
 - **Sidecars** in `.notes/` hold each page's exact blocks, icon, position and file hash (`pages/<id>.json`), plus the calendar, health logs, foods and workspace settings. A fresh cache is rebuilt from them exactly; sidecars written by another computer are applied.
 - **Watching:** a `notify` watcher (FSEvents on macOS) plus a 30-second poll trigger a read; the vault's own writes are recognised by their recorded state.
+- **Opening:** a vault the cache already knows answers from the cache at once (the whole tree, every level) and is read in the background (`vault::first_read`, before anything is written); a fresh cache is filled before the server answers, so the app doesn't open empty.
 
 <a name="server"></a>
 

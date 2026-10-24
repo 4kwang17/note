@@ -333,6 +333,40 @@ async fn settles_when_nothing_changes() {
 }
 
 #[tokio::test]
+async fn opened_again_it_answers_from_the_cache_and_reads_behind() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = open(dir.path()).await;
+    let trip = v.user.page("Trip").await;
+    let notes = v.user.page("Notes").await;
+    v.sync().await;
+    v.stop().await;
+    // Changed while Notes was closed.
+    v.write("Trip.md", "Pack the tent.\n");
+    v.write("Ideas.md", "Someday.\n");
+
+    let mut v = open_with(dir.path(), v.cache).await;
+    // Every page the cache knows is there at once; an edit right away isn't lost to the read.
+    assert!(v.page_titled("Trip").await.is_some());
+    v.user.rename(notes, "Journal").await.unwrap();
+    // The files are read behind it, without being asked.
+    eventually("the new note", || async { v.page_titled("Ideas").await }).await;
+    eventually("the edited note", || async { (v.body(trip).await.texts() == ["Pack the tent."]).then_some(()) }).await;
+    v.sync().await;
+    assert!(v.exists("Journal.md") && !v.exists("Notes.md"));
+    let mut titles: Vec<String> = v.user.tree(v.user.ws).await.pages.into_iter().filter(|p| p.deleted_at.is_none()).map(|p| p.title).collect();
+    titles.sort();
+    assert_eq!(titles, ["Getting started", "Ideas", "Journal", "Trip"]);
+
+    // Closed before its first read, with nothing to write: the files are left alone.
+    v.stop().await;
+    let before = std::fs::metadata(dir.path().join("Trip.md")).unwrap().modified().unwrap();
+    let mut v = open_with(dir.path(), v.cache).await;
+    v.stop().await;
+    assert_eq!(std::fs::metadata(dir.path().join("Trip.md")).unwrap().modified().unwrap(), before);
+    assert!(v.exists("Journal.md") && v.exists("Ideas.md"));
+}
+
+#[tokio::test]
 async fn the_vault_alone_rebuilds_the_cache() {
     let dir = tempfile::tempdir().unwrap();
     // A note with a picture beside it, as another app keeps them.

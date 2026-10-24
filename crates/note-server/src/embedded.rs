@@ -38,7 +38,8 @@ pub struct Embedded {
     syncer: Mutex<Option<Stopper>>,
 }
 
-/// Opens the data directory (reading in the vault, if any) and starts the background work,
+/// Opens the data directory (reading in the vault, if any, when the cache is new: one it
+/// knows answers at once and is read in the background) and starts the background work,
 /// without listening anywhere.
 pub async fn start(config: Config) -> anyhow::Result<Embedded> {
     let state = AppState::open(config)?;

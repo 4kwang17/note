@@ -2,7 +2,8 @@
 //! too (see `note_core::vault` for what goes where).
 //!
 //! The database is a cache of the vault. The vault is read into it when the server starts
-//! and whenever its files change ([`ingest`]); what changes in the app is written back to
+//! (behind its answers, from the cache, when the cache knows the vault) and whenever its
+//! files change ([`ingest`]); what changes in the app is written back to
 //! the files shortly after ([`write`]). A page's file is rewritten only once the page
 //! renders to different Markdown, so text written in another app keeps its form until the
 //! page is edited here. There is one user and one workspace, made on first use; the app
@@ -62,6 +63,9 @@ pub(crate) struct Synced {
     meta: VaultMeta,
     /// Files by path, as last read or written.
     seen: HashMap<String, Seen>,
+    /// The whole vault has been read once (before that, nothing may be written: every page
+    /// would look new).
+    read: bool,
 }
 
 pub struct Vault {
@@ -162,8 +166,9 @@ pub(crate) fn save_json<T: serde::Serialize>(root: &std::path::Path, rel: &str, 
 /// The vault owner's email: never used to sign in.
 const OWNER_EMAIL: &str = "you@vault.local";
 
-/// Makes the owner and workspace on first use, reads the vault into the cache and writes
-/// back what the cache holds that the vault doesn't. Called once when the server starts.
+/// Makes the owner and workspace on first use and, for a cache made afresh, reads the vault
+/// into it ([`first_read`]; otherwise the background task does that). Called once when the
+/// server starts.
 pub async fn open(st: &AppState) -> anyhow::Result<()> {
     let Some(vault) = st.vault.clone() else { return Ok(()) };
     std::fs::create_dir_all(&vault.root)?;
@@ -172,7 +177,7 @@ pub async fn open(st: &AppState) -> anyhow::Result<()> {
     // A new, empty vault starts with the "Getting started" page.
     let empty = files::walk(&vault.root)?.keys().all(|p| !p.ends_with(".md"));
     let has_meta = vault.root.join(note_core::vault::META_DIR).exists();
-    let ids = st
+    let (ids, known) = st
         .db
         .write(move |tx| {
             let found: Option<(Id, Id)> = optional(tx.query_row(
@@ -184,7 +189,7 @@ pub async fn open(st: &AppState) -> anyhow::Result<()> {
                 if !user_name.is_empty() {
                     tx.execute("UPDATE users SET name = ? WHERE id = ? AND name = ''", params![user_name, id_str(ids.0)])?;
                 }
-                return Ok(ids);
+                return Ok((ids, true));
             }
             let user = Id::new_v4();
             tx.execute(
@@ -195,17 +200,32 @@ pub async fn open(st: &AppState) -> anyhow::Result<()> {
             if empty && !has_meta {
                 crate::seed::welcome_page(tx, ws, user, true)?;
             }
-            Ok((user, ws))
+            Ok(((user, ws), false))
         })
         .await?;
     let _ = vault.ids.set(ids);
     let watched = vault.clone();
     st.hub.watch(Box::new(move |topic| watched.changed(topic)));
 
-    let mut synced = vault.synced.lock().await;
-    ingest::ingest(st, &vault, &mut synced, true).await?;
-    write::write(st, &vault, &mut synced, Dirty::everything(), true).await?;
+    // A vault this cache knows is answered from it at once (every page, all the way down)
+    // and read in the background; a new cache is filled first, so the app doesn't open empty.
+    if !known {
+        first_read(st, &vault, &mut *vault.synced.lock().await).await?;
+    }
     Ok(())
+}
+
+/// The first read: the whole vault into the cache, and back to the files what the cache
+/// holds that the vault doesn't. Nothing is read or written before it (every page would look
+/// new); done once, and true when it was done now.
+async fn first_read(st: &AppState, vault: &Vault, s: &mut Synced) -> anyhow::Result<bool> {
+    if s.read {
+        return Ok(false);
+    }
+    ingest::ingest(st, vault, s, true).await?;
+    write::write(st, vault, s, Dirty::everything(), true).await?;
+    s.read = true;
+    Ok(true)
 }
 
 /// A session for the vault's owner, for the app that runs this server.
@@ -243,6 +263,9 @@ pub fn spawn(st: AppState, mut stop: tokio::sync::oneshot::Receiver<()>) -> Opti
         };
         let mut poll = tokio::time::interval(POLL);
         poll.tick().await;
+        if let Err(e) = first_read(&st, &vault, &mut *vault.synced.lock().await).await {
+            tracing::warn!("reading the vault failed: {e}");
+        }
         loop {
             let read = tokio::select! {
                 _ = vault.wake.notified() => false,
@@ -255,8 +278,17 @@ pub fn spawn(st: AppState, mut stop: tokio::sync::oneshot::Receiver<()>) -> Opti
             let read = read || changes.try_recv().is_ok();
             while changes.try_recv().is_ok() {}
             let mut synced = vault.synced.lock().await;
-            if read && let Err(e) = ingest::ingest(&st, &vault, &mut synced, false).await {
-                tracing::warn!("reading the vault failed: {e}");
+            match first_read(&st, &vault, &mut synced).await {
+                Ok(true) => {}
+                Ok(false) => {
+                    if read && let Err(e) = ingest::ingest(&st, &vault, &mut synced, false).await {
+                        tracing::warn!("reading the vault failed: {e}");
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!("reading the vault failed: {e}");
+                    continue;
+                }
             }
             let dirty = vault.take_dirty();
             if dirty.any()
@@ -266,6 +298,14 @@ pub fn spawn(st: AppState, mut stop: tokio::sync::oneshot::Receiver<()>) -> Opti
             }
         }
         let mut synced = vault.synced.lock().await;
+        // Closed before the first read was done: read it now only if there is something to write.
+        if !synced.read && !vault.dirty.lock().expect("vault").any() {
+            return;
+        }
+        if let Err(e) = first_read(&st, &vault, &mut synced).await {
+            tracing::warn!("reading the vault failed: {e}");
+            return;
+        }
         let dirty = vault.take_dirty();
         if let Err(e) = write::write(&st, &vault, &mut synced, dirty, false).await {
             tracing::warn!("writing the vault failed: {e}");
@@ -279,7 +319,9 @@ pub async fn sync_now(st: &AppState) -> anyhow::Result<()> {
     let Some(vault) = st.vault.clone() else { return Ok(()) };
     st.docs.flush(st, false).await;
     let mut synced = vault.synced.lock().await;
-    ingest::ingest(st, &vault, &mut synced, false).await?;
+    if !first_read(st, &vault, &mut synced).await? {
+        ingest::ingest(st, &vault, &mut synced, false).await?;
+    }
     let dirty = vault.take_dirty();
     write::write(st, &vault, &mut synced, dirty, false).await?;
     Ok(())

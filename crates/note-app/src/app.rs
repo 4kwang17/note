@@ -261,8 +261,9 @@ impl State {
     }
 
     /// Opens a folder as the vault (making it if needed): starts the server keeping it inside
-    /// the app (no port, no network), and signs in as its owner. Leaves the notes open before. The server reads
-    /// the whole vault before it answers, so it starts in the background behind "Opening…".
+    /// the app (no port, no network), and signs in as its owner. Leaves the notes open before. A vault opened
+    /// before answers from its cache at once and is read behind it; a new one is read in full first, so the
+    /// server starts in the background behind "Opening…".
     pub fn open_vault(&mut self, path: std::path::PathBuf) -> anyhow::Result<()> {
         self.open_vault_then(path, |_| {})
     }
