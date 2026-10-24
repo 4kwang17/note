@@ -1,5 +1,6 @@
 //! Backspace deletes blocks, pasted sub-page blocks show copies that outlive the original, a
-//! page opened again shows at once, and a picture shows at its size:
+//! page opened again shows at once, a selected page block still opens its page, and a picture
+//! shows at its size:
 //! `cargo test -p note-app --test blocks`.
 
 use std::time::{Duration, Instant};
@@ -134,6 +135,25 @@ fn backspace_copy_paste_and_reopening() {
     assert_eq!(st.ancestors(copy).iter().map(|c| c.id).collect::<Vec<_>>(), vec![parent], "breadcrumbs come from the tree");
     wait(&mut h, "the parent synced", |st| st.editor.as_ref().is_some_and(|e| e.synced && !e.preview));
     assert_eq!(subpages(&h.state().state), vec![copy]);
+
+    // A selected page block still opens its page when clicked.
+    let rect = {
+        let ed = h.state_mut().state.editor.as_mut().unwrap();
+        let id = ed.rows.iter().find(|r| r.block.kind == BlockType::Subpage).unwrap().block.id.clone();
+        ed.selected = vec![id.clone()];
+        ed.row_rects.iter().find(|(i, _)| *i == id).unwrap().1
+    };
+    h.run_steps(2);
+    let spot = egui::pos2(rect.left() + 40.0, rect.center().y);
+    h.event(egui::Event::PointerMoved(spot));
+    h.run_steps(2);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: spot, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() });
+        h.run_steps(2);
+    }
+    wait(&mut h, "the copy opened by its selected block", |st| st.editor.as_ref().is_some_and(|e| e.page_id == copy));
+    h.state_mut().state.open_page(parent);
+    wait(&mut h, "the parent again", |st| st.editor.as_ref().is_some_and(|e| e.page_id == parent && e.synced && !e.preview));
 
     // A picture 400 × 240 pixels: as big as it is (a row is only a line high, and the
     // picture used to be fitted into that).

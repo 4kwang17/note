@@ -373,10 +373,20 @@ impl PageEditor {
                     ui.memory_mut(|m| m.stop_text_input());
                 } else if grab.clicked()
                     && let Some(pos) = grab.interact_pointer_pos()
-                    && let Some((target, (g, at))) = galleys.iter().find(|(t, (g, at))| t.block == id && Rect::from_min_size(*at, g.size()).expand(2.0).contains(pos))
                 {
-                    self.pending_focus = Some((target.clone(), CursorReq::At(g.cursor_from_pos(pos - *at).index.0)));
-                    self.selected.clear();
+                    if let Some((target, (g, at))) = galleys.iter().find(|(t, (g, at))| t.block == id && Rect::from_min_size(*at, g.size()).expand(2.0).contains(pos)) {
+                        self.pending_focus = Some((target.clone(), CursorReq::At(g.cursor_from_pos(pos - *at).index.0)));
+                        self.selected.clear();
+                    } else if self.rows[i].block.kind == BlockType::Subpage
+                        && let Ok(page) = self.rows[i].block.props.page.parse::<Id>()
+                        && cx.pages.contains_key(&page)
+                    {
+                        // A page block opens its page, as when it isn't selected; a file block its file.
+                        events.push(EditorEvent::OpenPage(page));
+                    } else if self.rows[i].block.kind == BlockType::File {
+                        let download = self.ui_download.as_ref().is_some_and(|(b, r)| *b == id && r.contains(pos));
+                        self.file_clicked(i, download, editable, &mut events);
+                    }
                 }
             }
             last_bottom = rect.bottom();
@@ -2626,20 +2636,30 @@ impl PageEditor {
         });
         let click = ui.interact(resp.response.rect, EguiId::unique(("file", &id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         hover_shade(ui, &click, p);
+        self.ui_download = download.as_ref().map(|d| (id.clone(), d.rect));
         // The block's own click covers the button too: a click there is the button's.
         let download = download.is_some_and(|d: egui::Response| d.clicked() || (click.clicked() && d.hovered()));
+        if download || click.clicked() {
+            self.file_clicked(i, download, editable, events);
+        }
+    }
+
+    /// A click on a file block (or its download button): opens it in its program, downloads
+    /// it, opens its link, or asks for a file for an empty one.
+    fn file_clicked(&self, i: usize, download: bool, editable: bool, events: &mut Vec<EditorEvent>) {
+        let block = &self.rows[i].block;
+        let props = &block.props;
+        let program = (!props.asset.is_empty()).then(|| crate::open_with::Program::for_file(&props.name)).flatten();
         if download {
             events.push(EditorEvent::SaveAsset { asset: props.asset.clone(), name: props.name.clone() });
-        } else if click.clicked() {
-            if program.is_some() {
-                events.push(EditorEvent::OpenAsset { asset: props.asset.clone(), name: props.name.clone(), editable });
-            } else if !props.asset.is_empty() {
-                events.push(EditorEvent::SaveAsset { asset: props.asset.clone(), name: props.name.clone() });
-            } else if !props.url.is_empty() {
-                events.push(EditorEvent::OpenUrl(props.url.clone()));
-            } else if editable {
-                events.push(EditorEvent::PickFile { block: id, image: false });
-            }
+        } else if program.is_some() {
+            events.push(EditorEvent::OpenAsset { asset: props.asset.clone(), name: props.name.clone(), editable });
+        } else if !props.asset.is_empty() {
+            events.push(EditorEvent::SaveAsset { asset: props.asset.clone(), name: props.name.clone() });
+        } else if !props.url.is_empty() {
+            events.push(EditorEvent::OpenUrl(props.url.clone()));
+        } else if editable {
+            events.push(EditorEvent::PickFile { block: block.id.clone(), image: false });
         }
     }
 

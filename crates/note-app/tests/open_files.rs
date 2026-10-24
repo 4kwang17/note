@@ -1,4 +1,4 @@
-//! A PDF attached to a page opens in its program, and what's saved there goes back to the
+//! A PDF attached to a page opens in its program (selected or not), and what's saved there goes back to the
 //! page; with no program, Notes offers to download it into the Notes folder, from a stand-in
 //! for GitHub's releases (nothing leaves the computer): `cargo test -p note-app --test open_files`.
 //! Screenshots go to target/tmp/screens (NOTES_SCREENS=dir overrides).
@@ -159,6 +159,16 @@ fn a_pdf_opens_in_its_program_and_saves_come_back() {
     let toast = h.state_mut().state.toasts.pop().expect("a toast");
     assert_eq!(toast.text, "PdfCraft opens PDFs here. Download it into the Notes folder?");
     assert_eq!(toast.action.expect("an action").0, "Download");
+    // The same when the block is selected.
+    {
+        let ed = h.state_mut().state.editor.as_mut().unwrap();
+        ed.selected = ed.rows.iter().filter(|r| r.block.kind == BlockType::File).map(|r| r.block.id.clone()).collect();
+    }
+    h.run_steps(2);
+    click(&mut h, "paper.pdf");
+    let toast = h.state_mut().state.toasts.pop().expect("a toast for the selected block");
+    assert_eq!(toast.text, "PdfCraft opens PDFs here. Download it into the Notes folder?");
+    h.state_mut().state.editor.as_mut().unwrap().selected.clear();
 
     // Settings → Files downloads it into the Notes folder (never Program Files); a download that
     // doesn't match the release's checksum is refused.

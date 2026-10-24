@@ -243,6 +243,8 @@ pub struct PageEditor {
     /// An image being resized and its width so far.
     pub(crate) ui_resizing: Option<String>,
     pub(crate) ui_resize_width: Option<f32>,
+    /// The download button of the file block drawn last, for a click on it while selected.
+    pub(crate) ui_download: Option<(String, egui::Rect)>,
     /// Where a box selection started, from the top left of the scrolled page.
     pub(crate) ui_marquee: Option<egui::Vec2>,
     /// The block whose handle is pressed: its gutter stays while the pointer leaves the row,
@@ -316,6 +318,7 @@ impl PageEditor {
             ui_pick_after: None,
             ui_resizing: None,
             ui_resize_width: None,
+            ui_download: None,
             ui_marquee: None,
             ui_handle_pressed: None,
             ui_toolbar: None,
