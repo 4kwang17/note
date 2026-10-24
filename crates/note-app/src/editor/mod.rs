@@ -19,7 +19,7 @@ use std::time::Instant;
 
 use egui::{Galley, Pos2};
 use note_core::api::{Access, Bytes, ClientMsg, Cursor, Id, Presence};
-use note_core::doc::{Block, BlockProps, BlockType, DocView, NewBlock, Placement, ROOT, TextOp, TextTarget, parse};
+use note_core::doc::{Block, BlockProps, BlockType, DocView, MAX_INDENT, NewBlock, Placement, ROOT, TextOp, TextTarget, parse};
 use note_core::rich::{MarkPatch, Marks, RichText};
 use yrs::{IndexedSequence, Transact};
 
@@ -34,6 +34,7 @@ pub use crate::ai::Ask;
 pub struct Row {
     pub block: Block,
     pub parent: String,
+    /// How far in it is drawn: its place in the tree, plus its own and its parents' indent.
     pub depth: usize,
     /// Position in a run of numbered items (1-based).
     pub number: usize,
@@ -222,6 +223,11 @@ pub struct PageEditor {
     pub composing: bool,
     /// A block whose menu is open.
     pub menu_for: Option<String>,
+    /// What is typed in the block menu's search, the action highlighted among the matches,
+    /// and Esc asking the menu to close.
+    pub(crate) ui_menu_search: Option<String>,
+    pub(crate) ui_menu_pick: usize,
+    pub(crate) ui_menu_close: bool,
     /// Text being dragged across blocks: the block where it started.
     pub text_drag_from: Option<String>,
     /// Enter/Tab chose the highlighted `[[` entry (applied when the picker draws).
@@ -244,6 +250,8 @@ pub struct PageEditor {
     pub(crate) ui_handle_pressed: Option<String>,
     /// The selection the formatting toolbar shows for, and where the toolbar was.
     pub(crate) ui_toolbar: Option<((TextTarget, usize, usize), egui::Rect)>,
+    /// What to do with the selection, typed in the toolbar's "Edit with AI" field.
+    pub(crate) ui_ai_edit: String,
     /// How much narrower than the column the row being drawn is, for the boxes inside boxes
     /// around it.
     pub(crate) ui_box_inset: f32,
@@ -298,6 +306,9 @@ impl PageEditor {
             cmds: Vec::new(),
             composing: false,
             menu_for: None,
+            ui_menu_search: None,
+            ui_menu_pick: 0,
+            ui_menu_close: false,
             text_drag_from: None,
             ui_choose_link: false,
             ui_link_edit: None,
@@ -308,6 +319,7 @@ impl PageEditor {
             ui_marquee: None,
             ui_handle_pressed: None,
             ui_toolbar: None,
+            ui_ai_edit: String::new(),
             ui_box_inset: 0.0,
             ai: AiFlags::default(),
             suggestion: None,
@@ -494,6 +506,7 @@ impl PageEditor {
                 number = if b.kind == BlockType::Numbered { number + 1 } else { 0 };
                 let mut block = b.clone();
                 let children = std::mem::take(&mut block.children);
+                let depth = depth + b.props.indent as usize;
                 rows.push(Row { block, parent: parent.to_owned(), depth, number, has_children: !children.is_empty() });
                 let hidden = b.kind == BlockType::Toggle && !open.contains(&b.id);
                 if !hidden {
@@ -772,25 +785,38 @@ impl PageEditor {
             }
             Cmd::MergeBackward { id } => self.merge_backward(&id),
             Cmd::MergeForward { id } => self.merge_forward(&id),
+            // Each Tab goes one step in: inside the block above when that's as far in or less
+            // (the step is then the nesting, any indent beyond it stays), else by an indent.
             Cmd::Indent(ids) => {
                 let mut txn = self.session.txn();
                 for id in ids {
                     let parent = blocks.parent_of(&txn, &id).unwrap_or_default();
                     let sibs = blocks.children_of(&txn, &parent);
-                    if let Some(i) = sibs.iter().position(|(s, _)| *s == id)
-                        && i > 0
-                    {
-                        let prev = sibs[i - 1].0.clone();
-                        blocks.move_block(&mut txn, &id, &Placement::End(prev.clone()));
-                        self.open_toggles.insert(prev);
+                    let own = blocks.indent_of(&txn, &id);
+                    let prev = sibs.iter().position(|(s, _)| *s == id).filter(|&i| i > 0).map(|i| sibs[i - 1].0.clone());
+                    match prev {
+                        Some(prev) if blocks.indent_of(&txn, &prev) <= own => {
+                            let rest = own - blocks.indent_of(&txn, &prev);
+                            blocks.move_block(&mut txn, &id, &Placement::End(prev.clone()));
+                            if rest != own {
+                                blocks.set_indent(&mut txn, &id, rest);
+                            }
+                            self.open_toggles.insert(prev);
+                        }
+                        _ if own < MAX_INDENT => blocks.set_indent(&mut txn, &id, own + 1),
+                        _ => {}
                     }
                 }
             }
+            // Each ⇧Tab one step out: an indent first, then out of the block it's in.
             Cmd::Outdent(ids) => {
                 let mut txn = self.session.txn();
                 for id in ids.iter().rev() {
+                    let own = blocks.indent_of(&txn, id);
                     let parent = blocks.parent_of(&txn, id).unwrap_or_default();
-                    if parent != ROOT {
+                    if own > 0 {
+                        blocks.set_indent(&mut txn, id, own - 1);
+                    } else if parent != ROOT {
                         blocks.move_block(&mut txn, id, &Placement::After(parent));
                     }
                 }
@@ -991,7 +1017,10 @@ impl PageEditor {
         // An empty list item, quote or callout ends it: un-nest first, then become text.
         if text.is_empty() && (kind.is_list() || matches!(kind, BlockType::Quote | BlockType::Callout)) {
             let mut txn = self.session.txn();
-            if nested && kind.is_list() {
+            let indent = blocks.indent_of(&txn, id);
+            if indent > 0 && kind.is_list() {
+                blocks.set_indent(&mut txn, id, indent - 1);
+            } else if nested && kind.is_list() {
                 let parent = blocks.parent_of(&txn, id).unwrap_or_default();
                 blocks.move_block(&mut txn, id, &Placement::After(parent));
             } else {
@@ -1011,7 +1040,8 @@ impl PageEditor {
         if at == 0 && !text.is_empty() {
             {
                 let mut txn = self.session.txn();
-                let empty = NewBlock::new(if kind.is_list() { kind } else { BlockType::Paragraph });
+                let mut empty = NewBlock::new(if kind.is_list() { kind } else { BlockType::Paragraph });
+                empty.props.indent = blocks.indent_of(&txn, id);
                 blocks.insert(&mut txn, &empty, &Placement::Before(id.to_owned()));
             }
             self.focus(id, CursorReq::Start);
@@ -1030,7 +1060,13 @@ impl PageEditor {
             if new_kind == BlockType::Heading {
                 nb.props.level = 1;
             }
-            let place = if has_children && shows_children { Placement::Start(id.to_owned()) } else { Placement::After(id.to_owned()) };
+            let place = if has_children && shows_children {
+                Placement::Start(id.to_owned())
+            } else {
+                // Beside this block: as far in.
+                nb.props.indent = blocks.indent_of(&txn, id);
+                Placement::After(id.to_owned())
+            };
             blocks.insert(&mut txn, &nb, &place)
         };
         if new_kind == BlockType::Toggle {
@@ -1048,6 +1084,15 @@ impl PageEditor {
             {
                 let mut txn = self.session.txn();
                 blocks.set_type(&mut txn, id, BlockType::Paragraph, &BlockProps::default());
+            }
+            self.focus(id, CursorReq::Start);
+            return;
+        }
+        let indent = blocks.indent_of(&self.session.doc.transact(), id);
+        if indent > 0 {
+            {
+                let mut txn = self.session.txn();
+                blocks.set_indent(&mut txn, id, indent - 1);
             }
             self.focus(id, CursorReq::Start);
             return;
@@ -1379,6 +1424,44 @@ mod tests {
         ed.cmds.push(Cmd::Outdent(vec![id(&ed, 1), id(&ed, 2)]));
         ed.apply_cmds();
         assert_eq!(texts(&ed).iter().map(|t| (t.0.clone(), t.2)).collect::<Vec<_>>(), vec![("a".into(), 0), ("b".into(), 0), ("c".into(), 0)]);
+    }
+
+    #[test]
+    fn tab_goes_in_as_often_as_pressed() {
+        let depths = |ed: &PageEditor| texts(ed).iter().map(|t| t.2).collect::<Vec<_>>();
+        let mut ed = editor_with(&[("a", BlockType::Paragraph), ("b", BlockType::Paragraph), ("c", BlockType::Paragraph)]);
+        let (b, c) = (id(&ed, 1), id(&ed, 2));
+        // Inside "a", then further in each time, with nothing above to go inside.
+        for want in [1, 2, 3] {
+            ed.cmds.push(Cmd::Indent(vec![b.clone()]));
+            ed.apply_cmds();
+            assert_eq!(depths(&ed), vec![0, want, 0]);
+        }
+        // "c" steps in one at a time up to "b", then goes inside it.
+        for want in [1, 2, 3, 4] {
+            ed.cmds.push(Cmd::Indent(vec![c.clone()]));
+            ed.apply_cmds();
+            assert_eq!(depths(&ed)[2], want);
+        }
+        assert_eq!(ed.parent_of(&c).as_deref(), Some(b.as_str()), "inside b at last");
+        // Enter at the end of "b": the new block lines up with it.
+        ed.cmds.push(Cmd::Split { id: b.clone(), at: 1 });
+        ed.apply_cmds();
+        let new = ed.pending_focus.clone().unwrap().0.block;
+        assert_eq!(ed.row(&new).unwrap().depth, 4, "first in b, which has c inside");
+        ed.cmds.push(Cmd::Delete(vec![new]));
+        ed.apply_cmds();
+        // ⇧Tab and ⌫ at the start step back out one at a time; c moves with b.
+        ed.cmds.push(Cmd::Outdent(vec![b.clone()]));
+        ed.apply_cmds();
+        assert_eq!(depths(&ed), vec![0, 2, 3]);
+        ed.cmds.push(Cmd::MergeBackward { id: b.clone() });
+        ed.apply_cmds();
+        assert_eq!(depths(&ed), vec![0, 1, 2]);
+        assert_eq!(texts(&ed)[1].0, "b", "not merged yet");
+        ed.cmds.push(Cmd::Outdent(vec![b.clone()]));
+        ed.apply_cmds();
+        assert_eq!(depths(&ed), vec![0, 0, 1]);
     }
 
     #[test]

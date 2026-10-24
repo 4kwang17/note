@@ -5,6 +5,7 @@
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -29,8 +30,9 @@ fn tone() -> Vec<u8> {
     voice::wav(&samples, 22050)
 }
 
-/// The voice program's protocol on two pipes, answered by a thread.
-fn stand_in() -> (Arc<Engine>, Seen) {
+/// The voice program's protocol on two pipes, answered by a thread. Its voices can speak once
+/// `ready` is set (the real one loads them for ~45 s after it starts).
+fn stand_in(ready: Arc<AtomicBool>) -> (Arc<Engine>, Seen) {
     let (requests, to_program) = std::io::pipe().unwrap();
     let (from_program, replies) = std::io::pipe().unwrap();
     let seen: Seen = Arc::new(Mutex::new(Vec::new()));
@@ -41,10 +43,11 @@ fn stand_in() -> (Arc<Engine>, Seen) {
             let Ok(req) = serde_json::from_str::<Value>(&line.unwrap()) else { continue };
             log.lock().unwrap().push(req.clone());
             let replies = replies.clone();
+            let ready = ready.load(Ordering::SeqCst);
             // Each on its own thread, as the program does.
             std::thread::spawn(move || {
                 let mut reply = match req["op"].as_str() {
-                    Some("voices") => json!({"voices": [{"id":"arona","label":"Arona","group":"Blue Archive"},{"id":"megumin","label":"Megumin","group":"KonoSuba"}]}),
+                    Some("voices") => json!({"voices": [{"id":"arona","label":"Arona","group":"Blue Archive"},{"id":"megumin","label":"Megumin","group":"KonoSuba"}], "ready": ready}),
                     Some("tts") => json!({"audio": base64::engine::general_purpose::STANDARD.encode(tone())}),
                     Some("stt") if req.get("audio").is_some() => {
                         let wav = base64::engine::general_purpose::STANDARD.decode(req["audio"].as_str().unwrap()).unwrap();
@@ -104,7 +107,8 @@ const PARAGRAPH: &str = "A process does not simply run from start to finish. Mos
 
 #[test]
 fn reading_aloud_and_dictation() {
-    let (engine, seen) = stand_in();
+    let ready = Arc::new(AtomicBool::new(false));
+    let (engine, seen) = stand_in(ready.clone());
     let home = tempfile::tempdir().unwrap();
     let docs = tempfile::tempdir().unwrap();
     // SAFETY: the only test in this binary, before the app starts.
@@ -133,9 +137,19 @@ fn reading_aloud_and_dictation() {
     }
     h.run_steps(4);
 
-    // The program's voices.
+    // The program's voices: known at once, but still starting until it says they have loaded.
+    // Reading waits for them (there's no other voice), and says so.
     h.state_mut().state.voice.attach(engine);
     voice::Voice::check(&mut h.state_mut().state, false);
+    wait(&mut h, "the voice list", |st| st.voice.voices.len() == 2);
+    assert!(matches!(h.state().state.voice.server.state, Server::Starting(_)), "known, but not ready to speak");
+    voice::read_page(&mut h.state_mut().state);
+    h.run_steps(4);
+    assert!(h.query_by_label_contains("Arona is starting").is_some(), "the bar says the voice is starting");
+    assert!(seen.lock().unwrap().iter().all(|r| r["op"] != "tts"), "nothing is fetched before the voices can speak");
+    shot(&mut h, "voice-00-starting");
+    h.state_mut().state.voice.stop_reading();
+    ready.store(true, Ordering::SeqCst);
     wait(&mut h, "the voices", |st| st.voice.server.state == Server::Up);
     assert_eq!(h.state().state.voice.voices.len(), 2);
     h.state_mut().state.prefs.voice.voice = "megumin".into();

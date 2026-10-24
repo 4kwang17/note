@@ -2,11 +2,8 @@
 
 Optional local server for the Notes app: it reads pages aloud (🔊) in Blue Archive characters' voices (about 90,
 including Arona), a dedicated Arona model or KonoSuba's Megumin, in natural English, and turns speech into text for
-dictation (🎤, Whisper). Notes starts it when it's needed and stops it when Notes quits; without it, Notes reads with the
-computer's own voice.
-
-Websites in `WEBPAGE/` in the Notes folder can use it too, over HTTP: the study site adds these voices
-to its lesson "Listen" picker. When this server isn't running, the site uses Kokoro in the browser only.
+dictation (🎤, Whisper). Notes starts it when it's needed and stops it when Notes quits. It's the only voice Notes reads
+with (Arona unless another is chosen): its voices load for about 45 seconds after it starts, and reading waits for them.
 
 How it works: the character models only speak Japanese, so they are not used to read lessons directly.
 1. **Kokoro-82M v1.0** speaks the English sentence. Its voice is a blend of `af_heart` (American) and `jf_alpha`
@@ -38,10 +35,7 @@ Without an NVIDIA GPU, install the CPU torch build instead (drop `--index-url`);
 
 Notes starts this when you read a page aloud or dictate, once `.venv` exists, as its own child process with `--pipe`:
 requests go in on stdin and replies come out on stdout (see the top of `server.py`), so no port is opened and it works
-without a network. It exits when Notes quits (its messages go to `voice.log` in the Notes data folder). The study site's `python serve.py` (in `WEBPAGE/study-site/`)
-starts it too when it isn't running (output in `voice/server.log`; `--no-voice` skips it); it finds this folder in the
-folders above the site, or by `NOTES_VOICE_DIR`. To run it on its own (for example with the site's `npm run dev`, which
-forwards `/voice/*` here but doesn't start it):
+without a network. It exits when Notes quits (its messages go to `voice.log` in the Notes data folder). To run it on its own, over HTTP:
 
 ```sh
 .venv/Scripts/python server.py        # http://127.0.0.1:8765/

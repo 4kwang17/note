@@ -151,5 +151,22 @@ fn tab_indents_the_block_being_typed_in() {
     let step = text_x(&h, "Fruit") - text_x(&h, "Groceries");
     assert!((text_x(&h, "apples") - text_x(&h, "Fruit") - step).abs() < 0.5, "the same step each level");
     assert!((text_x(&h, "miklk") - text_x(&h, "Groceries") - step).abs() < 0.5, "under a paragraph too");
+
+    // Tab as often as wanted: each press one step further in, ⇧Tab one step back.
+    caret_in(&mut h, "eggs", 0);
+    let depth = |h: &Harness<'_, NotesApp>| outline(h).iter().find(|(t, _)| t == "eggs").unwrap().1;
+    for want in 1..=4 {
+        h.key_press(Key::Tab);
+        h.run_steps(4);
+        assert_eq!(depth(&h), want);
+        assert!((text_x(&h, "eggs") - text_x(&h, "Groceries") - step * want as f32).abs() < 0.5, "{want} steps in");
+    }
+    assert_eq!(caret(&h), Some(("eggs".into(), 0)), "still typing in it");
+    shot(&mut h, "indent-many");
+    for want in (0..4).rev() {
+        h.key_press_modifiers(Modifiers::SHIFT, Key::Tab);
+        h.run_steps(4);
+        assert_eq!(depth(&h), want);
+    }
     h.state_mut().state.shutdown();
 }

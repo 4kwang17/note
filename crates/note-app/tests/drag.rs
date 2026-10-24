@@ -1,6 +1,6 @@
 //! Dragging blocks by their handle, one or a box selection of several, with the pointer
-//! leaving the row before the drag starts; selected blocks dragged by their text too; clicking
-//! a divider selects it:
+//! leaving the row before the drag starts; selected blocks dragged by their text too, and a
+//! click on that text putting the caret there; clicking a divider selects it:
 //! `cargo test -p note-app --test drag`.
 
 use std::time::{Duration, Instant};
@@ -11,7 +11,7 @@ use note_app::NotesApp;
 use note_app::app::State;
 use note_app::editor::Cmd;
 use note_core::api::{AuthResponse, Me, SignupRequest};
-use note_core::doc::{BlockType, NewBlock};
+use note_core::doc::{BlockType, NewBlock, TextTarget};
 use note_core::rich::RichText;
 
 fn wait(h: &mut Harness<'_, NotesApp>, what: &str, cond: impl Fn(&State) -> bool) {
@@ -114,6 +114,29 @@ fn blocks_move_by_their_handle_and_a_click_selects_a_divider() {
     assert_eq!(texts(&h), ["two", "three", "four", "one"]);
     let ed = h.state().state.editor.as_ref().unwrap();
     assert_eq!((ed.selected.len(), ed.caret.is_none()), (2, true), "still selected, no text selection");
+    // Only by what they show: a drag from the empty space beside a selected block selects
+    // (from it down to "four") instead of moving it.
+    let (two, four) = (rect_of(&h, "two"), rect_of(&h, "four"));
+    drag(&mut h, pos2(two.left() + 200.0, two.center().y), pos2(four.left() + 200.0, four.center().y));
+    assert_eq!(texts(&h), ["two", "three", "four", "one"], "nothing moved");
+    assert_eq!(h.state().state.editor.as_ref().unwrap().selected.len(), 3, "two, three and four selected");
+    // A click on the text of a selected block ends the block selection and puts the caret there.
+    let id = h.state().state.editor.as_ref().unwrap().rows.iter().find(|r| r.block.text.as_str() == "three").unwrap().block.id.clone();
+    let (galley, origin) = h.state().state.editor.as_ref().unwrap().galleys[&TextTarget::block(&id)].clone();
+    let spot = galley.pos_from_cursor(egui::text::CCursor::new(2)).translate(origin.to_vec2()).center();
+    move_to(&mut h, spot);
+    button(&mut h, spot, true);
+    button(&mut h, spot, false);
+    h.run_steps(3);
+    let ed = h.state().state.editor.as_ref().unwrap();
+    assert!(ed.selected.is_empty(), "no blocks selected");
+    assert_eq!(ed.caret.as_ref().map(|(t, a, b)| (t.block.clone(), *a, *b)), Some((id, 2, 2)), "the caret where it was clicked");
+    h.event(egui::Event::Text("x".into()));
+    h.run_steps(3);
+    assert_eq!(texts(&h), ["two", "thxree", "four", "one"]);
+    h.key_press(Key::Backspace);
+    h.run_steps(3);
+    assert_eq!(texts(&h), ["two", "three", "four", "one"]);
     // Once they are not selected, a drag over text selects text again.
     h.state_mut().state.editor.as_mut().unwrap().selected.clear();
     h.run_steps(2);

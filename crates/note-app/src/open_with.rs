@@ -115,11 +115,6 @@ pub fn gallery_dir() -> PathBuf {
     notes_folder(&exe_dir()).join("GALLERY")
 }
 
-/// Where the study site is kept: `WEBPAGE/` in the Notes folder (as for [`programs_dir`]).
-pub fn webpage_dir() -> PathBuf {
-    notes_folder(&exe_dir()).join("WEBPAGE")
-}
-
 /// Notes' voice server (`server.py`, its Python in `.venv/`, its models): `voice/` in the
 /// Notes folder (as for [`programs_dir`]). `NOTES_VOICE_DIR` names another folder.
 pub fn voice_dir() -> PathBuf {
@@ -129,17 +124,19 @@ pub fn voice_dir() -> PathBuf {
     notes_folder(&exe_dir()).join("voice")
 }
 
-/// The study site the Study view shows (its lessons in `content/`, slide pictures in
-/// `slides/`): a folder in [`webpage_dir`], `study-site/` first. `NOTES_STUDY_SITE` names
-/// another folder.
-pub fn study_site_dir() -> Option<PathBuf> {
-    use crate::ui::import::is_study_site;
+/// Where the study site is kept (its lessons in `content/`, slide pictures in `slides/`):
+/// `study/` in the Notes folder (as for [`programs_dir`]). `NOTES_STUDY_SITE` names another
+/// folder.
+pub fn study_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("NOTES_STUDY_SITE") {
-        return Some(PathBuf::from(dir)).filter(|d| is_study_site(d));
+        return PathBuf::from(dir);
     }
-    let mut sites: Vec<PathBuf> = std::fs::read_dir(webpage_dir()).into_iter().flatten().flatten().map(|e| e.path()).filter(|d| is_study_site(d)).collect();
-    sites.sort_by_key(|d| (d.file_name().is_none_or(|n| n != "study-site"), d.clone()));
-    sites.into_iter().next()
+    notes_folder(&exe_dir()).join("study")
+}
+
+/// The study site the import finds by itself: [`study_dir`], when its lessons are there.
+pub fn study_site_dir() -> Option<PathBuf> {
+    Some(study_dir()).filter(|d| crate::ui::import::is_study_site(d))
 }
 
 fn exe_dir() -> PathBuf {

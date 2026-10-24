@@ -192,11 +192,12 @@ fn ask_ai_and_suggestions() {
     wait(&mut h, "the second answer", |st| st.ui.ask.chat.len() == 2 && st.ui.ask.chat[1].answer.is_some());
     assert_eq!(last(&seen).body["messages"].as_array().unwrap().len(), 3);
 
-    // Rewrite: select text, ✨ AI → Make shorter, then replace the selection with it.
+    // Rewrite: select text, the toolbar's ▾ beside "Edit with AI" → Make shorter, then replace
+    // the selection with it.
     h.key_press_modifiers(Modifiers::COMMAND, Key::J);
     h.state_mut().state.editor.as_mut().unwrap().pending_focus = Some((TextTarget::block(&para), CursorReq::Range(0, 29)));
     h.run_steps(6);
-    h.get(egui_kittest::kittest::by().role(egui::accesskit::Role::Button).label_contains(" AI ")).click();
+    h.get_all_by_label(egui_material_icons::icons::ICON_EXPAND_MORE.codepoint).last().unwrap().click();
     h.run_steps(3);
     shot(&mut h, "ai-3-rewrite-menu");
     click(&mut h, "Make shorter");
@@ -207,6 +208,25 @@ fn ask_ai_and_suggestions() {
     shot(&mut h, "ai-4-rewrite");
     click(&mut h, "Replace selection");
     wait(&mut h, "the replaced text", |st| texts(st).iter().any(|t| t == "A short sentence. the trip is long"));
+
+    // Or as typed in the toolbar's "Edit with AI" field, with Enter.
+    h.state_mut().state.editor.as_mut().unwrap().pending_focus = Some((TextTarget::block(&para), CursorReq::Range(0, 17)));
+    h.run_steps(6);
+    h.ctx.memory_mut(|m| m.request_focus(egui::Id::unique(("toolbar-ai", page))));
+    h.run_steps(2);
+    for c in "Make it formal".chars() {
+        h.event(egui::Event::Text(c.to_string()));
+        h.step();
+    }
+    assert!(h.state().state.editor.as_ref().unwrap().caret.is_some(), "the toolbar stays while its field is typed in");
+    shot(&mut h, "ai-4b-edit-with-ai");
+    h.key_press(Key::Enter);
+    wait(&mut h, "the rewrite as asked", ready);
+    let asked = last(&seen).body["messages"][0]["content"].as_str().unwrap().to_owned();
+    assert!(asked.starts_with("Make it formal") && asked.contains("A short sentence."), "{asked}");
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert!(h.state().state.editor.as_ref().unwrap().suggestion.is_none());
 
     // Autocomplete is off until turned on; then ⌃Space suggests and Tab takes it.
     let end = h.state().state.editor.as_ref().unwrap().row(&para).unwrap().block.text.char_len();

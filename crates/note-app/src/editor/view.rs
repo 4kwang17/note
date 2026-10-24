@@ -8,7 +8,7 @@ use egui::text_edit::TextEditState;
 use egui::{Align2, Color32, CornerRadius, EventFilter, Frame, Id as EguiId, Key, KeyboardShortcut, Margin, Modifiers, Pos2, Rect, Response, Sense, Stroke, TextEdit, Ui, Vec2, pos2, vec2};
 use egui_material_icons::icons::*;
 use note_core::api::{Id, Page};
-use note_core::doc::{BlockProps, BlockType, CALLOUT_COLORS, CALLOUT_DEFAULT, NewBlock, Placement, TextTarget, parse};
+use note_core::doc::{BlockProps, BlockType, CALLOUT_COLORS, CALLOUT_DEFAULT, NewBlock, Placement, ROOT, TextTarget, parse};
 use note_core::rich::{MarkPatch, Marks, RichText, TEXT_COLORS};
 
 use super::buffer::RichBuffer;
@@ -165,6 +165,14 @@ fn icon(i: egui_material_icons::MaterialIcon, size: f32) -> egui::RichText {
 }
 
 /// A small frameless icon button.
+/// Takes a plain Enter. `consume_key(Modifiers::NONE, Enter)` would take ⇧Enter too (egui
+/// ignores an extra ⇧), which is a new line in the text, not a new block.
+fn consume_enter(i: &mut egui::InputState) -> bool {
+    let n = i.events.len();
+    i.events.retain(|e| !matches!(e, egui::Event::Key { key: Key::Enter, pressed: true, modifiers, .. } if modifiers.is_none()));
+    i.events.len() != n
+}
+
 fn icon_button(ui: &mut Ui, i: egui_material_icons::MaterialIcon, size: f32, color: Color32, tip: &str) -> Response {
     ui.add(egui::Button::new(icon(i, size).color(color)).frame_when_inactive(false).min_size(vec2(size + 6.0, size + 6.0))).on_hover_text(tip)
 }
@@ -258,6 +266,18 @@ impl PageEditor {
         EguiId::unique(("block-text", self.page_id, target))
     }
 
+    /// Where what row `i` shows ends on the right: the end of the longest line for text, the
+    /// edge of the box for the rest (`drawn`, the row as laid out).
+    fn content_right(&self, i: usize, galleys: &HashMap<TextTarget, (Arc<egui::Galley>, Pos2)>, drawn: Rect) -> f32 {
+        let block = &self.rows[i].block;
+        let flowing = matches!(block.kind, BlockType::Paragraph | BlockType::Heading | BlockType::Bullet | BlockType::Numbered | BlockType::Todo | BlockType::Toggle | BlockType::Quote);
+        match galleys.get(&TextTarget::block(&block.id)) {
+            // An empty line still has a little to take hold of.
+            Some((g, pos)) if flowing => (pos.x + g.rect.right().max(MARKER)).min(drawn.right()),
+            _ => drawn.right(),
+        }
+    }
+
     /// Draws the page body; returns what the app should do.
     pub fn ui(&mut self, ui: &mut Ui, cx: &mut EditorCtx) -> Vec<EditorEvent> {
         let mut events = Vec::new();
@@ -339,15 +359,24 @@ impl PageEditor {
             if selected {
                 ui.painter().rect_filled(rect.expand2(vec2(4.0, 1.0)), CornerRadius::same(4), cx.palette.block_selection);
             }
-            // Selected blocks move when dragged from anywhere on them, as by the handle; a click
-            // still reaches the text under it.
+            // Selected blocks move when dragged by what they show, as by the handle; a click on
+            // their text ends the block selection and puts the caret where it was clicked. The
+            // space beside and between them is left to selecting (a drag there selects text,
+            // then blocks).
             if selected && editable && self.drag.is_none() {
-                let body = Rect::from_min_max(pos2(rect.left() + indent, rect.top()), rect.max);
-                if ui.interact(body, EguiId::unique(("grab", &id)), Sense::drag()).drag_started() {
+                let body = Rect::from_min_max(pos2(rect.left() + indent, rect.top()), pos2(self.content_right(i, &galleys, resp.response.rect), rect.bottom()));
+                let grab = ui.interact(body, EguiId::unique(("grab", &id)), Sense::click_and_drag());
+                if grab.drag_started() {
                     self.drag = Some(Drag { ids: self.selection_roots(), target: None });
                     self.menu_for = None;
                     self.caret = None;
                     ui.memory_mut(|m| m.stop_text_input());
+                } else if grab.clicked()
+                    && let Some(pos) = grab.interact_pointer_pos()
+                    && let Some((target, (g, at))) = galleys.iter().find(|(t, (g, at))| t.block == id && Rect::from_min_size(*at, g.size()).expand(2.0).contains(pos))
+                {
+                    self.pending_focus = Some((target.clone(), CursorReq::At(g.cursor_from_pos(pos - *at).index.0)));
+                    self.selected.clear();
                 }
             }
             last_bottom = rect.bottom();
@@ -480,7 +509,7 @@ impl PageEditor {
             (
                 i.consume_key(Modifiers::NONE, Key::Backspace) || i.consume_key(Modifiers::NONE, Key::Delete),
                 i.consume_key(Modifiers::NONE, Key::Escape),
-                i.consume_key(Modifiers::NONE, Key::Enter),
+                consume_enter(i),
                 i.consume_key(Modifiers::NONE, Key::ArrowUp),
                 i.consume_key(Modifiers::NONE, Key::ArrowDown),
                 i.consume_key(Modifiers::SHIFT, Key::ArrowUp),
@@ -963,7 +992,7 @@ impl PageEditor {
                 (
                     i.consume_key(Modifiers::NONE, Key::ArrowUp),
                     i.consume_key(Modifiers::NONE, Key::ArrowDown),
-                    i.consume_key(Modifiers::NONE, Key::Enter) || i.consume_key(Modifiers::NONE, Key::Tab),
+                    consume_enter(i) || i.consume_key(Modifiers::NONE, Key::Tab),
                     i.consume_key(Modifiers::NONE, Key::Escape),
                 )
             });
@@ -991,7 +1020,7 @@ impl PageEditor {
                 (
                     i.consume_key(Modifiers::NONE, Key::ArrowUp),
                     i.consume_key(Modifiers::NONE, Key::ArrowDown),
-                    i.consume_key(Modifiers::NONE, Key::Enter) || i.consume_key(Modifiers::NONE, Key::Tab),
+                    consume_enter(i) || i.consume_key(Modifiers::NONE, Key::Tab),
                     i.consume_key(Modifiers::NONE, Key::Escape),
                 )
             });
@@ -1274,7 +1303,7 @@ impl PageEditor {
         };
         let caret_rect = output.galley.pos_from_cursor(CCursor::new(cur)).translate(output.galley_pos.to_vec2());
 
-        if target.cell.is_none() && !matches!(kind, BlockType::Code | BlockType::Quiz) && !self.composing && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
+        if target.cell.is_none() && !matches!(kind, BlockType::Code | BlockType::Quiz) && !self.composing && ui.input_mut(consume_enter) {
             self.slash = None;
             self.picker = None;
             self.cmds.push(Cmd::Split { id, at: cur });
@@ -1566,8 +1595,10 @@ impl PageEditor {
             return;
         }
         // A click on the toolbar takes the focus (and the caret) from the text: the toolbar
-        // stays for its selection while the pointer is on it or one of its menus is open.
-        let on_toolbar = self.ui_toolbar.as_ref().is_some_and(|(_, rect)| ui.ctx().pointer_hover_pos().is_some_and(|p| rect.contains(p)) || egui::Popup::is_any_open(ui.ctx()));
+        // stays for its selection while the pointer is on it, one of its menus is open or its
+        // "Edit with AI" field is being typed in.
+        let ai_field = EguiId::unique(("toolbar-ai", self.page_id));
+        let on_toolbar = self.ui_toolbar.as_ref().is_some_and(|(_, rect)| ui.ctx().pointer_hover_pos().is_some_and(|p| rect.contains(p)) || egui::Popup::is_any_open(ui.ctx()) || ui.memory(|m| m.has_focus(ai_field)));
         // A character an input method is putting together is held as a range, not selected.
         let selection = match self.caret.clone() {
             Some(c) if c.1 != c.2 && !self.composing => Some(c),
@@ -1595,16 +1626,75 @@ impl PageEditor {
         };
         let marks = text.common_marks(lo..hi);
         let mut action: Option<MarkPatch> = None;
+        let mut clear = false;
         let mut turn: Option<(BlockType, u8)> = None;
-        let (ai, mut rewrite, mut ask_about) = (self.ai.available, None, false);
-        let shown = egui::Area::new(EguiId::unique(("toolbar", self.page_id))).order(egui::Order::Foreground).fixed_pos(top.left_top() - vec2(0.0, 40.0)).show(ui.ctx(), |ui| {
-            Frame::popup(ui.style()).inner_margin(Margin::symmetric(4, 2)).show(ui, |ui| {
+        let (ai, mut rewrite, mut ask_about, mut instruction) = (self.ai.available, None, false, None);
+        // Above the selection, or below it where there is no room above (near the top).
+        let height = self.ui_toolbar.as_ref().map_or(120.0, |(_, r)| r.height());
+        let above = top.top() - height - 8.0;
+        let at = if above >= ui.clip_rect().top() { pos2(top.left(), above) } else { g.pos_from_cursor(CCursor::new(hi)).translate(pos.to_vec2()).left_bottom() + vec2(0.0, 8.0) };
+        let at = pos2(at.x.max(ui.clip_rect().left() + 8.0), at.y);
+        let shown = egui::Area::new(EguiId::unique(("toolbar", self.page_id))).order(egui::Order::Foreground).fixed_pos(at).show(ui.ctx(), |ui| {
+            Frame::popup(ui.style()).inner_margin(Margin::same(6)).show(ui, |ui| {
+                // As wide as its row of buttons; the rows above and below fill it.
+                ui.set_width(9.0 * 34.0 + 8.0 * 2.0);
+                ui.spacing_mut().item_spacing = vec2(2.0, 4.0);
+                // What kind of block this is; a click turns it into another.
+                if target.cell.is_none() {
+                    let is = |k: BlockType, l: u8| k == kind && (k != BlockType::Heading || l == level);
+                    let label = egui::RichText::new(format!("{}  {}", kind_icon(kind, level).codepoint, kind_name(kind, level))).size(13.5).color(p.text);
+                    let more = egui::RichText::new(ICON_CHEVRON_RIGHT.codepoint).color(p.muted);
+                    let kind_btn = ui.add(egui::Button::new(label).right_text(more).frame_when_inactive(false).min_size(vec2(ui.available_width(), 28.0))).on_hover_text("Turn into");
+                    egui::Popup::menu(&kind_btn).show(|ui| {
+                        ui.label(egui::RichText::new("Turn into").size(11.5).color(p.muted));
+                        for (label, k, l) in turn_into_options() {
+                            if ui.add(egui::Button::selectable(is(k, l), format!("{}  {label}", kind_icon(k, l).codepoint))).clicked() {
+                                turn = Some((k, l));
+                            }
+                        }
+                    });
+                    ui.separator();
+                }
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 2.0;
-                    // Rewrite the selection, or ask about it.
-                    if ai {
-                        let label = egui::RichText::new(format!("{} AI {}", ICON_AUTO_AWESOME.codepoint, ICON_EXPAND_MORE.codepoint)).size(13.0).color(p.link);
-                        let ai_btn = ui.add(egui::Button::new(label).frame_when_inactive(false)).on_hover_text("Rewrite with AI");
+                    let colored = marks.color.is_some() || marks.highlight.is_some();
+                    let color_btn = icon_button(ui, ICON_FORMAT_COLOR_TEXT, 18.0, if colored { p.link } else { p.text }, "Color");
+                    egui::Popup::menu(&color_btn).show(|ui| {
+                        if let Some(patch) = color_menu(ui, p) {
+                            action = Some(patch);
+                        }
+                    });
+                    let ctx = ui.ctx().clone();
+                    let keys = |m: Modifiers, k: Key| ctx.format_shortcut(&KeyboardShortcut::new(m, k));
+                    let cmd = Modifiers::COMMAND;
+                    let mut tb = |ui: &mut Ui, i: egui_material_icons::MaterialIcon, on: bool, tip: &str, patch: MarkPatch| {
+                        let color = if on { p.link } else { p.text };
+                        if icon_button(ui, i, 18.0, color, tip).clicked() {
+                            action = Some(if on { patch.cleared() } else { patch });
+                        }
+                    };
+                    tb(ui, ICON_FORMAT_BOLD, marks.bold, &format!("Bold  {}", keys(cmd, Key::B)), MarkPatch::Bold(true));
+                    tb(ui, ICON_FORMAT_ITALIC, marks.italic, &format!("Italic  {}", keys(cmd, Key::I)), MarkPatch::Italic(true));
+                    tb(ui, ICON_FORMAT_UNDERLINED, marks.underline, &format!("Underline  {}", keys(cmd, Key::U)), MarkPatch::Underline(true));
+                    tb(ui, ICON_STRIKETHROUGH_S, marks.strike, &format!("Strikethrough  {}", keys(cmd | Modifiers::SHIFT, Key::S)), MarkPatch::Strike(true));
+                    tb(ui, ICON_CODE, marks.code, &format!("Code  {}", keys(cmd, Key::E)), MarkPatch::Code(true));
+                    tb(ui, ICON_FUNCTIONS, marks.math, "Equation", MarkPatch::Math(true));
+                    if icon_button(ui, ICON_LINK, 18.0, if marks.link.is_some() { p.link } else { p.text }, &format!("Link  {}", keys(cmd, Key::K))).clicked() {
+                        self.ui_link_edit = Some((target.clone(), lo..hi, marks.link.clone().unwrap_or_default()));
+                    }
+                    if icon_button(ui, ICON_FORMAT_CLEAR, 18.0, p.text, "Clear formatting").clicked() {
+                        clear = true;
+                    }
+                });
+                // Rewrite the selection as typed, in one of the usual ways, or ask about it.
+                if ai {
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        let hint = format!("{}  Edit with AI…", ICON_AUTO_AWESOME.codepoint);
+                        let field = ui.add(TextEdit::singleline(&mut self.ui_ai_edit).id(ai_field).hint_text(hint).desired_width(ui.available_width() - 32.0));
+                        if field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && !self.ui_ai_edit.trim().is_empty() {
+                            instruction = Some(std::mem::take(&mut self.ui_ai_edit).trim().to_owned());
+                        }
+                        let ai_btn = icon_button(ui, ICON_EXPAND_MORE, 18.0, p.link, "Rewrite with AI");
                         egui::Popup::menu(&ai_btn).width(220.0).show(|ui| {
                             ui.label(egui::RichText::new("Rewrite with AI").size(11.5).color(p.muted));
                             for (k, (label, _)) in REWRITES.iter().enumerate() {
@@ -1617,74 +1707,29 @@ impl PageEditor {
                                 ask_about = true;
                             }
                         });
-                        ui.separator();
-                    }
-                    // What kind of block this is; a click turns it into another.
-                    if target.cell.is_none() {
-                        let is = |k: BlockType, l: u8| k == kind && (k != BlockType::Heading || l == level);
-                        let name = turn_into_options().into_iter().find(|(_, k, l)| is(*k, *l)).map_or(kind.as_str(), |o| o.0);
-                        let label = egui::RichText::new(format!("{name} {}", ICON_EXPAND_MORE.codepoint)).size(13.0).color(p.text);
-                        let kind_btn = ui.add(egui::Button::new(label).frame_when_inactive(false)).on_hover_text("Turn into");
-                        egui::Popup::menu(&kind_btn).show(|ui| {
-                            ui.label(egui::RichText::new("Turn into").size(11.5).color(p.muted));
-                            for (label, k, l) in turn_into_options() {
-                                if ui.selectable_label(is(k, l), label).clicked() {
-                                    turn = Some((k, l));
-                                }
-                            }
-                        });
-                        ui.separator();
-                    }
-                    let mut tb = |ui: &mut Ui, i: egui_material_icons::MaterialIcon, on: bool, tip: &str, patch: MarkPatch| {
-                        let color = if on { p.link } else { p.text };
-                        if icon_button(ui, i, 18.0, color, tip).clicked() {
-                            action = Some(if on { patch.cleared() } else { patch });
-                        }
-                    };
-                    tb(ui, ICON_FORMAT_BOLD, marks.bold, "Bold  ⌘B", MarkPatch::Bold(true));
-                    tb(ui, ICON_FORMAT_ITALIC, marks.italic, "Italic  ⌘I", MarkPatch::Italic(true));
-                    tb(ui, ICON_FORMAT_UNDERLINED, marks.underline, "Underline  ⌘U", MarkPatch::Underline(true));
-                    tb(ui, ICON_STRIKETHROUGH_S, marks.strike, "Strikethrough  ⇧⌘S", MarkPatch::Strike(true));
-                    tb(ui, ICON_CODE, marks.code, "Code  ⌘E", MarkPatch::Code(true));
-                    tb(ui, ICON_FUNCTIONS, marks.math, "Equation", MarkPatch::Math(true));
-                    if icon_button(ui, ICON_LINK, 18.0, if marks.link.is_some() { p.link } else { p.text }, "Link  ⌘K").clicked() {
-                        self.ui_link_edit = Some((target.clone(), lo..hi, marks.link.clone().unwrap_or_default()));
-                    }
-                    let color_btn = icon_button(ui, ICON_FORMAT_COLOR_TEXT, 18.0, p.text, "Color");
-                    egui::Popup::menu(&color_btn).show(|ui| {
-                        ui.label(egui::RichText::new("Text color").size(11.5).color(p.muted));
-                        if ui.button("Default").clicked() {
-                            action = Some(MarkPatch::Color(None));
-                        }
-                        for c in TEXT_COLORS {
-                            if ui.button(egui::RichText::new(capitalize(c)).color(p.text_color(c))).clicked() {
-                                action = Some(MarkPatch::Color(Some(c.into())));
-                            }
-                        }
-                        ui.separator();
-                        ui.label(egui::RichText::new("Background").size(11.5).color(p.muted));
-                        if ui.button("Default").clicked() {
-                            action = Some(MarkPatch::Highlight(None));
-                        }
-                        for c in TEXT_COLORS {
-                            if ui.button(egui::RichText::new(capitalize(c)).background_color(p.highlight_color(c))).clicked() {
-                                action = Some(MarkPatch::Highlight(Some(c.into())));
-                            }
-                        }
                     });
-                });
+                }
             });
         });
         self.ui_toolbar = Some(((target.clone(), a, b), shown.response.rect));
         let selected = text.slice(lo..hi).as_str().to_owned();
-        if let Some(k) = rewrite {
+        if let Some(how) = rewrite.map(|k| REWRITES[k].1.to_owned()).or(instruction) {
             let kind = SuggestionKind::Rewrite { target: target.clone(), range: lo..hi, original: selected.clone() };
-            events.push(self.suggest(kind, Ask::Rewrite { how: REWRITES[k].1, text: selected.clone() }));
+            events.push(self.suggest(kind, Ask::Rewrite { how, text: selected.clone() }));
+            // The suggestion shows under the text: the toolbar goes.
+            self.caret = None;
+            self.ui_toolbar = None;
+            ui.memory_mut(|m| m.surrender_focus(ai_field));
         }
         if ask_about {
             events.push(EditorEvent::AskAbout(selected));
         }
-        if let Some(patch) = action {
+        if clear {
+            for patch in [MarkPatch::Bold(false), MarkPatch::Italic(false), MarkPatch::Underline(false), MarkPatch::Strike(false), MarkPatch::Code(false), MarkPatch::Color(None), MarkPatch::Highlight(None)] {
+                self.cmds.push(Cmd::Format { target: target.clone(), range: lo..hi, patch });
+            }
+            self.pending_focus = Some((target, CursorReq::Range(lo, hi)));
+        } else if let Some(patch) = action {
             self.cmds.push(Cmd::Format { target: target.clone(), range: lo..hi, patch });
             self.pending_focus = Some((target, CursorReq::Range(lo, hi)));
         } else if let Some((k, l)) = turn {
@@ -1730,6 +1775,10 @@ impl PageEditor {
         }
         if handle_resp.clicked() {
             self.menu_for = Some(id.clone());
+            self.ui_menu_search = Some(String::new());
+            self.ui_menu_pick = 0;
+            // Its search takes the focus as it opens.
+            ui.ctx().data_mut(|d| d.remove_temp::<bool>(EguiId::unique(("block-menu-search", self.page_id))));
             if !self.selected.contains(&id) {
                 self.selected = vec![id.clone()];
             }
@@ -1738,80 +1787,211 @@ impl PageEditor {
             let mut close = false;
             let popup = egui::Popup::new(EguiId::unique(("block-menu", &id)), ui.ctx().clone(), egui::PopupAnchor::from(handle), ui.layer_id())
                 .open(true)
-                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                // A menu: sub-menus open as rows, beside it.
+                .kind(egui::PopupKind::Menu)
+                .layout(egui::Layout::top_down_justified(egui::Align::Min))
+                .style(egui::containers::menu::menu_style);
             let shown = popup.show(|ui| {
-                ui.set_min_width(220.0);
                 let roots = self.selection_roots();
                 let targets = if roots.is_empty() { vec![id.clone()] } else { roots };
-                if kind.has_text() || kind == BlockType::Paragraph {
-                    ui.menu_button(egui::RichText::new("Turn into"), |ui| {
-                        for (label, k, level) in turn_into_options() {
-                            if ui.button(label).clicked() {
-                                let props = turn_into_props(k, level);
-                                for t in &targets {
-                                    self.cmds.push(Cmd::SetType { id: t.clone(), kind: k, props: props.clone() });
-                                }
-                                close = true;
-                            }
-                        }
-                    });
-                }
-                if kind == BlockType::Callout {
-                    ui.menu_button(egui::RichText::new("Color"), |ui| {
-                        let current = self.row(&id).map(|r| r.block.props.color.clone()).unwrap_or_default();
-                        let current = if CALLOUT_COLORS.contains(&current.as_str()) { current } else { CALLOUT_DEFAULT.to_owned() };
-                        for name in CALLOUT_COLORS {
-                            // Room on the left for a dot of the colour.
-                            let resp = ui.add(egui::Button::selectable(current == name, format!("      {}{}", name[..1].to_uppercase(), &name[1..])));
-                            ui.painter().circle_filled(pos2(resp.rect.left() + 13.0, resp.rect.center().y), 5.0, p.callout_color(name));
-                            if resp.clicked() {
-                                let callouts: Vec<String> = targets.iter().filter(|t| self.row(t).is_some_and(|r| r.block.kind == BlockType::Callout)).cloned().collect();
-                                for t in callouts {
-                                    self.cmds.push(Cmd::SetStr { id: t, prop: "color", value: name.to_owned() });
-                                }
-                                close = true;
-                            }
-                        }
-                    });
-                }
-                if self.ai.continue_writing && kind.has_text() && ui.button(format!("{}  Continue writing", ICON_AUTO_AWESOME.codepoint)).clicked() {
-                    self.ui_continue_after = Some(id.clone());
+                if let Some(action) = self.block_menu_ui(ui, &id, kind, &targets, p) {
+                    self.run_block_action(ui.ctx(), action, &id, &targets, events);
                     close = true;
                 }
-                if ui.button("Duplicate   ⌘D").clicked() {
-                    self.cmds.push(Cmd::Duplicate(targets.clone()));
-                    close = true;
-                }
-                if ui.button("Move up").clicked() {
-                    self.cmds.push(Cmd::MoveUp(targets.clone()));
-                    close = true;
-                }
-                if ui.button("Move down").clicked() {
-                    self.cmds.push(Cmd::MoveDown(targets.clone()));
-                    close = true;
-                }
-                if ui.button("Copy as Markdown").clicked() {
-                    self.selected = targets.clone();
-                    ui.ctx().copy_text(self.selection_markdown());
-                    close = true;
-                }
-                ui.separator();
-                if ui.button(egui::RichText::new(format!("Delete   {}", ICON_BACKSPACE.codepoint)).color(p.danger)).clicked() {
-                    for t in &targets {
-                        if let Some(row) = self.row(t)
-                            && row.block.kind == BlockType::Subpage
-                            && let Ok(page) = row.block.props.page.parse::<Id>()
-                        {
-                            events.push(EditorEvent::TrashPage(page));
-                        }
-                    }
-                    self.cmds.push(Cmd::Delete(targets));
+                if std::mem::take(&mut self.ui_menu_close) {
                     close = true;
                 }
             });
             if close || shown.is_some_and(|r| r.response.should_close()) {
                 self.menu_for = None;
+                self.ui_menu_search = None;
+                ui.ctx().data_mut(|d| d.remove_temp::<bool>(EguiId::unique(("block-menu-search", self.page_id))));
             }
+        }
+    }
+
+    /// The ⋮⋮ menu: a search over its actions, the block's kind and colour, what can be done
+    /// to it, and how long its text is. Returns the action chosen.
+    fn block_menu_ui(&mut self, ui: &mut Ui, id: &str, kind: BlockType, targets: &[String], p: &Palette) -> Option<BlockAction> {
+        ui.set_min_width(260.0);
+        ui.set_max_width(260.0);
+        let actions = block_actions(kind, self.ai);
+        let mut query = self.ui_menu_search.take().unwrap_or_default();
+        let mut chosen = None;
+
+        // The search takes the keys while it has the focus: ↑/↓ pick, Enter runs, Esc clears it or closes.
+        let search_id = EguiId::unique(("block-menu-search", self.page_id));
+        // Matches at the start of a word first: "red" is Red text before Numbered list.
+        let matching = |query: &str| -> Vec<&MenuAction> {
+            let q = query.trim().to_lowercase();
+            if q.is_empty() {
+                return Vec::new();
+            }
+            let mut found: Vec<&MenuAction> = actions.iter().filter(|a| a.label.to_lowercase().contains(&q)).collect();
+            found.sort_by_key(|a| !a.label.to_lowercase().split_whitespace().any(|w| w.starts_with(&q)));
+            found
+        };
+        if ui.memory(|m| m.has_focus(search_id)) {
+            let (up, down, enter, esc) = ui.input_mut(|i| (i.consume_key(Modifiers::NONE, Key::ArrowUp), i.consume_key(Modifiers::NONE, Key::ArrowDown), consume_enter(i), i.consume_key(Modifiers::NONE, Key::Escape)));
+            let n = matching(&query).len().max(1);
+            if up {
+                self.ui_menu_pick = (self.ui_menu_pick + n - 1) % n;
+            }
+            if down {
+                self.ui_menu_pick = (self.ui_menu_pick + 1) % n;
+            }
+            if enter {
+                chosen = matching(&query).get(self.ui_menu_pick).map(|a| a.action.clone());
+            }
+            if esc {
+                if query.is_empty() {
+                    self.ui_menu_close = true;
+                } else {
+                    query.clear();
+                }
+            }
+        }
+        // ↑/↓ and Esc stay with the field: egui would move the focus with them.
+        let keep = EventFilter { tab: false, horizontal_arrows: true, vertical_arrows: true, escape: true };
+        let field = ui.add(TextEdit::singleline(&mut query).id(search_id).hint_text("Search actions…").event_filter(keep).desired_width(f32::INFINITY));
+        // Take the focus once, when the menu opens.
+        if !ui.ctx().data(|d| d.get_temp::<bool>(search_id).unwrap_or(false)) {
+            field.request_focus();
+            ui.ctx().data_mut(|d| d.insert_temp(search_id, true));
+        }
+        if field.changed() {
+            self.ui_menu_pick = 0;
+        }
+        ui.add_space(4.0);
+
+        let found = matching(&query);
+        if !query.trim().is_empty() {
+            if found.is_empty() {
+                ui.label(egui::RichText::new("No results").color(p.muted));
+            }
+            for (k, a) in found.iter().enumerate() {
+                if menu_item(ui, a, k == self.ui_menu_pick, p).clicked() {
+                    chosen = Some(a.action.clone());
+                }
+            }
+        } else {
+            let (current, level) = self.row(id).map_or((kind, 0), |r| (r.block.kind, r.block.props.level));
+            let name = if targets.len() > 1 { format!("{} blocks", targets.len()) } else { kind_name(current, level).to_owned() };
+            ui.label(egui::RichText::new(name).size(11.5).color(p.muted));
+            let turns: Vec<&MenuAction> = actions.iter().filter(|a| matches!(a.action, BlockAction::Turn(..))).collect();
+            if !turns.is_empty() {
+                ui.menu_button(format!("{}  Turn into", ICON_SYNC_ALT.codepoint), |ui| {
+                    for a in &turns {
+                        let BlockAction::Turn(k, l) = a.action else { continue };
+                        let on = k == current && (k != BlockType::Heading || l == level);
+                        if ui.add(egui::Button::selectable(on, format!("{}  {}", a.icon.codepoint, kind_name(k, l)))).clicked() {
+                            chosen = Some(a.action.clone());
+                        }
+                    }
+                });
+            }
+            if kind == BlockType::Callout {
+                ui.menu_button(format!("{}  Color", ICON_PALETTE.codepoint), |ui| {
+                    let current = self.row(id).map(|r| r.block.props.color.clone()).unwrap_or_default();
+                    let current = if CALLOUT_COLORS.contains(&current.as_str()) { current } else { CALLOUT_DEFAULT.to_owned() };
+                    for name in CALLOUT_COLORS {
+                        // Room on the left for a dot of the colour.
+                        let resp = ui.add(egui::Button::selectable(current == name, format!("      {}", capitalize(name))));
+                        ui.painter().circle_filled(pos2(resp.rect.left() + 13.0, resp.rect.center().y), 5.0, p.callout_color(name));
+                        if resp.clicked() {
+                            chosen = Some(BlockAction::CalloutColor(name));
+                        }
+                    }
+                });
+            } else if actions.iter().any(|a| matches!(a.action, BlockAction::Color(_))) {
+                ui.menu_button(format!("{}  Color", ICON_PALETTE.codepoint), |ui| {
+                    if let Some(a) = color_menu(ui, p) {
+                        chosen = Some(match a {
+                            MarkPatch::Highlight(c) => BlockAction::Background(c),
+                            MarkPatch::Color(c) => BlockAction::Color(c),
+                            _ => return,
+                        });
+                    }
+                });
+            }
+            ui.separator();
+            let mut ai_part = false;
+            for a in actions.iter().filter(|a| !matches!(a.action, BlockAction::Turn(..) | BlockAction::Color(_) | BlockAction::Background(_) | BlockAction::CalloutColor(_))) {
+                let ai = matches!(a.action, BlockAction::AskAi | BlockAction::ContinueWriting);
+                if ai && !ai_part {
+                    ui.separator();
+                    ai_part = true;
+                }
+                if menu_item(ui, a, false, p).clicked() {
+                    chosen = Some(a.action.clone());
+                }
+            }
+            // How long the text is, as a word processor tells.
+            let texts: Vec<&RichText> = targets.iter().filter_map(|t| self.row(t)).filter(|r| r.block.kind.has_text()).map(|r| &r.block.text).collect();
+            if !texts.is_empty() {
+                ui.separator();
+                let words: usize = texts.iter().map(|t| t.as_str().split_whitespace().count()).sum();
+                let chars: usize = texts.iter().map(|t| t.as_str().chars().filter(|c| *c != '\n').count()).sum();
+                let plural = |n: usize, one: &str| if n == 1 { format!("1 {one}") } else { format!("{n} {one}s") };
+                ui.label(egui::RichText::new(format!("{}, {}", plural(words, "word"), plural(chars, "character"))).size(11.5).color(p.muted));
+            }
+        }
+        self.ui_menu_search = Some(query);
+        chosen
+    }
+
+    /// Does what the block menu chose to the blocks it was opened for (`id`, or the
+    /// selection it is in).
+    fn run_block_action(&mut self, ctx: &egui::Context, action: BlockAction, id: &str, targets: &[String], events: &mut Vec<EditorEvent>) {
+        let with_text: Vec<String> = targets.iter().filter(|t| self.row(t).is_some_and(|r| r.block.kind.has_text())).cloned().collect();
+        let format = |patch: MarkPatch, ed: &mut Self| {
+            for t in &with_text {
+                let Some(row) = ed.row(t) else { continue };
+                let len = row.block.text.char_len();
+                if !row.block.kind.is_plain_text() && len > 0 {
+                    ed.cmds.push(Cmd::Format { target: TextTarget::block(t), range: 0..len, patch: patch.clone() });
+                }
+            }
+        };
+        match action {
+            BlockAction::Turn(k, level) => {
+                let props = turn_into_props(k, level);
+                for t in &with_text {
+                    self.cmds.push(Cmd::SetType { id: t.clone(), kind: k, props: props.clone() });
+                }
+            }
+            BlockAction::Color(c) => format(MarkPatch::Color(c), self),
+            BlockAction::Background(c) => format(MarkPatch::Highlight(c), self),
+            BlockAction::CalloutColor(name) => {
+                let callouts: Vec<String> = targets.iter().filter(|t| self.row(t).is_some_and(|r| r.block.kind == BlockType::Callout)).cloned().collect();
+                for t in callouts {
+                    self.cmds.push(Cmd::SetStr { id: t, prop: "color", value: name.to_owned() });
+                }
+            }
+            BlockAction::CopyMarkdown => {
+                self.selected = targets.to_vec();
+                ctx.copy_text(self.selection_markdown());
+            }
+            BlockAction::Duplicate => self.cmds.push(Cmd::Duplicate(targets.to_vec())),
+            BlockAction::MoveUp => self.cmds.push(Cmd::MoveUp(targets.to_vec())),
+            BlockAction::MoveDown => self.cmds.push(Cmd::MoveDown(targets.to_vec())),
+            BlockAction::Delete => {
+                for t in targets {
+                    if let Some(row) = self.row(t)
+                        && row.block.kind == BlockType::Subpage
+                        && let Ok(page) = row.block.props.page.parse::<Id>()
+                    {
+                        events.push(EditorEvent::TrashPage(page));
+                    }
+                }
+                self.cmds.push(Cmd::Delete(targets.to_vec()));
+            }
+            BlockAction::AskAi => {
+                self.selected = targets.to_vec();
+                events.push(EditorEvent::AskAbout(self.selection_markdown()));
+            }
+            BlockAction::ContinueWriting => self.ui_continue_after = Some(targets.last().cloned().unwrap_or_else(|| id.to_owned())),
         }
     }
 
@@ -2060,7 +2240,7 @@ impl PageEditor {
         let Some((page, released)) = cx.page_drag else { return };
         let Some(pos) = ui.ctx().pointer_interact_pos().filter(|p| ui.clip_rect().contains(*p)) else { return };
         // Between top-level blocks: by the row under the pointer, or after the last one.
-        let top: Vec<&(String, Rect)> = self.row_rects.iter().filter(|(id, _)| self.row(id).is_some_and(|r| r.depth == 0)).collect();
+        let top: Vec<&(String, Rect)> = self.row_rects.iter().filter(|(id, _)| self.row(id).is_some_and(|r| r.parent == ROOT)).collect();
         let Some(last) = top.last() else { return };
         let hit = top.iter().find(|(_, r)| pos.y < r.bottom());
         let (to, y) = match hit {
@@ -2612,6 +2792,123 @@ fn turn_into_props(kind: BlockType, level: u8) -> BlockProps {
         BlockType::Callout => BlockProps::callout(),
         _ => BlockProps::default(),
     }
+}
+
+/// What a block is called in its menus ("Heading 2", "Page").
+fn kind_name(kind: BlockType, level: u8) -> &'static str {
+    let is = |k: BlockType, l: u8| k == kind && (k != BlockType::Heading || l == level);
+    match turn_into_options().into_iter().find(|(_, k, l)| is(*k, *l)) {
+        Some((name, _, _)) => name,
+        None => match kind {
+            BlockType::Subpage => "Page",
+            BlockType::Image => "Image",
+            BlockType::File => "File",
+            BlockType::Table => "Table",
+            BlockType::Divider => "Divider",
+            BlockType::Quiz => "Quiz",
+            _ => kind.as_str(),
+        },
+    }
+}
+
+/// The `/` menu's icon for a kind of block.
+fn kind_icon(kind: BlockType, level: u8) -> egui_material_icons::MaterialIcon {
+    let name = kind_name(kind, level);
+    slash_items().into_iter().find(|it| it.title == name).map_or(ICON_TEXT_FIELDS, |it| it.icon)
+}
+
+/// Something the block menu does to its blocks.
+#[derive(Clone, Debug)]
+enum BlockAction {
+    Turn(BlockType, u8),
+    /// The colour of all the text, or of the highlight behind it.
+    Color(Option<String>),
+    Background(Option<String>),
+    CalloutColor(&'static str),
+    CopyMarkdown,
+    Duplicate,
+    MoveUp,
+    MoveDown,
+    Delete,
+    AskAi,
+    ContinueWriting,
+}
+
+/// A row of the block menu, as its search finds it.
+struct MenuAction {
+    label: String,
+    icon: egui_material_icons::MaterialIcon,
+    keys: Option<KeyboardShortcut>,
+    action: BlockAction,
+}
+
+/// Everything the block menu offers for a block of `kind`; the search looks through all of
+/// it, the menu itself puts turning and colours in sub-menus.
+fn block_actions(kind: BlockType, ai: super::AiFlags) -> Vec<MenuAction> {
+    let cmd = Modifiers::COMMAND;
+    let item = |label: &str, icon, keys: Option<(Modifiers, Key)>, action| MenuAction { label: label.to_owned(), icon, keys: keys.map(|(m, k)| KeyboardShortcut::new(m, k)), action };
+    let mut v = Vec::new();
+    if kind.has_text() {
+        v.extend(turn_into_options().into_iter().map(|(name, k, l)| item(&format!("Turn into {name}"), kind_icon(k, l), None, BlockAction::Turn(k, l))));
+    }
+    if kind == BlockType::Callout {
+        v.extend(CALLOUT_COLORS.into_iter().map(|c| item(&format!("{} callout", capitalize(c)), ICON_PALETTE, None, BlockAction::CalloutColor(c))));
+    } else if kind.has_text() && !kind.is_plain_text() {
+        let colors = || std::iter::once(None).chain(TEXT_COLORS.into_iter().map(Some));
+        let name = |c: Option<&str>| c.map_or("Default".to_owned(), capitalize);
+        v.extend(colors().map(|c| item(&format!("{} text", name(c)), ICON_FORMAT_COLOR_TEXT, None, BlockAction::Color(c.map(str::to_owned)))));
+        v.extend(colors().map(|c| item(&format!("{} background", name(c)), ICON_FORMAT_COLOR_FILL, None, BlockAction::Background(c.map(str::to_owned)))));
+    }
+    v.push(item("Copy as Markdown", ICON_CONTENT_COPY, None, BlockAction::CopyMarkdown));
+    v.push(item("Duplicate", ICON_FILE_COPY, Some((cmd, Key::D)), BlockAction::Duplicate));
+    v.push(item("Move up", ICON_ARROW_UPWARD, Some((cmd | Modifiers::SHIFT, Key::ArrowUp)), BlockAction::MoveUp));
+    v.push(item("Move down", ICON_ARROW_DOWNWARD, Some((cmd | Modifiers::SHIFT, Key::ArrowDown)), BlockAction::MoveDown));
+    v.push(item("Delete", ICON_DELETE, Some((Modifiers::NONE, Key::Delete)), BlockAction::Delete));
+    if ai.available && kind.has_text() {
+        v.push(item("Ask AI", ICON_AUTO_AWESOME, None, BlockAction::AskAi));
+    }
+    if ai.continue_writing && kind.has_text() {
+        v.push(item("Continue writing", ICON_EDIT_NOTE, None, BlockAction::ContinueWriting));
+    }
+    v
+}
+
+/// One action in the block menu: its icon and name, its shortcut on the right.
+fn menu_item(ui: &mut Ui, a: &MenuAction, active: bool, p: &Palette) -> Response {
+    let mut text = egui::RichText::new(format!("{}  {}", a.icon.codepoint, a.label));
+    if matches!(a.action, BlockAction::Delete) {
+        text = text.color(p.danger);
+    }
+    let mut b = egui::Button::selectable(active, text).min_size(vec2(ui.available_width(), 0.0));
+    if let Some(k) = &a.keys {
+        b = b.shortcut_text(egui::RichText::new(ui.ctx().format_shortcut(k)).size(12.0).color(p.faint));
+    }
+    ui.add(b)
+}
+
+/// Text colours and highlights, as the toolbar and the block menu offer them: the one chosen
+/// as a `Color` or `Highlight` patch.
+/// as a `Color` or `Highlight` patch. Side by side, a colour's text and background on a row.
+fn color_menu(ui: &mut Ui, p: &Palette) -> Option<MarkPatch> {
+    let mut chosen = None;
+    egui::Grid::new("color-menu").num_columns(2).spacing(vec2(6.0, 2.0)).show(ui, |ui| {
+        ui.label(egui::RichText::new("Text color").size(11.5).color(p.muted));
+        ui.label(egui::RichText::new("Background").size(11.5).color(p.muted));
+        ui.end_row();
+        for c in std::iter::once(None).chain(TEXT_COLORS.into_iter().map(Some)) {
+            let name = c.map_or("Default".to_owned(), capitalize);
+            let text = egui::RichText::new(&name).color(c.map_or(p.text, |c| p.text_color(c)));
+            if ui.add(egui::Button::new(text).frame_when_inactive(false).min_size(vec2(100.0, 0.0))).clicked() {
+                chosen = Some(MarkPatch::Color(c.map(str::to_owned)));
+            }
+            let back = egui::RichText::new(&name).background_color(c.map_or(Color32::TRANSPARENT, |c| p.highlight_color(c)));
+            if ui.add(egui::Button::new(back).frame_when_inactive(false).min_size(vec2(100.0, 0.0))).clicked() {
+                chosen = Some(MarkPatch::Highlight(c.map(str::to_owned)));
+            }
+            ui.end_row();
+        }
+    });
+    chosen
 }
 
 pub const CODE_LANGUAGES: &[&str] = &[

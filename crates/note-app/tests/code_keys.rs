@@ -1,5 +1,6 @@
 //! Enter and ⇧Enter in a code block work as in any block: ⇧Enter is a new line in it, Enter
-//! leaves it for a new paragraph after it: `cargo test -p note-app --test code_keys`.
+//! leaves it for a new paragraph after it; in a paragraph ⇧Enter stays in the block too:
+//! `cargo test -p note-app --test code_keys`.
 
 use std::time::{Duration, Instant};
 
@@ -69,5 +70,35 @@ fn shift_enter_stays_in_a_code_block_and_enter_leaves_it() {
     h.run_steps(4);
     type_text(&mut h, "after");
     assert_eq!(blocks(&h), [(BlockType::Code, "let a = 1;\nlet b = 2;".to_owned()), (BlockType::Paragraph, "after".to_owned())], "Enter: a paragraph after it");
+
+    // In a paragraph, ⇧Enter is a new line in it and the caret stays; only Enter starts a block.
+    let count = |h: &Harness<'_, NotesApp>| h.state().state.editor.as_ref().unwrap().rows.len();
+    let before = count(&h);
+    h.key_press_modifiers(Modifiers::SHIFT, Key::Enter);
+    h.run_steps(3);
+    type_text(&mut h, "more");
+    assert_eq!(blocks(&h)[1], (BlockType::Paragraph, "after\nmore".to_owned()), "⇧Enter: a new line in the paragraph");
+    assert_eq!(count(&h), before, "⇧Enter: no new block");
+    h.key_press(Key::Enter);
+    h.run_steps(4);
+    type_text(&mut h, "next");
+    assert_eq!(count(&h), before + 1, "Enter: a new block");
+    assert_eq!(blocks(&h)[1], (BlockType::Paragraph, "after\nmore".to_owned()));
+
+    // ⇧Enter at the end, then a pause (the vault is written and read back): still one new line.
+    let id = h.state().state.editor.as_ref().unwrap().rows.iter().find(|r| r.block.text.as_str() == "next").unwrap().block.id.clone();
+    h.key_press_modifiers(Modifiers::SHIFT, Key::Enter);
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(3) {
+        h.step();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let text = |h: &Harness<'_, NotesApp>| h.state().state.editor.as_ref().unwrap().rows.iter().find(|r| r.block.id == id).unwrap().block.text.as_str().to_owned();
+    assert_eq!(text(&h), "next\n");
+    type_text(&mut h, "x");
+    h.key_press_modifiers(Modifiers::SHIFT, Key::Enter);
+    h.run_steps(3);
+    type_text(&mut h, "y");
+    assert_eq!(text(&h), "next\nx\ny", "one new line for each ⇧Enter");
     h.state_mut().state.shutdown();
 }

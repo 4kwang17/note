@@ -2,8 +2,8 @@
 //! [`crate::open_with::voice_dir`]): its character voices read the page sentence by sentence,
 //! and Whisper there turns speech into text. Notes runs it as its own child process with
 //! `--pipe` and talks to it over its stdin and stdout ([`Engine`]), so no port is opened; it
-//! ends when Notes quits. Without it, pages are read by the computer's own voice; dictation
-//! needs it.
+//! ends when Notes quits. Reading and dictation both need it (there's no other voice); reading
+//! waits while it loads its voices.
 //!
 //! Speech is fetched two sentences ahead and played with rodio; the editor highlights the
 //! sentence being read ([`crate::editor::PageEditor::reading`]).
@@ -26,8 +26,8 @@ use serde_json::{Value, json};
 
 use crate::app::State;
 
-/// The voice id for the computer's own voice.
-pub const SYSTEM_VOICE: &str = "system";
+/// The voice read with unless another is chosen (or the chosen one isn't there).
+pub const DEFAULT_VOICE: &str = "arona";
 
 /// The voice program's own accent: a slight Japanese one.
 pub const DEFAULT_ACCENT: f32 = 0.45;
@@ -47,7 +47,7 @@ pub const SPEEDS: [f32; 5] = [0.75, 1.0, 1.25, 1.5, 2.0];
 #[derive(Clone, Debug, PartialEq, serde::Serialize, Deserialize)]
 #[serde(default)]
 pub struct VoicePrefs {
-    /// A voice of the server ([`VoiceInfo::id`]) or [`SYSTEM_VOICE`].
+    /// A voice of the server ([`VoiceInfo::id`]).
     pub voice: String,
     /// 1 is normal.
     pub speed: f32,
@@ -60,7 +60,7 @@ pub struct VoicePrefs {
 
 impl Default for VoicePrefs {
     fn default() -> Self {
-        VoicePrefs { voice: "arona".into(), speed: 1.0, accent: DEFAULT_ACCENT, dictation_language: String::new() }
+        VoicePrefs { voice: DEFAULT_VOICE.into(), speed: 1.0, accent: DEFAULT_ACCENT, dictation_language: String::new() }
     }
 }
 
@@ -76,7 +76,8 @@ pub struct VoiceInfo {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Server {
     Unknown,
-    /// Started by Notes, loading its models.
+    /// Started by Notes, loading its models (its voices may be known already: they can't
+    /// speak yet).
     Starting(Instant),
     Up,
     /// Not answering, and couldn't be started: why.
@@ -366,47 +367,6 @@ pub fn wav(samples: &[f32], rate: u32) -> Vec<u8> {
     out
 }
 
-/// The computer's own voice saying `text`, as a WAV (Windows' speech, macOS `say`, or
-/// espeak elsewhere). `speed` 1 is normal.
-fn system_speech(text: &str, speed: f32) -> Result<Vec<u8>, String> {
-    let dir = std::env::temp_dir().join("notes-voice");
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let out = dir.join(format!("{}.wav", uuid::Uuid::new_v4()));
-    let mut cmd;
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        // -10..10; 1× is 0, 2× about 6.
-        let rate = ((speed - 1.0) * 6.0).round().clamp(-10.0, 10.0) as i32;
-        let script = format!(
-            "Add-Type -AssemblyName System.Speech; $t = [Console]::In.ReadToEnd(); $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; $s.Rate = {rate}; $s.SetOutputToWaveFile('{}'); $s.Speak($t); $s.Dispose()",
-            out.display().to_string().replace('\'', "''")
-        );
-        cmd = Command::new("powershell");
-        cmd.args(["-NoProfile", "-NonInteractive", "-Command", &script]);
-        cmd.creation_flags(0x0800_0000); // no console window
-    }
-    #[cfg(target_os = "macos")]
-    {
-        cmd = Command::new("say");
-        cmd.args(["-r", &((175.0 * speed) as u32).to_string(), "--data-format=LEI16@22050", "-o"]).arg(&out).arg("-f").arg("-");
-    }
-    #[cfg(not(any(windows, target_os = "macos")))]
-    {
-        cmd = Command::new("espeak-ng");
-        cmd.args(["-s", &((170.0 * speed) as u32).to_string(), "--stdin", "-w"]).arg(&out);
-    }
-    let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| format!("The computer's voice isn't available: {e}"))?;
-    if let Some(mut stdin) = child.stdin.take() {
-        use std::io::Write;
-        let _ = stdin.write_all(text.as_bytes());
-    }
-    let status = child.wait().map_err(|e| e.to_string())?;
-    let data = std::fs::read(&out).map_err(|e| format!("The computer's voice said nothing ({status}): {e}"))?;
-    let _ = std::fs::remove_file(&out);
-    Ok(data)
-}
-
 /// The voices' Python and script, in Notes' `voice/` folder.
 fn server_command() -> Option<(PathBuf, PathBuf)> {
     let dir = crate::open_with::voice_dir();
@@ -452,13 +412,20 @@ impl Voice {
         st.net.spawn(
             async move {
                 let reply = engine.call(json!({"op": "voices"}), Duration::from_secs(10)).await?;
-                serde_json::from_value::<Vec<VoiceInfo>>(reply["voices"].clone()).map_err(|e| e.to_string())
+                let voices = serde_json::from_value::<Vec<VoiceInfo>>(reply["voices"].clone()).map_err(|e| e.to_string())?;
+                // It answers before its voices have loaded (~45 s); one that doesn't say is ready.
+                Ok::<_, String>((voices, reply["ready"].as_bool().unwrap_or(true)))
             },
             move |st, res| match res {
                 _ if !std::mem::replace(&mut st.voice.server.checking, false) => {}
-                Ok(voices) => {
+                Ok((voices, ready)) => {
                     st.voice.voices = voices;
-                    st.voice.server.state = Server::Up;
+                    if ready {
+                        st.voice.server.state = Server::Up;
+                    } else if !matches!(st.voice.server.state, Server::Starting(_)) {
+                        // Running, but not by this check's start (e.g. asked again): still loading.
+                        st.voice.server.state = Server::Starting(Instant::now());
+                    }
                 }
                 // Still importing its Python: asked again in a moment (see `advance`).
                 Err(_) if matches!(st.voice.server.state, Server::Starting(_)) && st.voice.server.engine.as_ref().is_some_and(|e| e.alive()) => {}
@@ -554,18 +521,20 @@ impl Voice {
     }
 }
 
-/// The voice to read with: the chosen one when the server has it, else the computer's.
+/// The voice to read with: the chosen one, else Arona (or the first) when the voice program
+/// doesn't have it.
 fn reading_voice(st: &State) -> String {
+    let voices = &st.voice.voices;
     let chosen = st.prefs.voice.voice.as_str();
-    if chosen != SYSTEM_VOICE && st.voice.server.state == Server::Up && st.voice.voices.iter().any(|v| v.id == chosen) {
+    if voices.is_empty() || voices.iter().any(|v| v.id == chosen) {
         return chosen.to_owned();
     }
-    SYSTEM_VOICE.to_owned()
+    voices.iter().find(|v| v.id == DEFAULT_VOICE).unwrap_or(&voices[0]).id.clone()
 }
 
 /// Reads the open page aloud, from the block with the caret (or the top).
 pub fn read_page(st: &mut State) {
-    let Some(ed) = &st.editor else { return };
+    let Some(ed) = st.editor.as_ref() else { return };
     let page = ed.page_id;
     let from = ed.caret.as_ref().map(|(t, _, _)| t.block.clone());
     let items = utterances(&ed.rows, from.as_deref());
@@ -584,10 +553,13 @@ pub fn sample(st: &mut State) {
 
 fn read(st: &mut State, page: Option<Id>, items: Vec<Utterance>) {
     st.voice.stop_reading();
-    // A character voice wants the server: start it if needed, reading with the computer's
-    // voice until it's up.
-    if st.prefs.voice.voice != SYSTEM_VOICE && st.voice.server.state != Server::Up {
+    // The voice program reads: started if needed (reading waits until its voices can speak).
+    if st.voice.server.state != Server::Up {
         Voice::check(st, true);
+    }
+    if let Server::Missing(why) = &st.voice.server.state {
+        let why = why.clone();
+        return st.error(format!("Couldn't read aloud: {why}"));
     }
     let player = match st.voice.sink() {
         Ok(sink) => rodio::Player::connect_new(sink.mixer()),
@@ -603,9 +575,9 @@ fn read(st: &mut State, page: Option<Id>, items: Vec<Utterance>) {
 /// [`State::tick`]).
 pub fn tick(st: &mut State) {
     advance(st);
-    let current = st.editor.as_ref().and_then(|ed| st.voice.current(ed.page_id));
-    if let Some(ed) = st.editor.as_mut() {
-        ed.reading = current;
+    let voice = &st.voice;
+    for ed in st.editor.iter_mut() {
+        ed.reading = voice.current(ed.page_id);
     }
 }
 
@@ -620,21 +592,28 @@ fn advance(st: &mut State) {
         }
         st.ctx().request_repaint_after(Duration::from_millis(250));
     }
+    // The voices couldn't start, or stopped: so does reading.
+    if st.voice.reading.is_some()
+        && let Server::Missing(why) = &st.voice.server.state
+    {
+        let why = why.clone();
+        st.voice.stop_reading();
+        st.error(format!("Couldn't read aloud: {why}"));
+    }
     // The page went away: stop.
     if let Some(page) = st.voice.reading.as_ref().and_then(|r| r.page)
         && st.editor.as_ref().is_none_or(|e| e.page_id != page)
     {
         st.voice.stop_reading();
     }
-    // Another voice or speed was chosen while reading (or the character voices came up while
-    // the computer's voice was reading): what's next is fetched again with it.
+    // Another voice, speed or accent was chosen while reading: what's next is fetched again
+    // with it.
     let wanted = reading_voice(st);
     let speed = st.prefs.voice.speed.clamp(0.5, 2.0);
     let accent = st.prefs.voice.accent.clamp(0.0, 1.0);
+    let up = st.voice.server.state == Server::Up;
     let Some(r) = &mut st.voice.reading else { return };
-    // The accent only matters to the character voices.
-    let new_accent = r.voice != SYSTEM_VOICE && (r.accent - accent).abs() > 0.001;
-    if r.voice != wanted || (r.speed - speed).abs() > 0.001 || new_accent {
+    if r.voice != wanted || (r.speed - speed).abs() > 0.001 || (r.accent - accent).abs() > 0.001 {
         r.voice = wanted;
         r.speed = speed;
         r.accent = accent;
@@ -667,7 +646,10 @@ fn advance(st: &mut State) {
             Err(_) => r.at += 1,
         }
     }
-    // Fetch two ahead.
+    // Fetch two ahead, once the voices can speak.
+    if !up {
+        return;
+    }
     let wanted: Vec<(usize, String)> = (r.at..(r.at + 3).min(r.items.len())).filter(|k| !r.asked.contains(k)).map(|k| (k, r.items[k].text.clone())).collect();
     let (voice, speed, accent, page) = (r.voice.clone(), r.speed, r.accent, r.page);
     for (k, text) in wanted {
@@ -676,9 +658,6 @@ fn advance(st: &mut State) {
         let (voice, voice2) = (voice.clone(), voice.clone());
         st.net.spawn(
             async move {
-                if voice2 == SYSTEM_VOICE {
-                    return tokio::task::spawn_blocking(move || system_speech(&text, speed)).await.map_err(|e| e.to_string())?;
-                }
                 let engine = engine.ok_or("The voices aren't running.")?;
                 let reply = engine.call(json!({"op": "tts", "voice": voice2, "text": text, "speed": speed, "accent": accent}), Duration::from_secs(60)).await?;
                 bytes_of(&reply, "audio")

@@ -54,6 +54,7 @@ mod key {
     pub const WIDTH: &str = "width";
     pub const PAGE: &str = "page";
     pub const HEADER: &str = "header";
+    pub const INDENT: &str = "indent";
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -185,6 +186,17 @@ pub struct BlockProps {
     pub page: String,
     /// Table: the first row is a header row.
     pub header: bool,
+    /// Steps further in than its place in the tree: Tab where there is no block above to go
+    /// inside. Kept in the vault's sidecars, not in Markdown.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub indent: u8,
+}
+
+/// The most steps a block goes in with [`BlockProps::indent`].
+pub const MAX_INDENT: u8 = 8;
+
+fn is_zero(n: &u8) -> bool {
+    *n == 0
 }
 
 impl BlockProps {
@@ -431,6 +443,11 @@ impl BlockDoc {
         Some(out_str(rec.get(txn, key::TYPE)).and_then(|t| BlockType::parse(&t)).unwrap_or(BlockType::Paragraph))
     }
 
+    /// [`BlockProps::indent`] of a block (0 for an unknown one).
+    pub fn indent_of<T: ReadTxn>(&self, txn: &T, id: &str) -> u8 {
+        self.record(txn, id).and_then(|rec| out_f64(rec.get(txn, key::INDENT))).map_or(0, |n| n.clamp(0.0, MAX_INDENT as f64) as u8)
+    }
+
     /// The parent id (`ROOT` at the top level); `None` for an unknown block.
     pub fn parent_of<T: ReadTxn>(&self, txn: &T, id: &str) -> Option<String> {
         let rec = self.record(txn, id)?;
@@ -530,6 +547,7 @@ impl BlockDoc {
                 width: out_f64(rec.get(txn, key::WIDTH)).map_or(0.0, |w| w.clamp(0.0, 1.0) as f32),
                 page: out_str(rec.get(txn, key::PAGE)).unwrap_or_default(),
                 header: out_bool(rec.get(txn, key::HEADER)),
+                indent: out_f64(rec.get(txn, key::INDENT)).map_or(0, |n| n.clamp(0.0, MAX_INDENT as f64) as u8),
             };
             recs.insert(
                 id.to_owned(),
@@ -632,6 +650,9 @@ impl BlockDoc {
     }
 
     fn write_props(txn: &mut TransactionMut, rec: &MapRef, kind: BlockType, p: &BlockProps) {
+        if p.indent > 0 {
+            rec.insert(txn, key::INDENT, Any::from(p.indent.min(MAX_INDENT) as f64));
+        }
         match kind {
             BlockType::Heading => {
                 rec.insert(txn, key::LEVEL, Any::from(p.level.clamp(1, 3) as f64));
@@ -789,6 +810,12 @@ impl BlockDoc {
     pub fn set_width(&self, txn: &mut TransactionMut, id: &str, width: f32) {
         if let Some(rec) = self.record(txn, id) {
             rec.insert(txn, key::WIDTH, Any::from(width.clamp(0.05, 1.0) as f64));
+        }
+    }
+
+    pub fn set_indent(&self, txn: &mut TransactionMut, id: &str, indent: u8) {
+        if let Some(rec) = self.record(txn, id) {
+            rec.insert(txn, key::INDENT, Any::from(indent.min(MAX_INDENT) as f64));
         }
     }
 
@@ -1040,5 +1067,29 @@ mod tests {
         assert_eq!(code.props.language, "rust");
         assert!(code.text.runs()[0].marks.is_plain());
         let _ = txn.encode_update_v1();
+    }
+
+    #[test]
+    fn indent_is_kept_through_types_and_saved_blocks() {
+        let doc = Doc::new();
+        let bd = BlockDoc::new(&doc);
+        let mut txn = doc.transact_mut();
+        let mut nb = para("in");
+        nb.props.indent = 2;
+        let a = bd.insert(&mut txn, &nb, &Placement::End(ROOT.into()));
+        assert_eq!(bd.indent_of(&txn, &a), 2);
+        // Turning it into another kind keeps it; it stops at the most.
+        bd.set_type(&mut txn, &a, BlockType::Bullet, &BlockProps::default());
+        bd.set_indent(&mut txn, &a, 200);
+        let view = bd.read(&txn);
+        assert_eq!((view.blocks[0].kind, view.blocks[0].props.indent), (BlockType::Bullet, MAX_INDENT));
+        // Saved only when there is one; sidecars without it still read.
+        let json = serde_json::to_string(&view.blocks[0].props).unwrap();
+        assert!(json.contains("\"indent\":8"), "{json}");
+        assert!(!serde_json::to_string(&BlockProps::default()).unwrap().contains("indent"));
+        let old: BlockProps = serde_json::from_str(&serde_json::to_string(&BlockProps::default()).unwrap()).unwrap();
+        assert_eq!(old.indent, 0);
+        // Markdown doesn't hold it.
+        assert_eq!(markdown::blocks_to_markdown(&view.blocks).trim(), "- in");
     }
 }

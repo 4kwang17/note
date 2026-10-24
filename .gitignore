@@ -16,9 +16,9 @@
 /voice/__pycache__/
 /voice/test-*.wav
 /voice/*.log
-# The study site the Study view shows (WEBPAGE/study-site/ in the Notes folder: its lessons,
-# slide pictures and authoring tools; the study site import uses it too).
-/WEBPAGE/
+# The study site (study/ in the Notes folder: its lessons, slide pictures and authoring
+# tools), read by the study site import.
+/study/
 
 # API keys for asking AI (ANTHROPIC_API_KEY, GEMINI_API_KEY; see the guides).
 .env

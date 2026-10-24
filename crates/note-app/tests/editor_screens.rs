@@ -177,7 +177,7 @@ fn all_blocks() {
     shot(&mut h, "12c-turn-into");
     {
         use egui_kittest::kittest::Queryable;
-        h.get_by_label("Heading 2").click();
+        h.get_by_label_contains("Heading 2").click();
     }
     h.run_steps(4);
     {

@@ -24,7 +24,6 @@ pub enum Route {
     Graph,
     Health,
     Gallery,
-    Study,
     Settings,
 }
 

@@ -34,11 +34,6 @@ pub struct QuizState {
 }
 
 impl QuizState {
-    /// Whether the last check was right (`None` until checked).
-    pub fn result(&self) -> Option<bool> {
-        self.result
-    }
-
     fn start(&mut self, q: &Question, id: &str, source: &str) {
         let round = if self.source == source { self.round + 1 } else { 0 };
         *self = QuizState { source: source.to_owned(), round, ..Default::default() };

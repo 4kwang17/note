@@ -12,7 +12,7 @@ use note_core::api::Id;
 use crate::app::State;
 use crate::theme::{bold, font};
 use crate::ui::widgets::icon_button;
-use crate::voice::{self, ACCENTS, DEFAULT_ACCENT, SPEEDS, Server, SYSTEM_VOICE, Voice, accent_name};
+use crate::voice::{self, ACCENTS, DEFAULT_ACCENT, SPEEDS, Server, Voice, accent_name};
 
 /// The two buttons, for the page `id` (in a right-to-left top bar: the microphone first).
 pub fn top_buttons(ui: &mut Ui, st: &mut State, id: Id, editable: bool) {
@@ -51,16 +51,13 @@ fn speed_text(speed: f32) -> String {
     format!("{speed}×")
 }
 
-/// Choosing the voice (this computer's, or a character's) and, with `speeds`, the speed.
+/// Choosing the voice and, with `speeds`, the speed.
 /// Reading on goes on in the new voice from the next sentence.
 pub fn voice_menu(ui: &mut Ui, st: &mut State, speeds: bool) {
     let p = st.palette;
     let current = st.prefs.voice.voice.clone();
     let mut picked: Option<String> = None;
     ui.label(RichText::new("Voice").font(bold(12.0)).color(p.muted));
-    if ui.selectable_label(current == SYSTEM_VOICE, "This computer's voice").clicked() {
-        picked = Some(SYSTEM_VOICE.into());
-    }
     match &st.voice.server.state {
         _ if !st.voice.voices.is_empty() => {
             ScrollArea::vertical().id_salt("voice-menu").max_height(300.0).show(ui, |ui| {
@@ -80,24 +77,24 @@ pub fn voice_menu(ui: &mut Ui, st: &mut State, speeds: bool) {
         Server::Starting(_) => {
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.label(RichText::new("Character voices are starting…").font(font(12.5)).color(p.muted));
+                ui.label(RichText::new("The voices are starting…").font(font(12.5)).color(p.muted));
             });
         }
         Server::Missing(why) => {
             ui.label(RichText::new(why).font(font(12.0)).color(p.muted));
-            if ui.button("Start the character voices").clicked() {
+            if ui.button("Start the voices").clicked() {
                 Voice::check(st, true);
             }
         }
         _ => {
-            if ui.button("Show the character voices").clicked() {
+            if ui.button("Show the voices").clicked() {
                 Voice::check(st, true);
             }
         }
     }
     if let Some(v) = picked {
-        // A character voice wants its program running.
-        if v != SYSTEM_VOICE && st.voice.server.state != Server::Up {
+        // The voice wants its program running.
+        if st.voice.server.state != Server::Up {
             Voice::check(st, true);
         }
         st.prefs.voice.voice = v;
@@ -117,28 +114,24 @@ pub fn voice_menu(ui: &mut Ui, st: &mut State, speeds: bool) {
     }
 }
 
-/// The character voices' accent reading English, from American to strong Japanese: a slider
-/// (kept when let go: reading on fetches what's next again), its name, and a way back to the
-/// voice program's own. Only for character voices. `compact` puts it all on one line with no
-/// heading (for Settings, whose row names it).
+/// The voices' accent reading English, from American to strong Japanese: a slider (kept when
+/// let go: reading on fetches what's next again), its name, and a way back to the voice
+/// program's own. `compact` puts it all on one line with no heading (for Settings, whose row
+/// names it).
 pub fn accent_slider(ui: &mut Ui, st: &mut State, width: f32, compact: bool) {
     let p = st.palette;
     let saved = st.prefs.voice.accent.clamp(0.0, 1.0);
     let mut value = st.voice.accent_drag.unwrap_or(saved);
-    let character = st.prefs.voice.voice != SYSTEM_VOICE;
     let mut reset = false;
     let name_and_reset = |ui: &mut Ui, value: f32, reset: &mut bool| {
-        ui.label(RichText::new(accent_name(value)).font(font(12.0)).color(if character { p.text } else { p.faint }));
-        if (saved - DEFAULT_ACCENT).abs() > 0.001 && character {
+        ui.label(RichText::new(accent_name(value)).font(font(12.0)).color(p.text));
+        if (saved - DEFAULT_ACCENT).abs() > 0.001 {
             *reset = ui.add(egui::Button::new(RichText::new("Reset").font(font(11.5)).color(p.link)).frame(false)).on_hover_text("The voices' own accent (slight Japanese)").clicked();
         }
     };
     let slider = |ui: &mut Ui, value: &mut f32| {
-        ui.add_enabled_ui(character, |ui| {
-            ui.spacing_mut().slider_width = width;
-            ui.add(egui::Slider::new(value, 0.0..=1.0).step_by(0.05).show_value(false)).on_hover_text(if character { "How the character voices sound reading English" } else { "Character voices only" })
-        })
-        .inner
+        ui.spacing_mut().slider_width = width;
+        ui.add(egui::Slider::new(value, 0.0..=1.0).step_by(0.05).show_value(false)).on_hover_text("How the voices sound reading English")
     };
     let resp = if compact {
         ui.horizontal(|ui| {
@@ -157,9 +150,6 @@ pub fn accent_slider(ui: &mut Ui, st: &mut State, width: f32, compact: bool) {
         let (marks, _) = ui.allocate_exact_size(vec2(width, 13.0), Sense::hover());
         ui.painter().text(marks.left_top(), Align2::LEFT_TOP, ACCENTS[0].1, egui::FontId::proportional(10.5), p.faint);
         ui.painter().text(marks.right_top(), Align2::RIGHT_TOP, ACCENTS[ACCENTS.len() - 1].1, egui::FontId::proportional(10.5), p.faint);
-        if !character {
-            ui.label(RichText::new("Character voices only.").font(font(11.5)).color(p.faint));
-        }
         resp
     };
     if reset {
@@ -190,9 +180,6 @@ fn speed_buttons(ui: &mut Ui, st: &mut State) {
 
 /// The voice reading, in words.
 fn voice_name(st: &State, id: &str) -> String {
-    if id == SYSTEM_VOICE {
-        return "this computer's voice".into();
-    }
     st.voice.voices.iter().find(|v| v.id == id).map_or_else(|| id.to_owned(), |v| v.label.clone())
 }
 
@@ -232,7 +219,7 @@ fn reading_bar(ui: &mut Ui, st: &mut State) {
     let sentence = r.items.get(at).map(|u| u.text.clone()).unwrap_or_default();
     let voice = st.prefs.voice.voice.clone();
     let using = voice_name(st, &voice);
-    let starting = voice != SYSTEM_VOICE && matches!(st.voice.server.state, Server::Starting(_));
+    let starting = matches!(st.voice.server.state, Server::Starting(_));
     let waiting = st.voice.waiting();
 
     // Play or pause: a round button in the accent colour.
@@ -257,10 +244,10 @@ fn reading_bar(ui: &mut Ui, st: &mut State) {
     ui.vertical(|ui| {
         ui.set_width(300.0);
         ui.spacing_mut().item_spacing.y = 3.0;
-        let line = if waiting {
+        let line = if starting {
+            format!("{using} is starting (about 45 seconds the first time)…")
+        } else if waiting {
             format!("Preparing {using}…")
-        } else if starting {
-            format!("{using} is starting; this computer's voice until then")
         } else {
             crate::editor::view::truncate(&sentence, 60)
         };

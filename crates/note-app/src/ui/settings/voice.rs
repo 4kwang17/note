@@ -7,7 +7,7 @@ use egui_material_icons::icons::*;
 use super::parts;
 use crate::app::State;
 use crate::theme::font;
-use crate::voice::{self, SPEEDS, Server, SYSTEM_VOICE, Voice};
+use crate::voice::{self, SPEEDS, Server, Voice};
 
 const LANGUAGES: [(&str, &str); 6] = [("", "Work it out"), ("en", "English"), ("ko", "Korean (한국어)"), ("ja", "Japanese (日本語)"), ("zh", "Chinese (中文)"), ("es", "Spanish")];
 
@@ -17,14 +17,14 @@ pub fn show(ui: &mut Ui, st: &mut State) {
         ui,
         &p,
         "Voice",
-        "Read pages aloud (🔊 on a page) and type by speaking (🎤). The character voices and dictation come from Notes' own voice program, which runs inside Notes on this computer (no network needed); Notes starts it when it's needed.",
+        "Read pages aloud (🔊 on a page) and type by speaking (🎤). The voices and dictation come from Notes' own voice program, which runs inside Notes on this computer (no network needed); Notes starts it when it's needed.",
     );
     if st.voice.server.state == Server::Unknown {
         Voice::check(st, false);
     }
 
     let mut start = false;
-    parts::row(ui, &p, "Character voices", server_about(&st.voice.server.state, st.voice.voices.len()), |ui| match &st.voice.server.state {
+    parts::row(ui, &p, "Voices", server_about(&st.voice.server.state, st.voice.voices.len()), |ui| match &st.voice.server.state {
         Server::Up => {
             ui.label(RichText::new(ICON_CHECK_CIRCLE.codepoint).size(18.0).color(p.link));
         }
@@ -39,13 +39,10 @@ pub fn show(ui: &mut Ui, st: &mut State) {
 
     parts::group(ui, &p, "Reading aloud");
     let mut picked: Option<String> = None;
-    parts::row(ui, &p, "Voice", "Character voices take a moment to start; until then, this computer's voice reads.", |ui| {
+    parts::row(ui, &p, "Voice", "The voices take about 45 seconds to start the first time; reading waits for them.", |ui| {
         let current = st.prefs.voice.voice.clone();
-        let label = if current == SYSTEM_VOICE { "This computer's voice".to_owned() } else { st.voice.voices.iter().find(|v| v.id == current).map_or_else(|| current.clone(), |v| format!("{} · {}", v.label, v.group)) };
+        let label = st.voice.voices.iter().find(|v| v.id == current).map_or_else(|| current.clone(), |v| format!("{} · {}", v.label, v.group));
         ComboBox::from_id_salt("read-voice").selected_text(label).width(230.0).height(360.0).show_ui(ui, |ui| {
-            if ui.selectable_label(current == SYSTEM_VOICE, "This computer's voice").clicked() {
-                picked = Some(SYSTEM_VOICE.into());
-            }
             let mut group = "";
             for v in &st.voice.voices {
                 if v.group != group {
@@ -77,7 +74,7 @@ pub fn show(ui: &mut Ui, st: &mut State) {
         st.prefs.voice.speed = s;
         st.prefs.save();
     }
-    parts::row(ui, &p, "Accent", "How the character voices sound reading English, from American to strong Japanese. Play a sample to hear it.", |ui| crate::ui::voice::accent_slider(ui, st, 150.0, true));
+    parts::row(ui, &p, "Accent", "How the voices sound reading English, from American to strong Japanese. Play a sample to hear it.", |ui| crate::ui::voice::accent_slider(ui, st, 150.0, true));
     let mut try_it = false;
     parts::row(ui, &p, "Try it", "Plays a line in the voice above.", |ui| try_it = parts::button(ui, format!("{}  Play a sample", ICON_VOLUME_UP.codepoint), true).clicked());
     if try_it {
@@ -107,7 +104,7 @@ pub fn show(ui: &mut Ui, st: &mut State) {
 fn server_about(state: &Server, voices: usize) -> String {
     match state {
         Server::Up => format!("Running, with {voices} voices."),
-        Server::Starting(_) => "Starting: loading its voices takes about 30 seconds.".into(),
+        Server::Starting(_) => "Starting: loading its voices takes about 45 seconds.".into(),
         Server::Missing(why) => why.clone(),
         Server::Unknown => "Checking…".into(),
     }

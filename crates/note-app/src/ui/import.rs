@@ -174,7 +174,7 @@ pub fn is_study_site(path: &Path) -> bool {
 }
 
 /// Files under `dir` (recursively), as paths relative to it with `/`, sorted.
-pub(crate) fn files_under(dir: &Path) -> Vec<(String, PathBuf)> {
+fn files_under(dir: &Path) -> Vec<(String, PathBuf)> {
     let mut out = Vec::new();
     let mut stack = vec![dir.to_path_buf()];
     while let Some(d) = stack.pop() {
@@ -246,7 +246,7 @@ fn collect_study_site(dir: &Path) -> Result<(Uploads, Vec<String>), String> {
 
 /// Replaces each `<svg>…</svg>` in Markdown with a picture of it: `draw` gets its number and
 /// text and returns the picture's link (`None` leaves the SVG as it was).
-pub(crate) fn draw_diagrams(md: &str, mut draw: impl FnMut(usize, &str) -> Option<String>) -> String {
+fn draw_diagrams(md: &str, mut draw: impl FnMut(usize, &str) -> Option<String>) -> String {
     let mut out = String::with_capacity(md.len());
     let mut rest = md;
     let mut k = 0;
@@ -278,7 +278,7 @@ fn attr(svg: &str, name: &str) -> Option<String> {
 
 /// An SVG diagram as a PNG at twice its size, on white with a margin like the slides, its
 /// `currentColor` (the site's text colour) near-black.
-pub(crate) fn draw_svg(svg: &str, fonts: &std::sync::Arc<resvg::usvg::fontdb::Database>) -> Option<Vec<u8>> {
+fn draw_svg(svg: &str, fonts: &std::sync::Arc<resvg::usvg::fontdb::Database>) -> Option<Vec<u8>> {
     use resvg::tiny_skia::{Color, Pixmap, Transform};
     let svg = svg.replace("currentColor", "#27272a");
     let opt = resvg::usvg::Options { font_family: "Geist".into(), fontdb: fonts.clone(), ..Default::default() };

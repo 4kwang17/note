@@ -71,7 +71,7 @@ pub fn show(ui: &mut Ui, st: &mut State) {
     }
 
     parts::group(ui, &p, "Writing suggestions");
-    parts::hint(ui, &p, "Select text and use ✨ AI in its toolbar to rewrite it. These two are off until you turn them on:");
+    parts::hint(ui, &p, "Select text and use Edit with AI in its toolbar to rewrite it. These two are off until you turn them on:");
     ui.add_space(4.0);
     let mut changed = false;
     let ai = &mut st.prefs.ai;

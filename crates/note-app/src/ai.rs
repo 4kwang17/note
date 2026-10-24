@@ -484,8 +484,8 @@ pub fn usage_line(u: &Usage) -> String {
 /// What a suggestion asks for.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Ask {
-    /// Rewrite the selected text in one of [`REWRITES`]' ways.
-    Rewrite { how: &'static str, text: String },
+    /// Rewrite the selected text in one of [`REWRITES`]' ways, or as the user asked.
+    Rewrite { how: String, text: String },
     /// How the sentence at the caret goes on: the text before and after it.
     Complete { before: String, after: String },
     /// The next paragraphs after the page so far (Markdown).
@@ -677,6 +677,6 @@ mod tests {
         assert_eq!(tier, Tier::Cheap);
         assert_eq!(prompt.chars().count(), COMPLETE_BEFORE + "<caret/>".len() + COMPLETE_AFTER);
         assert!(prompt.contains("Héllo<caret/>é"));
-        assert_eq!(suggestion_prompt(&Ask::Rewrite { how: REWRITES[0].1, text: "x".into() }).0, Tier::Main);
+        assert_eq!(suggestion_prompt(&Ask::Rewrite { how: REWRITES[0].1.into(), text: "x".into() }).0, Tier::Main);
     }
 }

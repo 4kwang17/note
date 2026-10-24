@@ -381,6 +381,8 @@ async fn the_vault_alone_rebuilds_the_cache() {
     v.edit(trip, |blocks, txn| {
         blocks.insert(txn, &NewBlock::paragraph(red("Red stays red")), &Placement::Start(ROOT.into()));
         blocks.insert(txn, &NewBlock::paragraph(RichText::styled("Day 1", Marks { page: Some(child.to_string()), ..Default::default() })), &Placement::End(ROOT.into()));
+        // Tabbed in twice with nothing above to go inside: an indent Markdown can't hold.
+        blocks.insert(txn, &NewBlock::paragraph(RichText::plain("Pack light")).with_props(note_core::doc::BlockProps { indent: 2, ..Default::default() }), &Placement::End(ROOT.into()));
     })
     .await;
     v.user.api.patch::<note_core::api::Page>(&format!("/api/pages/{trip}"), &note_core::api::UpdatePage { icon: Some(Some("🧳".into())), ..Default::default() }).await.unwrap();
@@ -409,6 +411,7 @@ async fn the_vault_alone_rebuilds_the_cache() {
     let body = w.body(trip).await;
     let view = body.view();
     assert!(view.blocks[0].text.segments().all(|s| s.marks.color.as_deref() == Some("red")), "exactly as it was: {view:?}");
+    assert!(view.blocks.iter().any(|b| b.text.as_str() == "Pack light" && b.props.indent == 2), "the indent: {view:?}");
     assert!(view.walk().iter().any(|(b, _)| b.text.segments().any(|s| s.marks.page.as_deref() == Some(child.to_string().as_str()))), "the page link");
     let range = "first_day=2026-10-01&last_day=2026-10-31&from=2026-10-01T00:00:00Z&to=2026-11-01T00:00:00Z";
     let events: Vec<CalendarEvent> = w.user.api.get(&format!("/api/workspaces/{}/events?{range}", w.user.ws)).await.unwrap();

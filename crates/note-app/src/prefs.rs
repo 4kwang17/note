@@ -124,7 +124,12 @@ fn path() -> PathBuf {
 
 impl Prefs {
     pub fn load() -> Prefs {
-        std::fs::read_to_string(path()).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+        let mut prefs: Prefs = std::fs::read_to_string(path()).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+        // The computer's own voice was a choice once: the default voice reads instead.
+        if prefs.voice.voice == "system" {
+            prefs.voice.voice = crate::voice::DEFAULT_VOICE.into();
+        }
+        prefs
     }
 
     pub fn save(&self) {

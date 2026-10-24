@@ -4,9 +4,7 @@
     .venv/Scripts/python server.py --pipe # no port: requests on stdin, replies on stdout (how Notes runs it)
 
 Notes reads pages aloud and takes dictation with it, running it with --pipe as its own child process, so no port is
-opened. Websites Notes shows (WEBPAGE/ in the Notes folder) use it too: the
-study site's serve.py (and its Vite dev server) forward /voice/* here, so phones on the Wi-Fi can use it as well; the site
-falls back to Kokoro in the browser when this server isn't running.
+opened. Run alone, it answers over HTTP (also under /voice/*).
 
 English (the default): Kokoro speaks the text with native pronunciation and Seed-VC v2 converts it to the character's
 voice, copied from a reference clip that the character's own (Japanese-only) model records once into voice/refs/.
@@ -20,7 +18,8 @@ lang=ja skips that and has the character's model read Japanese directly. Models 
 With --pipe, one JSON request per line on stdin and one reply per line on stdout, carrying the request's "id" (replies
 can come out of order); it exits when stdin closes:
 
-    {"id": 1, "op": "voices"}                                          -> {"id": 1, "voices": [...]}
+    {"id": 1, "op": "voices"}                                          -> {"id": 1, "voices": [...], "ready": false}
+                                                (ready: the English voices are loaded, ~45 s after start; ask again)
     {"id": 2, "op": "tts", "voice": "arona", "text": "...", "speed": 1[, "accent": 0.3][, "lang": "ja"]}
                                                                        -> {"id": 2, "audio": <base64 WAV>}
     {"id": 3, "op": "stt", "audio": <base64 WAV>[, "lang": "en"]}      -> {"id": 3, "text": "..."}
@@ -70,6 +69,8 @@ for i, name in enumerate(ba_speakers()):
     if name.startswith("JP_") and name not in {"JP_Main", "JP_NP0013"}:
         VOICES[f"ba-{name[3:].lower()}"] = ("bluearchive", i, name[3:] + (" (BA model)" if name == "JP_Arona" else ""), "Blue Archive")
 ENGLISH = (MODELS / "seed-vc").exists()
+# Set once the warm-up has loaded the English voices (or failed: reading then shows why).
+READY = threading.Event()
 
 
 class Engine:
@@ -149,6 +150,8 @@ def warm_up() -> None:
             print(f"Recorded {len(missing)} reference clips into {REFS}.", flush=True)
     except Exception as e:
         print(f"warm-up failed: {e}", file=sys.stderr, flush=True)
+    finally:
+        READY.set()
 
 
 def read_wav(data: bytes) -> tuple[int, np.ndarray]:
@@ -244,14 +247,16 @@ def pipe() -> None:
     out = sys.stdout
     sys.stdout = sys.stderr  # prints (the warm-up's) go to the log; stdout is for replies
     lock = threading.Lock()
-    if ENGLISH:  # load Kokoro + Seed-VC now (~30 s) rather than on the first reading
+    if ENGLISH:  # load Kokoro + Seed-VC now (~45 s) rather than on the first reading
         threading.Thread(target=warm_up, daemon=True).start()
+    else:
+        READY.set()
 
     def handle(req: dict) -> None:
         try:
             op = req.get("op")
             if op == "voices":
-                reply = {"voices": voice_list()}
+                reply = {"voices": voice_list(), "ready": READY.is_set()}
             elif op == "tts":
                 voice, text = str(req.get("voice", "")), str(req.get("text", "")).strip()[:1000]
                 if voice not in VOICES or not text:
