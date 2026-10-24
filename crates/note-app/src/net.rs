@@ -40,26 +40,58 @@ impl std::fmt::Display for ApiErr {
 
 pub type ApiResult<T> = Result<T, ApiErr>;
 
-/// HTTP client for one server, with the session token.
+/// Client for one server, with the session token: over HTTP, or handed straight to a server
+/// kept inside the app (a vault), with no network involved.
 #[derive(Clone)]
 pub struct Api {
     client: reqwest::Client,
     base: Arc<RwLock<String>>,
     token: Arc<RwLock<Option<String>>>,
+    embedded: Arc<RwLock<Option<Arc<note_server::embedded::Embedded>>>>,
+}
+
+/// What a request carries.
+enum Payload {
+    None,
+    Json(Vec<u8>),
+    Form(Vec<Field>),
+}
+
+/// A multipart field: name, file name, type, contents.
+type Field = (String, Option<String>, Option<String>, Vec<u8>);
+
+/// A server's answer, however it came.
+struct Reply {
+    status: u16,
+    disposition: Option<String>,
+    body: Vec<u8>,
 }
 
 impl Api {
     pub fn new() -> Api {
         let client = reqwest::Client::builder().timeout(Duration::from_secs(60)).build().expect("http client");
-        Api { client, base: Arc::new(RwLock::new(String::new())), token: Arc::new(RwLock::new(None)) }
+        Api { client, base: Arc::new(RwLock::new(String::new())), token: Arc::new(RwLock::new(None)), embedded: Arc::new(RwLock::new(None)) }
     }
 
+    /// Talks to a server over HTTP from now on.
     pub fn set_base(&self, base: &str) {
+        *self.embedded.write().expect("api") = None;
         *self.base.write().expect("api") = base.trim_end_matches('/').to_owned();
     }
 
+    /// The server's address; empty for a server inside the app.
     pub fn base(&self) -> String {
         self.base.read().expect("api").clone()
+    }
+
+    /// Talks to a server inside the app from now on.
+    pub fn set_embedded(&self, server: Arc<note_server::embedded::Embedded>) {
+        self.base.write().expect("api").clear();
+        *self.embedded.write().expect("api") = Some(server);
+    }
+
+    pub fn embedded(&self) -> Option<Arc<note_server::embedded::Embedded>> {
+        self.embedded.read().expect("api").clone()
     }
 
     pub fn set_token(&self, token: Option<String>) {
@@ -74,47 +106,99 @@ impl Api {
         format!("{}{path}", self.base())
     }
 
-    fn with_auth(&self, req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
-        match self.token() {
-            Some(t) => req.bearer_auth(t),
-            None => req,
+    async fn call(&self, method: reqwest::Method, path: &str, payload: Payload, timeout: Duration) -> ApiResult<Reply> {
+        if let Some(server) = self.embedded() {
+            let mut headers = Vec::new();
+            if let Some(t) = self.token() {
+                headers.push(("authorization", format!("Bearer {t}")));
+            }
+            let body = match payload {
+                Payload::None => Vec::new(),
+                Payload::Json(body) => {
+                    headers.push(("content-type", "application/json".into()));
+                    body
+                }
+                Payload::Form(fields) => {
+                    let boundary = format!("notes-{}", uuid::Uuid::new_v4().simple());
+                    headers.push(("content-type", format!("multipart/form-data; boundary={boundary}")));
+                    multipart_body(&boundary, fields)
+                }
+            };
+            let reply = server.request(method.as_str(), path, &headers, body).await;
+            return Ok(Reply { status: reply.status, disposition: reply.header("content-disposition").map(str::to_owned), body: reply.body });
         }
-    }
-
-    async fn finish<T: DeserializeOwned>(res: Result<reqwest::Response, reqwest::Error>) -> ApiResult<T> {
-        let res = res.map_err(|e| ApiErr {
+        let mut req = self.client.request(method, self.url(path)).timeout(timeout);
+        if let Some(t) = self.token() {
+            req = req.bearer_auth(t);
+        }
+        req = match payload {
+            Payload::None => req,
+            Payload::Json(body) => req.header(reqwest::header::CONTENT_TYPE, "application/json").body(body),
+            Payload::Form(fields) => {
+                let mut form = reqwest::multipart::Form::new();
+                for (name, file_name, mime, data) in fields {
+                    let mut part = reqwest::multipart::Part::bytes(data);
+                    if let Some(f) = file_name {
+                        part = part.file_name(f);
+                    }
+                    if let Some(m) = mime {
+                        part = part.mime_str(&m).map_err(|e| ApiErr { status: 0, message: e.to_string() })?;
+                    }
+                    form = form.part(name, part);
+                }
+                req.multipart(form)
+            }
+        };
+        let res = req.send().await.map_err(|e| ApiErr {
             status: 0,
             message: if e.is_timeout() { "The server took too long to answer".into() } else { "Can't reach the server".into() },
         })?;
-        let status = res.status();
-        if status.is_success() {
-            return res.json::<T>().await.map_err(|e| ApiErr { status: status.as_u16(), message: format!("Unexpected answer from the server ({e})") });
-        }
-        let message = match res.json::<ApiError>().await {
-            Ok(e) => e.error,
-            Err(_) => format!("The server answered {status}"),
-        };
-        Err(ApiErr { status: status.as_u16(), message })
+        let status = res.status().as_u16();
+        let disposition = res.headers().get(reqwest::header::CONTENT_DISPOSITION).and_then(|v| v.to_str().ok()).map(str::to_owned);
+        let body = res.bytes().await.map_err(|e| ApiErr { status: 0, message: e.to_string() })?.to_vec();
+        Ok(Reply { status, disposition, body })
     }
 
+    fn json<B: Serialize + ?Sized>(body: &B) -> ApiResult<Payload> {
+        serde_json::to_vec(body).map(Payload::Json).map_err(|e| ApiErr { status: 0, message: e.to_string() })
+    }
+
+    fn failed(reply: &Reply) -> ApiErr {
+        let message = match serde_json::from_slice::<ApiError>(&reply.body) {
+            Ok(e) => e.error,
+            Err(_) => format!("The server answered {}", reqwest::StatusCode::from_u16(reply.status).map(|s| s.to_string()).unwrap_or_else(|_| reply.status.to_string())),
+        };
+        ApiErr { status: reply.status, message }
+    }
+
+    fn finish<T: DeserializeOwned>(reply: ApiResult<Reply>) -> ApiResult<T> {
+        let reply = reply?;
+        if (200..300).contains(&reply.status) {
+            return serde_json::from_slice::<T>(&reply.body).map_err(|e| ApiErr { status: reply.status, message: format!("Unexpected answer from the server ({e})") });
+        }
+        Err(Self::failed(&reply))
+    }
+
+    const TIMEOUT: Duration = Duration::from_secs(60);
+
     pub async fn get<T: DeserializeOwned>(&self, path: &str) -> ApiResult<T> {
-        Self::finish(self.with_auth(self.client.get(self.url(path))).send().await).await
+        Self::finish(self.call(reqwest::Method::GET, path, Payload::None, Self::TIMEOUT).await)
     }
 
     pub async fn post<B: Serialize + ?Sized, T: DeserializeOwned>(&self, path: &str, body: &B) -> ApiResult<T> {
-        Self::finish(self.with_auth(self.client.post(self.url(path))).json(body).send().await).await
+        Self::finish(self.call(reqwest::Method::POST, path, Self::json(body)?, Self::TIMEOUT).await)
     }
 
     pub async fn put<B: Serialize + ?Sized, T: DeserializeOwned>(&self, path: &str, body: &B) -> ApiResult<T> {
-        Self::finish(self.with_auth(self.client.put(self.url(path))).json(body).send().await).await
+        Self::finish(self.call(reqwest::Method::PUT, path, Self::json(body)?, Self::TIMEOUT).await)
     }
 
     pub async fn patch<B: Serialize + ?Sized, T: DeserializeOwned>(&self, path: &str, body: &B) -> ApiResult<T> {
-        Self::finish(self.with_auth(self.client.patch(self.url(path))).json(body).send().await).await
+        Self::finish(self.call(reqwest::Method::PATCH, path, Self::json(body)?, Self::TIMEOUT).await)
     }
 
     pub async fn delete<T: DeserializeOwned>(&self, path: &str) -> ApiResult<T> {
-        Self::finish(self.with_auth(self.client.delete(self.url(path))).send().await).await
+        Self::finish(self.call(reqwest::Method::DELETE, path, Payload::None, Self::TIMEOUT).await)
     }
 
     /// Uploads a file as multipart field `file`.
@@ -128,33 +212,26 @@ impl Api {
     }
 
     async fn send_file<T: DeserializeOwned>(&self, method: reqwest::Method, path: &str, file_name: &str, mime: &str, data: Vec<u8>) -> ApiResult<T> {
-        let part = reqwest::multipart::Part::bytes(data).file_name(file_name.to_owned()).mime_str(mime).map_err(|e| ApiErr { status: 0, message: e.to_string() })?;
-        let form = reqwest::multipart::Form::new().part("file", part);
-        Self::finish(self.with_auth(self.client.request(method, self.url(path))).multipart(form).send().await).await
+        let form = Payload::Form(vec![("file".into(), Some(file_name.to_owned()), Some(mime.to_owned()), data)]);
+        Self::finish(self.call(method, path, form, Self::TIMEOUT).await)
     }
 
     /// Imports files (named by their paths) into a workspace; big uploads get ten minutes.
     pub async fn import(&self, workspace: note_core::api::Id, files: Vec<(String, Vec<u8>)>, options: &note_core::api::ImportOptions) -> ApiResult<note_core::api::ImportResult> {
         let options = serde_json::to_string(options).map_err(|e| ApiErr { status: 0, message: e.to_string() })?;
-        let mut form = reqwest::multipart::Form::new().text("options", options);
-        for (name, data) in files {
-            form = form.part("file", reqwest::multipart::Part::bytes(data).file_name(name));
-        }
-        let req = self.with_auth(self.client.post(self.url(&format!("/api/workspaces/{workspace}/import")))).timeout(Duration::from_secs(600)).multipart(form);
-        Self::finish(req.send().await).await
+        let mut fields = vec![("options".to_owned(), None, None, options.into_bytes())];
+        fields.extend(files.into_iter().map(|(name, data)| ("file".to_owned(), Some(name), None, data)));
+        Self::finish(self.call(reqwest::Method::POST, &format!("/api/workspaces/{workspace}/import"), Payload::Form(fields), Duration::from_secs(600)).await)
     }
 
     /// Downloads raw bytes and the file name from `Content-Disposition`, if any.
     pub async fn download(&self, path: &str) -> ApiResult<(Vec<u8>, Option<String>)> {
-        let res = self.with_auth(self.client.get(self.url(path))).send().await.map_err(|_| ApiErr { status: 0, message: "Can't reach the server".into() })?;
-        let status = res.status();
-        if !status.is_success() {
-            let message = res.json::<ApiError>().await.map(|e| e.error).unwrap_or_else(|_| format!("The server answered {status}"));
-            return Err(ApiErr { status: status.as_u16(), message });
+        let reply = self.call(reqwest::Method::GET, path, Payload::None, Self::TIMEOUT).await?;
+        if !(200..300).contains(&reply.status) {
+            return Err(Self::failed(&reply));
         }
-        let name = res.headers().get(reqwest::header::CONTENT_DISPOSITION).and_then(|v| v.to_str().ok()).and_then(file_name_from_disposition);
-        let bytes = res.bytes().await.map_err(|e| ApiErr { status: 0, message: e.to_string() })?;
-        Ok((bytes.to_vec(), name))
+        let name = reply.disposition.as_deref().and_then(file_name_from_disposition);
+        Ok((reply.body, name))
     }
 
     /// The WebSocket URL of the live channel.
@@ -195,6 +272,27 @@ pub fn file_name_from_disposition(v: &str) -> Option<String> {
     let i = v.find("filename=\"")?;
     let rest = &v[i + 10..];
     Some(rest[..rest.find('"')?].to_owned())
+}
+
+/// A `multipart/form-data` body of `fields` (name, file name, type, contents).
+fn multipart_body(boundary: &str, fields: Vec<Field>) -> Vec<u8> {
+    let quoted = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"").replace(['\r', '\n'], " ");
+    let mut body = Vec::new();
+    for (name, file_name, mime, data) in fields {
+        body.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{}\"", quoted(&name)).as_bytes());
+        if let Some(f) = file_name {
+            body.extend_from_slice(format!("; filename=\"{}\"", quoted(&f)).as_bytes());
+        }
+        body.extend_from_slice(b"\r\n");
+        if let Some(m) = mime {
+            body.extend_from_slice(format!("Content-Type: {m}\r\n").as_bytes());
+        }
+        body.extend_from_slice(b"\r\n");
+        body.extend_from_slice(&data);
+        body.extend_from_slice(b"\r\n");
+    }
+    body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+    body
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -285,6 +383,31 @@ impl Net {
         self.live_tx = Some(tx);
         let api = self.api.clone();
         let poster = self.poster();
+        if let Some(server) = api.embedded() {
+            self.live_task = Some(self.rt.spawn(async move {
+                let Some(token) = api.token() else { return };
+                let Some((to_server, mut from_server)) = server.live(&token).await else {
+                    poster.post(|st| st.on_session_expired());
+                    return;
+                };
+                poster.post(|st| st.on_live_status(LiveStatus::Connected));
+                loop {
+                    tokio::select! {
+                        out = rx.recv() => {
+                            let Some(msg) = out else { return };
+                            if to_server.send(msg).is_err() { break; }
+                        }
+                        incoming = from_server.recv() => match incoming {
+                            Some(msg) => poster.post(move |st| st.on_server(msg)),
+                            None => break,
+                        }
+                    }
+                }
+                // The server inside the app stopped (the vault is closing).
+                poster.post(|st| st.on_live_status(LiveStatus::Offline));
+            }));
+            return;
+        }
         let task = self.rt.spawn(async move {
             let mut backoff = 1u64;
             loop {

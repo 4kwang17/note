@@ -65,9 +65,8 @@ fn make_site(dir: &Path) -> PathBuf {
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(p, data).unwrap();
     };
-    write("serve.py", b"print('serve')");
     write("README.md", b"# Study Hub\nThe site's own readme, not a lesson.");
-    write("web/node_modules/pkg/README.md", b"# A package");
+    write("tools/node_modules/pkg/README.md", b"# A package");
     write("voice/models/model.bin", b"weights");
     write("content/ethics/_unit.md", b"---\ntitle: Data Ethics\ntagline: Human-in-the-loop data analytics\naccent: #8b5cf6\nicon: scale\norder: 1\n---\nThis unit treats data analysis as **work done by people, for people**.\n");
     write("content/ethics/02-ethics-1/_lecture.md", b"---\ntitle: Ethics 1 - Challenges and frameworks\nlabel: Week 2\nsummary: Attitudes, stakeholders and the three frameworks.\nsource: 2026-02-Ethics.pdf\n---\nThe first Ethics lecture asks how a data analyst should think about the human side of data work.\n");
@@ -77,8 +76,8 @@ fn make_site(dir: &Path) -> PathBuf {
     );
     write("content/ethics/02-ethics-1/02-netflix.md", b"---\ntitle: Personalised artwork at Netflix\nslides: 26\nsummary: Is it OK, and whom does it serve?\n---\nA case study.\n\n## Quiz\n\n### Q1 [tf]\nNetflix recorded race.\n\nanswer: false\n\nExplanation: It never recorded race.\n");
     let jpeg = slide_jpeg();
-    write("web/public/assets/slides/ethics/2026_02_Ethics-p016.jpg", &jpeg);
-    write("web/public/assets/slides/ethics/2026_02_Ethics-p040.jpg", &jpeg);
+    write("slides/ethics/2026_02_Ethics-p016.jpg", &jpeg);
+    write("slides/ethics/2026_02_Ethics-p040.jpg", &jpeg);
     site
 }
 
@@ -102,7 +101,7 @@ fn imports_the_study_site_in_its_look() {
             "study-site/content/ethics/02-ethics-1/02-netflix.md",
             "study-site/content/ethics/02-ethics-1/_lecture.md",
             "study-site/content/ethics/_unit.md",
-            "study-site/web/public/assets/slides/ethics/2026_02_Ethics-p016.jpg",
+            "study-site/slides/ethics/2026_02_Ethics-p016.jpg",
         ]
     );
     assert!(left_out.is_empty());

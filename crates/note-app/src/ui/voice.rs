@@ -1,17 +1,18 @@
-//! Reading aloud and dictation on a page: the 🔊 and 🎤 buttons in its top bar, and a bar
-//! at the bottom of the window while a page is read (pause, skip, stop) or while you speak
-//! (how loud, how long, stop).
+//! Reading aloud and dictation on a page: the 🔊 and 🎤 buttons in its top bar (with ▾ beside
+//! 🔊 to choose the voice and speed), and a bar at the bottom of the window while a page is
+//! read (the sentence being read, how far along, pause, skip, the voice and speed, stop) or
+//! while you speak (how loud, how long, stop).
 
 use std::time::Duration;
 
-use egui::{Align2, Color32, CornerRadius, Frame, Margin, RichText, Sense, Stroke, Ui, vec2};
+use egui::{Align2, Color32, CornerRadius, Frame, Margin, RichText, ScrollArea, Sense, Stroke, Ui, vec2};
 use egui_material_icons::icons::*;
 use note_core::api::Id;
 
 use crate::app::State;
 use crate::theme::{bold, font};
 use crate::ui::widgets::icon_button;
-use crate::voice::{self, Server, SYSTEM_VOICE};
+use crate::voice::{self, ACCENTS, DEFAULT_ACCENT, SPEEDS, Server, SYSTEM_VOICE, Voice, accent_name};
 
 /// The two buttons, for the page `id` (in a right-to-left top bar: the microphone first).
 pub fn top_buttons(ui: &mut Ui, st: &mut State, id: Id, editable: bool) {
@@ -29,6 +30,14 @@ pub fn top_buttons(ui: &mut Ui, st: &mut State, id: Id, editable: bool) {
             voice::start_dictation(st);
         }
     }
+    // ▾ then 🔊 (right to left): the voice and speed to read with.
+    let (rect, more) = ui.allocate_exact_size(vec2(14.0, 28.0), Sense::click());
+    if more.hovered() {
+        ui.painter().rect_filled(rect, CornerRadius::same(4), p.hover);
+    }
+    ui.painter().text(rect.center(), Align2::CENTER_CENTER, ICON_ARROW_DROP_DOWN.codepoint, egui::FontId::new(18.0, ICON_ARROW_DROP_DOWN.font_family()), p.muted);
+    let more = more.on_hover_text(format!("Voice: {} · {}", voice_name(st, &st.prefs.voice.voice), speed_text(st.prefs.voice.speed)));
+    egui::Popup::menu(&more).width(250.0).show(|ui| voice_menu(ui, st, true));
     if st.voice.is_reading(id) {
         if icon_button(ui, ICON_STOP_CIRCLE, "Stop reading", &p).clicked() {
             st.voice.stop_reading();
@@ -36,6 +45,147 @@ pub fn top_buttons(ui: &mut Ui, st: &mut State, id: Id, editable: bool) {
     } else if icon_button(ui, ICON_VOLUME_UP, "Read aloud (from the cursor, or the top)", &p).clicked() {
         voice::read_page(st);
     }
+}
+
+fn speed_text(speed: f32) -> String {
+    format!("{speed}×")
+}
+
+/// Choosing the voice (this computer's, or a character's) and, with `speeds`, the speed.
+/// Reading on goes on in the new voice from the next sentence.
+pub fn voice_menu(ui: &mut Ui, st: &mut State, speeds: bool) {
+    let p = st.palette;
+    let current = st.prefs.voice.voice.clone();
+    let mut picked: Option<String> = None;
+    ui.label(RichText::new("Voice").font(bold(12.0)).color(p.muted));
+    if ui.selectable_label(current == SYSTEM_VOICE, "This computer's voice").clicked() {
+        picked = Some(SYSTEM_VOICE.into());
+    }
+    match &st.voice.server.state {
+        _ if !st.voice.voices.is_empty() => {
+            ScrollArea::vertical().id_salt("voice-menu").max_height(300.0).show(ui, |ui| {
+                let mut group = "";
+                for v in &st.voice.voices {
+                    if v.group != group {
+                        group = &v.group;
+                        ui.add_space(4.0);
+                        ui.label(RichText::new(group).font(font(11.5)).color(p.faint));
+                    }
+                    if ui.selectable_label(current == v.id, &v.label).clicked() {
+                        picked = Some(v.id.clone());
+                    }
+                }
+            });
+        }
+        Server::Starting(_) => {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(RichText::new("Character voices are starting…").font(font(12.5)).color(p.muted));
+            });
+        }
+        Server::Missing(why) => {
+            ui.label(RichText::new(why).font(font(12.0)).color(p.muted));
+            if ui.button("Start the character voices").clicked() {
+                Voice::check(st, true);
+            }
+        }
+        _ => {
+            if ui.button("Show the character voices").clicked() {
+                Voice::check(st, true);
+            }
+        }
+    }
+    if let Some(v) = picked {
+        // A character voice wants its program running.
+        if v != SYSTEM_VOICE && st.voice.server.state != Server::Up {
+            Voice::check(st, true);
+        }
+        st.prefs.voice.voice = v;
+        st.prefs.save();
+    }
+    if speeds {
+        ui.separator();
+        ui.label(RichText::new("Speed").font(bold(12.0)).color(p.muted));
+        speed_buttons(ui, st);
+        ui.separator();
+        accent_slider(ui, st, 220.0, false);
+        ui.separator();
+        if ui.button(format!("{}  Play a sample", ICON_VOLUME_UP.codepoint)).clicked() {
+            voice::sample(st);
+            ui.close();
+        }
+    }
+}
+
+/// The character voices' accent reading English, from American to strong Japanese: a slider
+/// (kept when let go: reading on fetches what's next again), its name, and a way back to the
+/// voice program's own. Only for character voices. `compact` puts it all on one line with no
+/// heading (for Settings, whose row names it).
+pub fn accent_slider(ui: &mut Ui, st: &mut State, width: f32, compact: bool) {
+    let p = st.palette;
+    let saved = st.prefs.voice.accent.clamp(0.0, 1.0);
+    let mut value = st.voice.accent_drag.unwrap_or(saved);
+    let character = st.prefs.voice.voice != SYSTEM_VOICE;
+    let mut reset = false;
+    let name_and_reset = |ui: &mut Ui, value: f32, reset: &mut bool| {
+        ui.label(RichText::new(accent_name(value)).font(font(12.0)).color(if character { p.text } else { p.faint }));
+        if (saved - DEFAULT_ACCENT).abs() > 0.001 && character {
+            *reset = ui.add(egui::Button::new(RichText::new("Reset").font(font(11.5)).color(p.link)).frame(false)).on_hover_text("The voices' own accent (slight Japanese)").clicked();
+        }
+    };
+    let slider = |ui: &mut Ui, value: &mut f32| {
+        ui.add_enabled_ui(character, |ui| {
+            ui.spacing_mut().slider_width = width;
+            ui.add(egui::Slider::new(value, 0.0..=1.0).step_by(0.05).show_value(false)).on_hover_text(if character { "How the character voices sound reading English" } else { "Character voices only" })
+        })
+        .inner
+    };
+    let resp = if compact {
+        ui.horizontal(|ui| {
+            let resp = slider(ui, &mut value);
+            name_and_reset(ui, value, &mut reset);
+            resp
+        })
+        .inner
+    } else {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Accent").font(bold(12.0)).color(p.muted));
+            name_and_reset(ui, value, &mut reset);
+        });
+        let resp = slider(ui, &mut value);
+        // Its two ends, under it.
+        let (marks, _) = ui.allocate_exact_size(vec2(width, 13.0), Sense::hover());
+        ui.painter().text(marks.left_top(), Align2::LEFT_TOP, ACCENTS[0].1, egui::FontId::proportional(10.5), p.faint);
+        ui.painter().text(marks.right_top(), Align2::RIGHT_TOP, ACCENTS[ACCENTS.len() - 1].1, egui::FontId::proportional(10.5), p.faint);
+        if !character {
+            ui.label(RichText::new("Character voices only.").font(font(11.5)).color(p.faint));
+        }
+        resp
+    };
+    if reset {
+        st.voice.accent_drag = None;
+        st.prefs.voice.accent = DEFAULT_ACCENT;
+        st.prefs.save();
+    } else if resp.dragged() {
+        st.voice.accent_drag = Some(value);
+    } else if resp.drag_stopped() || resp.changed() {
+        st.voice.accent_drag = None;
+        st.prefs.voice.accent = value;
+        st.prefs.save();
+    }
+}
+
+/// The speeds side by side, the current one marked.
+fn speed_buttons(ui: &mut Ui, st: &mut State) {
+    let current = st.prefs.voice.speed;
+    ui.horizontal(|ui| {
+        for s in SPEEDS {
+            if ui.selectable_label((s - current).abs() < 0.01, speed_text(s)).clicked() {
+                st.prefs.voice.speed = s;
+                st.prefs.save();
+            }
+        }
+    });
 }
 
 /// The voice reading, in words.
@@ -79,32 +229,66 @@ fn reading_bar(ui: &mut Ui, st: &mut State) {
     let p = st.palette;
     let Some(r) = &st.voice.reading else { return };
     let (at, total, paused) = (r.at, r.items.len(), r.paused);
+    let sentence = r.items.get(at).map(|u| u.text.clone()).unwrap_or_default();
     let voice = st.prefs.voice.voice.clone();
     let using = voice_name(st, &voice);
     let starting = voice != SYSTEM_VOICE && matches!(st.voice.server.state, Server::Starting(_));
-    ui.label(RichText::new(ICON_GRAPHIC_EQ.codepoint).size(18.0).color(p.accent));
+    let waiting = st.voice.waiting();
+
+    // Play or pause: a round button in the accent colour.
+    let (rect, resp) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::click());
+    let fill = if resp.hovered() { p.accent.gamma_multiply(0.85) } else { p.accent };
+    ui.painter().circle_filled(rect.center(), 18.0, fill);
+    let fg = if p.accent.intensity() > 0.6 { Color32::BLACK } else { Color32::WHITE };
+    let glyph = if paused { ICON_PLAY_ARROW } else { ICON_PAUSE };
+    ui.painter().text(rect.center(), Align2::CENTER_CENTER, glyph.codepoint, egui::FontId::new(22.0, glyph.font_family()), fg);
+    if resp.on_hover_text(if paused { "Go on" } else { "Pause" }).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+        st.voice.toggle_pause();
+    }
     if icon_button(ui, ICON_SKIP_PREVIOUS, "Previous sentence", &p).clicked() {
         st.voice.skip(false);
-    }
-    let (glyph, tip) = if paused { (ICON_PLAY_ARROW, "Go on") } else { (ICON_PAUSE, "Pause") };
-    if icon_button(ui, glyph, tip, &p).clicked() {
-        st.voice.toggle_pause();
     }
     if icon_button(ui, ICON_SKIP_NEXT, "Next sentence", &p).clicked() {
         st.voice.skip(true);
     }
-    if icon_button(ui, ICON_STOP, "Stop", &p).clicked() {
+    ui.add_space(6.0);
+
+    // The sentence, and how far along.
+    ui.vertical(|ui| {
+        ui.set_width(300.0);
+        ui.spacing_mut().item_spacing.y = 3.0;
+        let line = if waiting {
+            format!("Preparing {using}…")
+        } else if starting {
+            format!("{using} is starting; this computer's voice until then")
+        } else {
+            crate::editor::view::truncate(&sentence, 60)
+        };
+        ui.add(egui::Label::new(RichText::new(line).font(font(12.5)).color(if waiting || starting { p.muted } else { p.text })).truncate());
+        let (bar, _) = ui.allocate_exact_size(vec2(300.0, 4.0), Sense::hover());
+        ui.painter().rect_filled(bar, CornerRadius::same(2), p.hover);
+        let share = if total == 0 { 0.0 } else { ((at + 1).min(total) as f32 / total as f32).clamp(0.0, 1.0) };
+        ui.painter().rect_filled(egui::Rect::from_min_size(bar.min, vec2(bar.width() * share, bar.height())), CornerRadius::same(2), p.accent);
+        ui.label(RichText::new(format!("Reading {} of {}", (at + 1).min(total), total)).font(font(11.0)).color(p.faint));
+    });
+    ui.add_space(6.0);
+
+    // The voice and speed, changeable while reading.
+    let chip = |ui: &mut Ui, text: String, tip: &str| {
+        ui.add(egui::Button::new(RichText::new(text).font(font(12.5)).color(p.text)).fill(p.hover).corner_radius(CornerRadius::same(10)).min_size(vec2(0.0, 24.0))).on_hover_text(tip)
+    };
+    let voice_chip = chip(ui, format!("{}  {}", crate::editor::view::truncate(&using, 18), ICON_ARROW_DROP_DOWN.codepoint), "Change the voice");
+    egui::Popup::menu(&voice_chip).width(250.0).show(|ui| voice_menu(ui, st, false));
+    let speed_chip = chip(ui, speed_text(st.prefs.voice.speed), "Change the speed and accent");
+    egui::Popup::menu(&speed_chip).width(240.0).show(|ui| {
+        ui.label(RichText::new("Speed").font(bold(12.0)).color(p.muted));
+        speed_buttons(ui, st);
+        ui.separator();
+        accent_slider(ui, st, 210.0, false);
+    });
+    if icon_button(ui, ICON_CLOSE, "Stop reading", &p).clicked() {
         st.voice.stop_reading();
     }
-    ui.add_space(4.0);
-    ui.vertical(|ui| {
-        ui.spacing_mut().item_spacing.y = 0.0;
-        ui.label(RichText::new(format!("Reading {} of {}", (at + 1).min(total), total)).font(bold(12.5)));
-        let line = if st.voice.waiting() {
-            format!("{using}: preparing the voice…")
-        } else if starting { format!("{using} (its voice is starting; this computer's voice until then)") } else { format!("{using} · {:.2}×", st.prefs.voice.speed).replace(".00×", "×") };
-        ui.label(RichText::new(line).font(font(11.5)).color(p.muted));
-    });
 }
 
 fn dictation_bar(ui: &mut Ui, st: &mut State) {

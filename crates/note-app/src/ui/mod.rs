@@ -14,7 +14,7 @@ pub mod search;
 pub mod settings;
 pub mod share;
 pub mod sidebar;
-pub mod webpage;
+pub mod study;
 pub mod welcome;
 pub mod voice;
 pub mod widgets;
@@ -49,7 +49,7 @@ pub struct UiState {
     pub graph: graph::GraphState,
     pub health: health::HealthState,
     pub gallery: gallery::GalleryState,
-    pub webpage: webpage::WebpageState,
+    pub study: study::StudyState,
     pub settings: settings::SettingsState,
     /// The Ask AI panel beside pages.
     pub ask: ask::AskPanel,
@@ -160,7 +160,7 @@ fn window_title(ui: &Ui, st: &State) {
         Route::Graph => "Graph — Notes".into(),
         Route::Health => "Health — Notes".into(),
         Route::Gallery => "Gallery — Notes".into(),
-        Route::Webpage => "Webpage — Notes".into(),
+        Route::Study => "Study — Notes".into(),
         Route::Settings => "Settings — Notes".into(),
         Route::Home => "Notes".into(),
     };
@@ -200,7 +200,7 @@ fn shell(ui: &mut Ui, st: &mut State) {
         Route::Graph => graph::show(ui, st),
         Route::Health => health::show(ui, st),
         Route::Gallery => gallery::show(ui, st),
-        Route::Webpage => webpage::show(ui, st),
+        Route::Study => study::show(ui, st),
         Route::Settings => settings::show(ui, st),
         Route::Home => home(ui, st),
     });

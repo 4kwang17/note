@@ -24,7 +24,7 @@ pub enum Route {
     Graph,
     Health,
     Gallery,
-    Webpage,
+    Study,
     Settings,
 }
 
@@ -55,7 +55,7 @@ pub struct Toast {
     pub action: Option<(String, ToastAction)>,
 }
 
-/// The built-in server, when the app runs one.
+/// The built-in server, when the app hosts one for others.
 pub struct Local {
     pub running: Option<note_server::Running>,
     pub addr: std::net::SocketAddr,
@@ -67,6 +67,8 @@ pub struct State {
     pub palette: Palette,
     pub phase: Phase,
     pub local: Option<Local>,
+    /// The server keeping the vault inside the app, when the notes are a vault.
+    pub embedded: Option<std::sync::Arc<note_server::embedded::Embedded>>,
     pub me: Option<User>,
     pub workspaces: Vec<Workspace>,
     pub workspace: Option<Id>,
@@ -125,6 +127,7 @@ impl State {
             palette,
             phase: Phase::Loading,
             local: None,
+            embedded: None,
             me: None,
             workspaces: Vec::new(),
             workspace: None,
@@ -257,8 +260,8 @@ impl State {
         }
     }
 
-    /// Opens a folder as the vault (making it if needed): starts the built-in server
-    /// keeping it, and signs in as its owner. Leaves the notes open before. The server reads
+    /// Opens a folder as the vault (making it if needed): starts the server keeping it inside
+    /// the app (no port, no network), and signs in as its owner. Leaves the notes open before. The server reads
     /// the whole vault before it answers, so it starts in the background behind "Opening…".
     pub fn open_vault(&mut self, path: std::path::PathBuf) -> anyhow::Result<()> {
         self.open_vault_then(path, |_| {})
@@ -273,12 +276,11 @@ impl State {
         self.stop_local();
         std::fs::create_dir_all(&path)?;
         let mut config = note_server::Config::for_vault(&path, crate::prefs::vault_cache_dir(&path));
-        config.bind = std::net::SocketAddr::from(([127, 0, 0, 1], 0));
         config.user_name = owner_name();
         config.time_zone = iana_time_zone::get_timezone().ok();
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "Notes".into());
         self.phase = Phase::Opening(name);
-        self.net.spawn(note_server::start(config), move |st, res| {
+        self.net.spawn(note_server::embedded::start(config), move |st, res| {
             if let Err(e) = res.and_then(|running| st.vault_opened(path, running)) {
                 st.prefs.server = ServerChoice::Unset;
                 st.phase = Phase::Welcome(Box::new(ui::welcome::Welcome::start()));
@@ -291,10 +293,11 @@ impl State {
     }
 
     /// Signs in as the owner of the vault whose server just started.
-    fn vault_opened(&mut self, path: std::path::PathBuf, running: note_server::Running) -> anyhow::Result<()> {
-        let token = note_server::vault::local_token(&running.state).map_err(|e| anyhow::anyhow!(e.message))?;
-        self.net.api.set_base(&format!("http://{}", running.addr));
-        self.local = Some(Local { addr: running.addr, running: Some(running) });
+    fn vault_opened(&mut self, path: std::path::PathBuf, server: note_server::embedded::Embedded) -> anyhow::Result<()> {
+        let token = note_server::vault::local_token(&server.state).map_err(|e| anyhow::anyhow!(e.message))?;
+        let server = std::sync::Arc::new(server);
+        self.net.api.set_embedded(server.clone());
+        self.embedded = Some(server);
         self.net.api.set_token(Some(token));
         let path = path.to_string_lossy().into_owned();
         crate::prefs::remember_vault(&mut self.prefs, &path);
@@ -372,6 +375,10 @@ impl State {
             && let Some(running) = local.running.take()
         {
             self.net.rt.block_on(running.stop());
+        }
+        if let Some(server) = self.embedded.take() {
+            self.net.disconnect_live();
+            self.net.rt.block_on(server.stop());
         }
     }
 
@@ -1263,7 +1270,6 @@ impl State {
         self.prefs.save();
         self.voice.stop_reading();
         self.voice.stop_server();
-        self.ui.webpage.stop_server();
         self.stop_local();
     }
 
@@ -1319,9 +1325,8 @@ impl eframe::App for NotesApp {
         self.state.tick();
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         ui::show(ui, &mut self.state);
-        ui::webpage::place(&mut self.state, frame);
     }
 
     fn on_exit(&mut self) {

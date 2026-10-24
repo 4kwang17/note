@@ -45,7 +45,7 @@ pub fn show(ui: &mut Ui, st: &mut State) {
     nav_row(ui, st, ICON_HUB, "Graph", None, st.route == Route::Graph, |st| st.navigate(Route::Graph));
     nav_row(ui, st, ICON_FAVORITE, "Health", None, st.route == Route::Health, |st| st.navigate(Route::Health));
     nav_row(ui, st, ICON_PHOTO_LIBRARY, "Gallery", None, st.route == Route::Gallery, |st| st.navigate(Route::Gallery));
-    nav_row(ui, st, ICON_LANGUAGE, "Webpage", None, st.route == Route::Webpage, |st| st.navigate(Route::Webpage));
+    nav_row(ui, st, ICON_SCHOOL, "Study", None, st.route == Route::Study, |st| st.navigate(Route::Study));
     nav_row(ui, st, ICON_SETTINGS, "Settings", None, st.route == Route::Settings, |st| st.navigate(Route::Settings));
     ui.add_space(10.0);
 

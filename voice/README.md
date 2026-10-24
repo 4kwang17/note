@@ -5,7 +5,7 @@ including Arona), a dedicated Arona model or KonoSuba's Megumin, in natural Engl
 dictation (🎤, Whisper). Notes starts it when it's needed and stops it when Notes quits; without it, Notes reads with the
 computer's own voice.
 
-Websites Notes shows in its Webpage view (`WEBPAGE/` in the Notes folder) use it too: the study site adds these voices
+Websites in `WEBPAGE/` in the Notes folder can use it too, over HTTP: the study site adds these voices
 to its lesson "Listen" picker. When this server isn't running, the site uses Kokoro in the browser only.
 
 How it works: the character models only speak Japanese, so they are not used to read lessons directly.
@@ -36,8 +36,9 @@ Without an NVIDIA GPU, install the CPU torch build instead (drop `--index-url`);
 
 ## Run
 
-Notes starts this server when you read a page aloud or dictate, once `.venv` exists, and stops it when Notes quits
-(its output goes to `voice.log` in the Notes data folder). The study site's `python serve.py` (in `WEBPAGE/study-site/`)
+Notes starts this when you read a page aloud or dictate, once `.venv` exists, as its own child process with `--pipe`:
+requests go in on stdin and replies come out on stdout (see the top of `server.py`), so no port is opened and it works
+without a network. It exits when Notes quits (its messages go to `voice.log` in the Notes data folder). The study site's `python serve.py` (in `WEBPAGE/study-site/`)
 starts it too when it isn't running (output in `voice/server.log`; `--no-voice` skips it); it finds this folder in the
 folders above the site, or by `NOTES_VOICE_DIR`. To run it on its own (for example with the site's `npm run dev`, which
 forwards `/voice/*` here but doesn't start it):

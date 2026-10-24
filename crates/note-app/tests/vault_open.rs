@@ -1,5 +1,6 @@
 //! Starting with a vault: the window draws "Opening…" while the server reads the vault,
-//! instead of waiting for it. Saves a screenshot:
+//! instead of waiting for it, and keeps it without a port (it works with no network). Saves a
+//! screenshot:
 //! `cargo test -p note-app --test vault_open -- --nocapture` (`NOTES_SCREENS` picks the folder).
 
 use std::path::PathBuf;
@@ -32,7 +33,7 @@ fn opens_the_vault_in_the_background() {
     let mut st = State::new(egui::Context::default(), prefs);
     st.boot();
     assert!(matches!(&st.phase, Phase::Opening(name) if name == "Garden"));
-    assert!(st.local.is_none(), "the server starts in the background");
+    assert!(st.embedded.is_none(), "the server starts in the background");
     let start = Instant::now();
     while !(st.tree_loaded && st.pages.len() == 50) {
         for job in st.net.drain() {
@@ -42,8 +43,17 @@ fn opens_the_vault_in_the_background() {
         assert!(start.elapsed() < Duration::from_secs(30), "timed out waiting for the vault");
     }
     assert!(matches!(st.phase, Phase::Ready));
-    assert!(st.is_vault() && st.local.is_some());
+    assert!(st.is_vault() && st.embedded.is_some());
+    assert!(st.local.is_none() && st.net.api.base().is_empty(), "a vault is kept without a port");
+    assert_eq!(st.live, note_app::net::LiveStatus::Connected, "the live channel runs inside the app");
+    // Files go in and out without HTTP too (multipart bodies, downloads).
+    let page = *st.pages.keys().next().expect("a page");
+    let api = st.net.api.clone();
+    let asset: note_core::api::Asset = st.net.rt.block_on(api.upload(&format!("/api/pages/{page}/assets"), "seed.txt", "text/plain", b"sunflower".to_vec())).expect("upload");
+    let (bytes, _) = st.net.rt.block_on(api.download(&format!("/api/assets/{}", asset.id))).expect("download");
+    assert_eq!(bytes, b"sunflower");
     st.shutdown();
+    assert!(st.embedded.is_none());
 
     // What the window shows meanwhile (started on the start screen, so nothing replaces it).
     Prefs::default().save();

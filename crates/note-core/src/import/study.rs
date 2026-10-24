@@ -1,7 +1,7 @@
 //! The study site (its `content/` folder): units, lectures and sub-topics become pages in its
 //! look. Its Markdown is the site's own: `:::definition Title` … `:::` boxes become coloured
 //! callouts, `![caption](slide:16)` the lecture's slide pictures (from
-//! `web/public/assets/slides/`), `## Key takeaways` a box in the unit's colour, and the
+//! `slides/`), `## Key takeaways` a box in the unit's colour, and the
 //! `## Quiz` section quiz blocks ([`crate::quiz`]). Pictures of diagrams the app drew from
 //! the site's inline SVG come as `![caption](diagram:path.png)`.
 //!
@@ -18,7 +18,7 @@ use crate::doc::{BlockProps, BlockType, NewBlock, parse};
 use crate::rich::{Marks, RichText};
 
 /// Where the slide pictures are, from the site's folder.
-pub const SLIDES_DIR: &str = "web/public/assets/slides";
+pub const SLIDES_DIR: &str = "slides";
 /// Pictures the app drew of the site's inline diagrams: `![caption](diagram:path)`.
 pub const DIAGRAM: &str = "diagram:";
 
@@ -535,7 +535,7 @@ mod tests {
                 "study-site/content/ethics/02-ethics-1/01-course-map.md",
                 "---\ntitle: The course map\nslides: 15-17\nsummary: How the OLM organises topics.\n---\nIntro with CO<sub>2</sub> and x<sup>2</sup>.\n\n## The map\n\n:::definition Open Learner Model (OLM)\nThe unit's spreadsheet of topics.\n\n:::pitfall Inside\nNested box.\n:::\n:::\n\n![The OLM hierarchy](slide:16)\n\n![Missing](slide:99)\n\n<svg viewBox=\"0 0 10 10\"><rect/></svg>\n\n![A diagram](diagram:diagrams/ethics/one.png)\n\n```\n:::not a box\n```\n\n## Key takeaways\n\n- The OLM holds every topic.\n\n## Quiz\n\n### Q1 [mcq]\nWhich region?\n\n- [ ] A\n- [x] B\n\nExplanation: Because B.\n\n### Q2 [tf]\nTrue?\n\nanswer: true\n\nExplanation: Yes.\n",
             ),
-            file("study-site/web/public/assets/slides/ethics/2026_02_Ethics-p016.jpg", "JPG"),
+            file("study-site/slides/ethics/2026_02_Ethics-p016.jpg", "JPG"),
             file("study-site/diagrams/ethics/one.png", "PNG"),
             file("study-site/content/ethics/02-ethics-1/notes.txt", "not a page"),
         ]
@@ -588,7 +588,7 @@ mod tests {
         // Slides and diagrams become uploads; a missing slide and an undrawn SVG are left out.
         let images: Vec<&NewBlock> = topic.iter().filter(|b| b.kind == BlockType::Image).collect();
         assert_eq!(images.len(), 2);
-        assert_eq!(images[0].props.asset, format!("{ASSET_REF}study-site/web/public/assets/slides/ethics/2026_02_Ethics-p016.jpg"));
+        assert_eq!(images[0].props.asset, format!("{ASSET_REF}study-site/slides/ethics/2026_02_Ethics-p016.jpg"));
         assert_eq!(images[0].props.caption, "The OLM hierarchy");
         assert_eq!(images[1].props.asset, format!("{ASSET_REF}study-site/diagrams/ethics/one.png"));
         assert_eq!(plan.assets.len(), 2);
@@ -617,8 +617,8 @@ mod tests {
     fn slide_names_follow_the_site() {
         let pdfs = sources("2026-02-Ethics.pdf, Week 3, part 2.pdf");
         assert_eq!(pdfs, ["2026-02-Ethics.pdf", "Week 3, part 2.pdf"]);
-        assert_eq!(slide_path("", "os", "7", &pdfs).as_deref(), Some("web/public/assets/slides/os/2026_02_Ethics-p007.jpg"));
-        assert_eq!(slide_path("", "os", "Week 3, part 2.pdf#12", &pdfs).as_deref(), Some("web/public/assets/slides/os/Week_3_part_2-p012.jpg"));
+        assert_eq!(slide_path("", "os", "7", &pdfs).as_deref(), Some("slides/os/2026_02_Ethics-p007.jpg"));
+        assert_eq!(slide_path("", "os", "Week 3, part 2.pdf#12", &pdfs).as_deref(), Some("slides/os/Week_3_part_2-p012.jpg"));
         assert_eq!(slide_path("", "os", "x", &pdfs), None);
     }
 }

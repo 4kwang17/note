@@ -2,7 +2,8 @@
 //! WebSocket), sharing, search, files, export, calendar and health logs — over HTTP JSON,
 //! stored in SQLite.
 //!
-//! The desktop app can also run this server in-process for single-machine use.
+//! The desktop app can also run this server in-process for single-machine use, listening on
+//! a port ([`start`]) or, for a vault, without one ([`embedded::start`]).
 
 pub mod access;
 pub mod assets;
@@ -11,6 +12,7 @@ pub mod calendar;
 pub mod config;
 pub mod db;
 pub mod docs;
+pub mod embedded;
 pub mod error;
 pub mod export_api;
 pub mod health;

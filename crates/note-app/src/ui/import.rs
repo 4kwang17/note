@@ -168,13 +168,13 @@ pub fn collect(paths: &[PathBuf]) -> Result<(Uploads, Vec<String>), String> {
     Ok((out, left_out))
 }
 
-/// Whether a folder is the study site: its lessons in `content/`, beside its `serve.py`.
+/// Whether a folder is the study site: its units in `content/` (each with a `_unit.md`).
 pub fn is_study_site(path: &Path) -> bool {
-    path.join("serve.py").is_file() && path.join("content").is_dir()
+    std::fs::read_dir(path.join("content")).into_iter().flatten().flatten().any(|e| e.path().join("_unit.md").is_file())
 }
 
 /// Files under `dir` (recursively), as paths relative to it with `/`, sorted.
-fn files_under(dir: &Path) -> Vec<(String, PathBuf)> {
+pub(crate) fn files_under(dir: &Path) -> Vec<(String, PathBuf)> {
     let mut out = Vec::new();
     let mut stack = vec![dir.to_path_buf()];
     while let Some(d) = stack.pop() {
@@ -196,7 +196,7 @@ fn files_under(dir: &Path) -> Vec<(String, PathBuf)> {
 }
 
 /// The study site's lessons (`content/`) and the slide pictures they show, under the site
-/// folder's name; nothing else of it (its web app, voices and such). Its inline SVG diagrams
+/// folder's name; nothing else of it (its tools and such). Its inline SVG diagrams
 /// are drawn as pictures here, since the server stores no SVG (it could hold scripts).
 fn collect_study_site(dir: &Path) -> Result<(Uploads, Vec<String>), String> {
     use note_core::import::study::{DIAGRAM, SLIDES_DIR};
@@ -246,7 +246,7 @@ fn collect_study_site(dir: &Path) -> Result<(Uploads, Vec<String>), String> {
 
 /// Replaces each `<svg>…</svg>` in Markdown with a picture of it: `draw` gets its number and
 /// text and returns the picture's link (`None` leaves the SVG as it was).
-fn draw_diagrams(md: &str, mut draw: impl FnMut(usize, &str) -> Option<String>) -> String {
+pub(crate) fn draw_diagrams(md: &str, mut draw: impl FnMut(usize, &str) -> Option<String>) -> String {
     let mut out = String::with_capacity(md.len());
     let mut rest = md;
     let mut k = 0;
@@ -278,7 +278,7 @@ fn attr(svg: &str, name: &str) -> Option<String> {
 
 /// An SVG diagram as a PNG at twice its size, on white with a margin like the slides, its
 /// `currentColor` (the site's text colour) near-black.
-fn draw_svg(svg: &str, fonts: &std::sync::Arc<resvg::usvg::fontdb::Database>) -> Option<Vec<u8>> {
+pub(crate) fn draw_svg(svg: &str, fonts: &std::sync::Arc<resvg::usvg::fontdb::Database>) -> Option<Vec<u8>> {
     use resvg::tiny_skia::{Color, Pixmap, Transform};
     let svg = svg.replace("currentColor", "#27272a");
     let opt = resvg::usvg::Options { font_family: "Geist".into(), fontdb: fonts.clone(), ..Default::default() };
@@ -476,7 +476,7 @@ fn pick(st: &mut State, how: Pick) {
     let paths: Vec<PathBuf> = match how {
         Pick::Files(label, exts) => rfd::FileDialog::new().add_filter(label, exts).pick_files().unwrap_or_default(),
         Pick::Folder => rfd::FileDialog::new().pick_folder().into_iter().collect(),
-        Pick::StudySite => crate::open_with::study_site_dir().or_else(|| rfd::FileDialog::new().set_title("The study site's folder (with serve.py and content)").pick_folder()).into_iter().collect(),
+        Pick::StudySite => crate::open_with::study_site_dir().or_else(|| rfd::FileDialog::new().set_title("The study site's folder (with its content folder)").pick_folder()).into_iter().collect(),
     };
     if !paths.is_empty() {
         read(st, paths);

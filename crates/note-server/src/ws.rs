@@ -33,8 +33,7 @@ async fn upgrade(State(st): State<AppState>, headers: HeaderMap, Query(q): Query
 async fn serve(st: AppState, user: AuthUser, session: String, socket: WebSocket) {
     let (mut sink, mut stream) = socket.split();
     let (tx, mut rx) = mpsc::unbounded_channel::<ServerMsg>();
-    let (conn, mut closed) = st.hub.connect(user.id, session, tx.clone());
-    let _ = tx.send(ServerMsg::Hello { user: user.id, connection: conn });
+    let (incoming, messages) = mpsc::unbounded_channel::<ClientMsg>();
 
     let writer = tokio::spawn(async move {
         while let Some(msg) = rx.recv().await {
@@ -45,24 +44,45 @@ async fn serve(st: AppState, user: AuthUser, session: String, socket: WebSocket)
         }
     });
 
+    let email = user.email.clone();
+    let reader = tokio::spawn(async move {
+        while let Some(Ok(msg)) = stream.next().await {
+            let text = match msg {
+                Message::Text(t) => t,
+                Message::Close(_) => break,
+                _ => continue,
+            };
+            let Ok(msg) = serde_json::from_str::<ClientMsg>(&text) else {
+                tracing::debug!("ignoring malformed message from {email}");
+                continue;
+            };
+            if incoming.send(msg).is_err() {
+                break;
+            }
+        }
+    });
+
+    channel(st, user, session, tx, messages).await;
+    reader.abort();
+    writer.abort();
+}
+
+/// The live channel of one connection: `messages` from the app in, answers out on `tx`. Ends
+/// when the app stops sending or the session ends. The WebSocket runs it; so does an app
+/// keeping the server inside itself ([`crate::embedded`]).
+pub async fn channel(st: AppState, user: AuthUser, session: String, tx: mpsc::UnboundedSender<ServerMsg>, mut messages: mpsc::UnboundedReceiver<ClientMsg>) {
+    let (conn, mut closed) = st.hub.connect(user.id, session, tx.clone());
+    let _ = tx.send(ServerMsg::Hello { user: user.id, connection: conn });
+
     let name = user.display_name();
     loop {
         let msg = tokio::select! {
-            msg = stream.next() => match msg {
-                Some(Ok(msg)) => msg,
-                _ => break,
+            msg = messages.recv() => match msg {
+                Some(msg) => msg,
+                None => break,
             },
             // The session ended (logout, or signed out by a password change).
             _ = &mut closed => break,
-        };
-        let text = match msg {
-            Message::Text(t) => t,
-            Message::Close(_) => break,
-            _ => continue,
-        };
-        let Ok(msg) = serde_json::from_str::<ClientMsg>(&text) else {
-            tracing::debug!("ignoring malformed message from {}", user.email);
-            continue;
         };
         match msg {
             ClientMsg::Subscribe { page, sv } => {
@@ -88,5 +108,4 @@ async fn serve(st: AppState, user: AuthUser, session: String, socket: WebSocket)
 
     st.docs.disconnect(conn);
     st.hub.disconnect(conn);
-    writer.abort();
 }

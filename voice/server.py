@@ -1,8 +1,10 @@
 """Voice server of the Notes app (Blue Archive characters, Arona, Megumin, and Whisper for dictation).
 
     .venv/Scripts/python server.py        # http://127.0.0.1:8765/
+    .venv/Scripts/python server.py --pipe # no port: requests on stdin, replies on stdout (how Notes runs it)
 
-Notes reads pages aloud and takes dictation with it. Websites Notes shows (WEBPAGE/ in the Notes folder) use it too: the
+Notes reads pages aloud and takes dictation with it, running it with --pipe as its own child process, so no port is
+opened. Websites Notes shows (WEBPAGE/ in the Notes folder) use it too: the
 study site's serve.py (and its Vite dev server) forward /voice/* here, so phones on the Wi-Fi can use it as well; the site
 falls back to Kokoro in the browser when this server isn't running.
 
@@ -14,6 +16,16 @@ lang=ja skips that and has the character's model read Japanese directly. Models 
     GET /tts?voice=arona&text=...&speed=1[&accent=0.3][&lang=ja]   -> audio/wav  (accent: 0 American .. 1 Japanese)
     POST /stt[?lang=en]  body: a WAV recording         -> {"text": "..."}  (dictation: Whisper in stt.py, loaded on first use)
     GET /stt                                          -> {"ready": true} once Whisper is loaded (call it as recording starts)
+
+With --pipe, one JSON request per line on stdin and one reply per line on stdout, carrying the request's "id" (replies
+can come out of order); it exits when stdin closes:
+
+    {"id": 1, "op": "voices"}                                          -> {"id": 1, "voices": [...]}
+    {"id": 2, "op": "tts", "voice": "arona", "text": "...", "speed": 1[, "accent": 0.3][, "lang": "ja"]}
+                                                                       -> {"id": 2, "audio": <base64 WAV>}
+    {"id": 3, "op": "stt", "audio": <base64 WAV>[, "lang": "en"]}      -> {"id": 3, "text": "..."}
+    {"id": 4, "op": "stt"}                                             -> {"id": 4, "ready": true} once Whisper is loaded
+    anything that fails                                                -> {"id": ..., "error": "..."}
 """
 from __future__ import annotations
 
@@ -180,7 +192,7 @@ class Handler(BaseHTTPRequestHandler):
         url = urlsplit(self.path)
         path = url.path[len("/voice"):] if url.path.startswith("/voice/") else url.path  # via the site's /voice/* proxy, or direct
         if path == "/voices":
-            body = [{"id": k, "label": v[2], "group": v[3]} for k, v in VOICES.items()]
+            body = voice_list()
             return self.send(200, json.dumps(body).encode(), "application/json")
         if path == "/stt":
             try:
@@ -223,14 +235,68 @@ class Handler(BaseHTTPRequestHandler):
         sys.stderr.write(f"{self.address_string()} {fmt % args}\n")
 
 
+def voice_list() -> list[dict]:
+    return [{"id": k, "label": v[2], "group": v[3]} for k, v in VOICES.items()]
+
+
+def pipe() -> None:
+    """--pipe: requests on stdin, replies on stdout (see the top); each request runs on its own thread."""
+    out = sys.stdout
+    sys.stdout = sys.stderr  # prints (the warm-up's) go to the log; stdout is for replies
+    lock = threading.Lock()
+    if ENGLISH:  # load Kokoro + Seed-VC now (~30 s) rather than on the first reading
+        threading.Thread(target=warm_up, daemon=True).start()
+
+    def handle(req: dict) -> None:
+        try:
+            op = req.get("op")
+            if op == "voices":
+                reply = {"voices": voice_list()}
+            elif op == "tts":
+                voice, text = str(req.get("voice", "")), str(req.get("text", "")).strip()[:1000]
+                if voice not in VOICES or not text:
+                    raise ValueError("need a voice and text")
+                accent = float(req["accent"]) if req.get("accent") is not None else None
+                rate, samples = synth(voice, text, max(0.5, min(2.0, float(req.get("speed", 1)))), req.get("lang") or "en", accent)
+                reply = {"audio": base64.b64encode(wav_bytes(rate, samples)).decode()}
+            elif op == "stt" and not req.get("audio"):
+                STT_ENGINE.call({"audio": "", "rate": 16000})
+                reply = {"ready": True}
+            elif op == "stt":
+                rate, samples = read_wav(base64.b64decode(req["audio"]))
+                heard = STT_ENGINE.call({"audio": base64.b64encode(samples.astype(np.float32).tobytes()).decode(), "rate": rate, "lang": req.get("lang") or None})
+                reply = {"text": heard.get("text", "")}
+            else:
+                reply = {"error": f"unknown op {op!r}"}
+        except Exception as e:
+            reply = {"error": str(e) or type(e).__name__}
+        reply["id"] = req.get("id")
+        with lock:
+            out.write(json.dumps(reply) + "\n")
+            out.flush()
+
+    for line in sys.stdin:
+        try:
+            req = json.loads(line)
+        except ValueError:
+            continue
+        threading.Thread(target=handle, args=(req,), daemon=True).start()
+    os._exit(0)  # stdin closed: Notes quit (the model processes exit in turn when their stdin pipes close)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--host", default="127.0.0.1")
-    ap.add_argument("--exit-with-parent", action="store_true", help="exit when stdin closes (used when Notes or a site's serve.py starts this)")
+    ap.add_argument("--exit-with-parent", action="store_true", help="exit when stdin closes (used when a site's serve.py starts this)")
+    ap.add_argument("--pipe", action="store_true", help="no port: requests on stdin, replies on stdout (how Notes runs this)")
     a = ap.parse_args()
     if not VOICES:
         sys.exit("No models found: run download.py first.")
+    if a.pipe:
+        mode = "English via Kokoro + Seed-VC v2" if ENGLISH else "Japanese only (Seed-VC not downloaded)"
+        print(f"Voices over stdin/stdout ({len(VOICES)} voices, {mode})", file=sys.stderr, flush=True)
+        return pipe()
     if a.exit_with_parent:  # the model processes exit in turn when their stdin pipes close
         threading.Thread(target=lambda: (sys.stdin.read(), os._exit(0)), daemon=True).start()
     mode = "English via Kokoro + Seed-VC v2" if ENGLISH else "Japanese only (Seed-VC not downloaded)"

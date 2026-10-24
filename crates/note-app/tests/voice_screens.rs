@@ -1,79 +1,67 @@
-//! Reading a page aloud and dictation, against a stand-in for the study site's voice server
-//! (`NOTES_VOICE_URL`): its voices, speech for each sentence, and text for what's said.
-//! Saves screenshots: `cargo test -p note-app --test voice_screens -- --nocapture`
+//! Reading a page aloud and dictation, against a stand-in for Notes' voice program (talked to
+//! over pipes, as `voice/server.py --pipe` is): its voices, speech for each sentence, and text
+//! for what's said. Saves screenshots: `cargo test -p note-app --test voice_screens -- --nocapture`
 //! (`NOTES_SCREENS` picks the folder).
 
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::TcpListener;
+use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use base64::Engine as _;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use note_app::NotesApp;
 use note_app::app::{Route, State};
 use note_app::editor::CursorReq;
 use note_app::ui::settings::Section;
-use note_app::voice::{self, Server};
+use note_app::voice::{self, Engine, Server};
 use note_core::doc::{BlockProps, BlockType, NewBlock, Placement, ROOT, TextTarget};
 use note_core::rich::RichText;
+use serde_json::{Value, json};
 
-/// What the stand-in heard: method and path (with the query).
-type Seen = Arc<Mutex<Vec<String>>>;
+/// What the stand-in was asked, request by request.
+type Seen = Arc<Mutex<Vec<Value>>>;
 
-/// A short tone, as the server's speech.
+/// A short tone, as the program's speech.
 fn tone() -> Vec<u8> {
     let samples: Vec<f32> = (0..2205).map(|i| (i as f32 * 0.06).sin() * 0.05).collect();
     voice::wav(&samples, 22050)
 }
 
-fn stand_in() -> (String, Seen) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
+/// The voice program's protocol on two pipes, answered by a thread.
+fn stand_in() -> (Arc<Engine>, Seen) {
+    let (requests, to_program) = std::io::pipe().unwrap();
+    let (from_program, replies) = std::io::pipe().unwrap();
     let seen: Seen = Arc::new(Mutex::new(Vec::new()));
     let log = seen.clone();
+    let replies = Arc::new(Mutex::new(replies));
     std::thread::spawn(move || {
-        for stream in listener.incoming() {
-            let Ok(mut stream) = stream else { continue };
-            let log = log.clone();
+        for line in BufReader::new(requests).lines() {
+            let Ok(req) = serde_json::from_str::<Value>(&line.unwrap()) else { continue };
+            log.lock().unwrap().push(req.clone());
+            let replies = replies.clone();
+            // Each on its own thread, as the program does.
             std::thread::spawn(move || {
-                let mut reader = BufReader::new(stream.try_clone().unwrap());
-                let mut line = String::new();
-                reader.read_line(&mut line).unwrap();
-                let mut parts = line.split_whitespace();
-                let (method, path) = (parts.next().unwrap_or_default().to_owned(), parts.next().unwrap_or_default().to_owned());
-                let mut len = 0;
-                loop {
-                    let mut h = String::new();
-                    reader.read_line(&mut h).unwrap();
-                    if h.trim_end().is_empty() {
-                        break;
+                let mut reply = match req["op"].as_str() {
+                    Some("voices") => json!({"voices": [{"id":"arona","label":"Arona","group":"Blue Archive"},{"id":"megumin","label":"Megumin","group":"KonoSuba"}]}),
+                    Some("tts") => json!({"audio": base64::engine::general_purpose::STANDARD.encode(tone())}),
+                    Some("stt") if req.get("audio").is_some() => {
+                        let wav = base64::engine::general_purpose::STANDARD.decode(req["audio"].as_str().unwrap()).unwrap();
+                        assert!(wav.starts_with(b"RIFF"), "a WAV recording");
+                        std::thread::sleep(Duration::from_millis(1200));
+                        json!({"text": " Dictated words from the test. "})
                     }
-                    if let Some(v) = h.to_lowercase().strip_prefix("content-length:") {
-                        len = v.trim().parse().unwrap_or(0);
-                    }
-                }
-                let mut body = vec![0; len];
-                reader.read_exact(&mut body).unwrap();
-                log.lock().unwrap().push(format!("{method} {path}"));
-                let (ctype, reply): (&str, Vec<u8>) = if path.starts_with("/voices") {
-                    ("application/json", br#"[{"id":"arona","label":"Arona","group":"Blue Archive"},{"id":"megumin","label":"Megumin","group":"KonoSuba"}]"#.to_vec())
-                } else if path.starts_with("/tts") {
-                    ("audio/wav", tone())
-                } else if method == "POST" {
-                    assert!(body.starts_with(b"RIFF"), "a WAV recording");
-                    std::thread::sleep(Duration::from_millis(1200));
-                    ("application/json", br#"{"text": " Dictated words from the test. "}"#.to_vec())
-                } else {
-                    ("application/json", br#"{"ready": true}"#.to_vec())
+                    Some("stt") => json!({"ready": true}),
+                    _ => json!({"error": "unknown op"}),
                 };
-                let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", reply.len());
-                let _ = stream.write_all(&reply);
+                reply["id"] = req["id"].clone();
+                let mut out = replies.lock().unwrap();
+                writeln!(out, "{reply}").unwrap();
             });
         }
     });
-    (url, seen)
+    (Engine::new(Box::new(to_program), Box::new(BufReader::new(from_program)), None), seen)
 }
 
 fn screens_dir() -> PathBuf {
@@ -116,14 +104,11 @@ const PARAGRAPH: &str = "A process does not simply run from start to finish. Mos
 
 #[test]
 fn reading_aloud_and_dictation() {
-    let (url, seen) = stand_in();
+    let (engine, seen) = stand_in();
     let home = tempfile::tempdir().unwrap();
     let docs = tempfile::tempdir().unwrap();
     // SAFETY: the only test in this binary, before the app starts.
-    unsafe {
-        std::env::set_var("NOTES_HOME", home.path());
-        std::env::set_var("NOTES_VOICE_URL", &url);
-    }
+    unsafe { std::env::set_var("NOTES_HOME", home.path()) };
     let mut h = Harness::builder().with_size([1200.0, 760.0]).with_theme(egui::Theme::Light).build_eframe(|cc| NotesApp::new(cc));
     h.state_mut().state.open_vault(docs.path().join("Study")).expect("vault");
     wait(&mut h, "the page", |st| st.editor.as_ref().is_some_and(|e| e.synced));
@@ -148,11 +133,13 @@ fn reading_aloud_and_dictation() {
     }
     h.run_steps(4);
 
-    // The server's voices.
+    // The program's voices.
+    h.state_mut().state.voice.attach(engine);
     voice::Voice::check(&mut h.state_mut().state, false);
-    wait(&mut h, "the voice server", |st| st.voice.server.state == Server::Up);
+    wait(&mut h, "the voices", |st| st.voice.server.state == Server::Up);
     assert_eq!(h.state().state.voice.voices.len(), 2);
     h.state_mut().state.prefs.voice.voice = "megumin".into();
+    h.state_mut().state.prefs.voice.speed = 1.0;
 
     // Read aloud: sentence by sentence, the one being read shaded; code is skipped, a quiz
     // reads its question and options.
@@ -163,15 +150,45 @@ fn reading_aloud_and_dictation() {
     h.run_steps(3);
     assert!(h.query_by_label("Reading 3 of 5").is_some(), "the bar says where reading is");
     shot(&mut h, "voice-01-reading");
+    let before = seen.lock().unwrap().iter().filter(|r| r["op"] == "tts").count();
+    {
+        let seen = seen.lock().unwrap();
+        assert!(seen.iter().filter(|r| r["op"] == "tts").all(|r| r["voice"] == "megumin" && r["speed"] == 1.0 && (r["accent"].as_f64().unwrap() - 0.45).abs() < 1e-6), "the voices' own accent");
+    }
+
+    // While reading, the bar changes the voice and the speed: what's next is read with them.
+    h.get_by_label_contains("Megumin").click();
+    h.run_steps(3);
+    shot(&mut h, "voice-01b-voice-menu");
+    h.get_by_label("Arona").click();
+    h.run_steps(3);
+    h.get_by_label("1×").click();
+    h.run_steps(3);
+    h.get_by_label("1.5×").click();
+    h.run_steps(3);
+    assert_eq!((h.state().state.prefs.voice.voice.as_str(), h.state().state.prefs.voice.speed), ("arona", 1.5));
+    // The speed chip also holds the accent slider; an American accent is fetched from then on.
+    h.get_by_label("1.5×").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Slight Japanese").is_some(), "the accent, named");
+    shot(&mut h, "voice-01c-speed-accent");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    h.state_mut().state.prefs.voice.accent = 0.0;
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("Arona").is_some() && h.query_by_label("1.5×").is_some(), "the bar shows them");
     h.state_mut().state.voice.toggle_pause();
     wait(&mut h, "the end", |st| st.voice.reading.is_none());
     {
         let seen = seen.lock().unwrap();
-        let tts: Vec<&String> = seen.iter().filter(|s| s.starts_with("GET /tts")).collect();
-        assert_eq!(tts.len(), 5, "{tts:?}");
-        assert!(tts.iter().all(|s| s.contains("voice=megumin")));
-        assert!(tts.iter().any(|s| s.contains("Which+state+waits+for+the+CPU") && s.contains("A%3A+Ready")), "the quiz, with its options");
-        assert!(!tts.iter().any(|s| s.contains("fork")), "code isn't read");
+        let tts: Vec<&Value> = seen.iter().filter(|r| r["op"] == "tts").collect();
+        // Each change fetches what's still to come again: the voice first, then the speed.
+        assert!(tts[before..].iter().all(|r| r["voice"] == "arona"), "{tts:?}");
+        assert!(tts[tts.len() - 2..].iter().all(|r| r["speed"] == 1.5 && r["accent"] == 0.0), "{tts:?}");
+        assert!(tts.iter().any(|r| r["text"].as_str().unwrap_or_default().starts_with("The OS keeps track")), "the rest was read");
+        let text = |r: &Value| r["text"].as_str().unwrap_or_default().to_owned();
+        assert!(tts.iter().any(|r| text(r).contains("Which state waits for the CPU") && text(r).contains("A: Ready")), "the quiz, with its options");
+        assert!(!tts.iter().any(|r| text(r).contains("fork")), "code isn't read");
     }
 
     // Dictation: what's said goes in at the caret, after a space.
@@ -184,7 +201,7 @@ fn reading_aloud_and_dictation() {
     assert!(h.query_by_label("Writing what you said…").is_some());
     shot(&mut h, "voice-02-writing");
     wait(&mut h, "the dictated words", |st| st.editor.as_ref().unwrap().rows[1].block.text.as_str().ends_with("a state. Dictated words from the test."));
-    assert!(seen.lock().unwrap().iter().any(|s| s == "POST /stt?lang=en"));
+    assert!(seen.lock().unwrap().iter().any(|r| r["op"] == "stt" && r["lang"] == "en" && r.get("audio").is_some()));
 
     // Speaking into the microphone, when this computer has one.
     voice::start_dictation(&mut h.state_mut().state);

@@ -7,6 +7,7 @@ pub mod icon;
 pub mod net;
 pub mod open_with;
 pub mod prefs;
+pub mod study;
 pub mod theme;
 pub mod ui;
 pub mod voice;

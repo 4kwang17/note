@@ -1,34 +1,47 @@
-//! Reading pages aloud and dictation, with Notes' voice server (`voice/server.py` in the Notes
-//! folder, [`crate::open_with::voice_dir`]; websites in `WEBPAGE/` such as the study site use
-//! it too): its character voices read the page sentence by sentence, and Whisper there turns
-//! speech into text. Notes starts the server when nothing answers on its port and stops it
-//! when Notes quits. Without it, pages are read by the computer's own voice; dictation needs it.
+//! Reading pages aloud and dictation, with Notes' voices (`voice/server.py` in the Notes folder,
+//! [`crate::open_with::voice_dir`]): its character voices read the page sentence by sentence,
+//! and Whisper there turns speech into text. Notes runs it as its own child process with
+//! `--pipe` and talks to it over its stdin and stdout ([`Engine`]), so no port is opened; it
+//! ends when Notes quits. Without it, pages are read by the computer's own voice; dictation
+//! needs it.
 //!
 //! Speech is fetched two sentences ahead and played with rodio; the editor highlights the
 //! sentence being read ([`crate::editor::PageEditor::reading`]).
 
 use std::collections::{HashMap, HashSet};
+use std::io::{BufRead, Write};
 use std::ops::Range;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use note_core::api::Id;
 use note_core::doc::{BlockType, TextTarget};
 use note_core::rich::RichText;
+use base64::Engine as _;
 use serde::Deserialize;
+use serde_json::{Value, json};
 
 use crate::app::State;
 
-/// Where the voice server answers.
-pub fn server_url() -> String {
-    std::env::var("NOTES_VOICE_URL").unwrap_or_else(|_| "http://127.0.0.1:8765".into())
-}
-
 /// The voice id for the computer's own voice.
 pub const SYSTEM_VOICE: &str = "system";
+
+/// The voice program's own accent: a slight Japanese one.
+pub const DEFAULT_ACCENT: f32 = 0.45;
+
+/// Accents with a name, for the slider's marks: (value, name).
+pub const ACCENTS: [(f32, &str); 4] = [(0.0, "American"), (DEFAULT_ACCENT, "Slight Japanese"), (0.6, "Japanese"), (1.0, "Strong Japanese")];
+
+/// An accent in words: the named one nearest it.
+pub fn accent_name(accent: f32) -> &'static str {
+    ACCENTS.iter().min_by(|a, b| (a.0 - accent).abs().total_cmp(&(b.0 - accent).abs())).map_or("American", |a| a.1)
+}
+
+/// The reading speeds offered.
+pub const SPEEDS: [f32; 5] = [0.75, 1.0, 1.25, 1.5, 2.0];
 
 /// Reading and dictation settings, kept on this computer.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, Deserialize)]
@@ -38,13 +51,16 @@ pub struct VoicePrefs {
     pub voice: String,
     /// 1 is normal.
     pub speed: f32,
+    /// How the character voices sound reading English: 0 American … 1 strong Japanese (the
+    /// voice program's own scale; see [`accent_name`]).
+    pub accent: f32,
     /// What dictation listens for (`en`, `ko`…); `""` works it out.
     pub dictation_language: String,
 }
 
 impl Default for VoicePrefs {
     fn default() -> Self {
-        VoicePrefs { voice: "arona".into(), speed: 1.0, dictation_language: String::new() }
+        VoicePrefs { voice: "arona".into(), speed: 1.0, accent: DEFAULT_ACCENT, dictation_language: String::new() }
     }
 }
 
@@ -86,9 +102,10 @@ pub struct Reading {
     started: bool,
     audio: HashMap<usize, Vec<u8>>,
     asked: HashSet<usize>,
-    /// The voice and speed the speech was made with.
+    /// The voice, speed and accent the speech was made with.
     voice: String,
     speed: f32,
+    accent: f32,
     player: rodio::Player,
 }
 
@@ -122,13 +139,14 @@ pub struct Voice {
     pub dictation: Option<Dictation>,
     /// The audio output, opened on first use (dropping it ends the sound).
     sink: Option<rodio::MixerDeviceSink>,
-    client: reqwest::Client,
+    /// The accent slider while it's dragged (kept when let go).
+    pub accent_drag: Option<f32>,
 }
 
-/// The server's state and, when Notes started it, its process.
+/// The voices' state and, once started, the program giving them.
 pub struct ServerSlot {
     pub state: Server,
-    child: Option<Child>,
+    engine: Option<Arc<Engine>>,
     /// A question to it is on its way.
     checking: bool,
     checked: Option<Instant>,
@@ -136,17 +154,99 @@ pub struct ServerSlot {
 
 impl Default for ServerSlot {
     fn default() -> Self {
-        ServerSlot { state: Server::Unknown, child: None, checking: false, checked: None }
+        ServerSlot { state: Server::Unknown, engine: None, checking: false, checked: None }
     }
 }
 
 impl Drop for ServerSlot {
     fn drop(&mut self) {
-        if let Some(mut c) = self.child.take() {
+        if let Some(e) = self.engine.take() {
+            e.stop();
+        }
+    }
+}
+
+/// The voice program, talked to over its stdin and stdout: one JSON request per line, one
+/// reply per line carrying the request's `id` (replies can come out of order).
+pub struct Engine {
+    input: Mutex<Box<dyn Write + Send>>,
+    waiting: Arc<Mutex<HashMap<u64, tokio::sync::oneshot::Sender<Value>>>>,
+    next: AtomicU64,
+    alive: Arc<AtomicBool>,
+    child: Mutex<Option<Child>>,
+}
+
+impl Engine {
+    /// Talks to a program through `input` (its stdin) and `output` (its stdout); `child` is
+    /// stopped with it.
+    pub fn new(input: Box<dyn Write + Send>, output: Box<dyn BufRead + Send>, child: Option<Child>) -> Arc<Engine> {
+        let waiting: Arc<Mutex<HashMap<u64, tokio::sync::oneshot::Sender<Value>>>> = Arc::default();
+        let alive = Arc::new(AtomicBool::new(true));
+        let (waiting2, alive2) = (waiting.clone(), alive.clone());
+        std::thread::Builder::new()
+            .name("notes-voice".into())
+            .spawn(move || {
+                for line in output.lines() {
+                    let Ok(line) = line else { break };
+                    // Anything that isn't a reply (a stray print) is skipped.
+                    let Ok(reply) = serde_json::from_str::<Value>(&line) else { continue };
+                    if let Some(tx) = reply.get("id").and_then(Value::as_u64).and_then(|id| waiting2.lock().expect("voice").remove(&id)) {
+                        let _ = tx.send(reply);
+                    }
+                }
+                // It stopped: whoever waits hears so.
+                alive2.store(false, Ordering::Relaxed);
+                waiting2.lock().expect("voice").clear();
+            })
+            .expect("voice thread");
+        Arc::new(Engine { input: Mutex::new(input), waiting, next: AtomicU64::new(1), alive, child: Mutex::new(child) })
+    }
+
+    pub fn alive(&self) -> bool {
+        self.alive.load(Ordering::Relaxed)
+    }
+
+    /// Sends `req` (an object; its `id` is set here) and waits up to `timeout` for the reply.
+    pub async fn call(&self, mut req: Value, timeout: Duration) -> Result<Value, String> {
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        req["id"] = id.into();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.waiting.lock().expect("voice").insert(id, tx);
+        let line = format!("{req}\n");
+        let sent = {
+            let mut input = self.input.lock().expect("voice");
+            input.write_all(line.as_bytes()).and_then(|_| input.flush())
+        };
+        if sent.is_err() || !self.alive() {
+            self.waiting.lock().expect("voice").remove(&id);
+            return Err("The voices stopped.".into());
+        }
+        let reply = match tokio::time::timeout(timeout, rx).await {
+            Ok(Ok(reply)) => reply,
+            Ok(Err(_)) => return Err("The voices stopped.".into()),
+            Err(_) => {
+                self.waiting.lock().expect("voice").remove(&id);
+                return Err("The voices took too long to answer.".into());
+            }
+        };
+        match reply.get("error").and_then(Value::as_str) {
+            Some(e) => Err(e.to_owned()),
+            None => Ok(reply),
+        }
+    }
+
+    /// Ends the program.
+    pub fn stop(&self) {
+        if let Some(mut c) = self.child.lock().expect("voice").take() {
             let _ = c.kill();
             let _ = c.wait();
         }
     }
+}
+
+/// A reply's base64 field, decoded.
+fn bytes_of(reply: &Value, field: &str) -> Result<Vec<u8>, String> {
+    base64::engine::general_purpose::STANDARD.decode(reply.get(field).and_then(Value::as_str).unwrap_or_default()).map_err(|e| e.to_string())
 }
 
 // ---------------------------------------------------------------------------
@@ -307,36 +407,52 @@ fn system_speech(text: &str, speed: f32) -> Result<Vec<u8>, String> {
     Ok(data)
 }
 
-/// The server's Python and script, in Notes' `voice/` folder.
+/// The voices' Python and script, in Notes' `voice/` folder.
 fn server_command() -> Option<(PathBuf, PathBuf)> {
     let dir = crate::open_with::voice_dir();
     let python = if cfg!(windows) { dir.join(".venv").join("Scripts").join("python.exe") } else { dir.join(".venv").join("bin").join("python") };
     (python.is_file() && dir.join("server.py").is_file()).then(|| (python, dir.join("server.py")))
 }
 
-/// The port in the server's address.
-fn server_port() -> u16 {
-    server_url().rsplit(':').next().and_then(|p| p.trim_end_matches('/').parse().ok()).unwrap_or(8765)
+/// Where the voice program's messages go.
+fn log_path() -> PathBuf {
+    crate::prefs::home().join("voice.log")
 }
 
 impl Voice {
-    fn client(&mut self) -> reqwest::Client {
-        self.client.clone()
-    }
-
-    /// Asks the server for its voices; with `start`, starts it when nothing answers.
+    /// Asks the voice program for its voices; with `start`, starts it when it isn't running.
     pub fn check(st: &mut State, start: bool) {
         if st.voice.server.checking {
             return;
         }
+        let engine = match st.voice.server.engine.clone() {
+            Some(e) if e.alive() => e,
+            Some(_) if !start => {
+                st.voice.server.state = Server::Missing(format!("The voices stopped; see {}.", log_path().display()));
+                return;
+            }
+            _ if start => match Voice::start_engine() {
+                Ok(e) => {
+                    st.voice.server.engine = Some(e.clone());
+                    st.voice.server.state = Server::Starting(Instant::now());
+                    e
+                }
+                Err(why) => {
+                    st.voice.server.state = Server::Missing(why);
+                    return;
+                }
+            },
+            _ => {
+                st.voice.server.state = Server::Missing("The voices aren't running.".into());
+                return;
+            }
+        };
         st.voice.server.checking = true;
         st.voice.server.checked = Some(Instant::now());
-        let client = st.voice.client();
-        let url = format!("{}/voices", server_url());
         st.net.spawn(
             async move {
-                let res = client.get(&url).timeout(Duration::from_secs(3)).send().await.map_err(|e| e.to_string())?;
-                res.error_for_status().map_err(|e| e.to_string())?.json::<Vec<VoiceInfo>>().await.map_err(|e| e.to_string())
+                let reply = engine.call(json!({"op": "voices"}), Duration::from_secs(10)).await?;
+                serde_json::from_value::<Vec<VoiceInfo>>(reply["voices"].clone()).map_err(|e| e.to_string())
             },
             move |st, res| match res {
                 _ if !std::mem::replace(&mut st.voice.server.checking, false) => {}
@@ -344,43 +460,46 @@ impl Voice {
                     st.voice.voices = voices;
                     st.voice.server.state = Server::Up;
                 }
-                Err(_) if matches!(st.voice.server.state, Server::Starting(_)) => {}
-                Err(_) if start => Voice::start_server(st),
-                Err(_) => st.voice.server.state = Server::Missing("The voice server isn't running.".into()),
+                // Still importing its Python: asked again in a moment (see `advance`).
+                Err(_) if matches!(st.voice.server.state, Server::Starting(_)) && st.voice.server.engine.as_ref().is_some_and(|e| e.alive()) => {}
+                Err(e) => st.voice.server.state = Server::Missing(format!("The voices stopped ({e}); see {}.", log_path().display())),
             },
         );
     }
 
-    /// Starts the voice server, which then loads its models (about 30 s).
-    fn start_server(st: &mut State) {
+    /// Starts the voice program as Notes' child, talked to over its stdin and stdout; it then
+    /// loads its models (about 30 s).
+    fn start_engine() -> Result<Arc<Engine>, String> {
         let Some((python, script)) = server_command() else {
-            st.voice.server.state = Server::Missing("The voices aren't set up (voice/.venv in the Notes folder; see voice/README.md).".into());
-            return;
+            return Err("The voices aren't set up (voice/.venv in the Notes folder; see voice/README.md).".into());
         };
-        let log = crate::prefs::home().join("voice.log");
-        let errors = std::fs::File::create(&log).map(Stdio::from).unwrap_or_else(|_| Stdio::null());
+        let errors = std::fs::File::create(log_path()).map(Stdio::from).unwrap_or_else(|_| Stdio::null());
         let mut cmd = Command::new(python);
         // It exits when its stdin closes: when Notes quits, however it quits.
-        cmd.arg(&script).args(["--port", &server_port().to_string(), "--exit-with-parent"]).current_dir(script.parent().unwrap_or(&script)).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(errors);
+        cmd.arg(&script).arg("--pipe").current_dir(script.parent().unwrap_or(&script)).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(errors);
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
             cmd.creation_flags(0x0800_0000);
         }
-        match cmd.spawn() {
-            Ok(child) => {
-                st.voice.server.child = Some(child);
-                st.voice.server.state = Server::Starting(Instant::now());
-            }
-            Err(e) => st.voice.server.state = Server::Missing(format!("Couldn't start the voice server: {e}")),
-        }
+        let mut child = cmd.spawn().map_err(|e| format!("Couldn't start the voices: {e}"))?;
+        let (Some(input), Some(output)) = (child.stdin.take(), child.stdout.take()) else {
+            let _ = child.kill();
+            return Err("Couldn't start the voices.".into());
+        };
+        Ok(Engine::new(Box::new(input), Box::new(std::io::BufReader::new(output)), Some(child)))
     }
 
-    /// Stops a server Notes started.
+    /// Uses `engine` for the voices from now on (tests hand in a stand-in this way).
+    pub fn attach(&mut self, engine: Arc<Engine>) {
+        self.stop_server();
+        self.server.engine = Some(engine);
+    }
+
+    /// Stops the voice program.
     pub fn stop_server(&mut self) {
-        if let Some(mut c) = self.server.child.take() {
-            let _ = c.kill();
-            let _ = c.wait();
+        if let Some(e) = self.server.engine.take() {
+            e.stop();
         }
         self.server.state = Server::Unknown;
     }
@@ -476,7 +595,8 @@ fn read(st: &mut State, page: Option<Id>, items: Vec<Utterance>) {
     };
     let voice = reading_voice(st);
     let speed = st.prefs.voice.speed.clamp(0.5, 2.0);
-    st.voice.reading = Some(Reading { page, items, at: 0, paused: false, started: false, audio: HashMap::new(), asked: HashSet::new(), voice, speed, player });
+    let accent = st.prefs.voice.accent.clamp(0.0, 1.0);
+    st.voice.reading = Some(Reading { page, items, at: 0, paused: false, started: false, audio: HashMap::new(), asked: HashSet::new(), voice, speed, accent, player });
 }
 
 /// Moves reading along and tells the editor where it is. Runs every frame (see
@@ -491,10 +611,10 @@ pub fn tick(st: &mut State) {
 
 /// Fetches speech ahead, and plays the next sentence when one ends.
 fn advance(st: &mut State) {
-    // A server Notes started: asked every 2 s until it answers.
+    // The voices Notes started: asked every 2 s until they answer.
     if let Server::Starting(since) = st.voice.server.state {
         if since.elapsed() > Duration::from_secs(120) {
-            st.voice.server.state = Server::Missing(format!("The voice server didn't start; see {}.", crate::prefs::home().join("voice.log").display()));
+            st.voice.server.state = Server::Missing(format!("The voices didn't start; see {}.", log_path().display()));
         } else if st.voice.server.checked.is_none_or(|t| t.elapsed() > Duration::from_secs(2)) {
             Voice::check(st, false);
         }
@@ -506,11 +626,18 @@ fn advance(st: &mut State) {
     {
         st.voice.stop_reading();
     }
-    // The server came up while the computer's voice was reading: switch for what's next.
+    // Another voice or speed was chosen while reading (or the character voices came up while
+    // the computer's voice was reading): what's next is fetched again with it.
     let wanted = reading_voice(st);
+    let speed = st.prefs.voice.speed.clamp(0.5, 2.0);
+    let accent = st.prefs.voice.accent.clamp(0.0, 1.0);
     let Some(r) = &mut st.voice.reading else { return };
-    if r.voice != wanted {
+    // The accent only matters to the character voices.
+    let new_accent = r.voice != SYSTEM_VOICE && (r.accent - accent).abs() > 0.001;
+    if r.voice != wanted || (r.speed - speed).abs() > 0.001 || new_accent {
         r.voice = wanted;
+        r.speed = speed;
+        r.accent = accent;
         let keep = if r.started { Some(r.at) } else { None };
         r.audio.retain(|k, _| Some(*k) == keep);
         r.asked.retain(|k| Some(*k) == keep);
@@ -542,22 +669,22 @@ fn advance(st: &mut State) {
     }
     // Fetch two ahead.
     let wanted: Vec<(usize, String)> = (r.at..(r.at + 3).min(r.items.len())).filter(|k| !r.asked.contains(k)).map(|k| (k, r.items[k].text.clone())).collect();
-    let (voice, speed, page) = (r.voice.clone(), r.speed, r.page);
+    let (voice, speed, accent, page) = (r.voice.clone(), r.speed, r.accent, r.page);
     for (k, text) in wanted {
         r.asked.insert(k);
-        let client = st.voice.client.clone();
+        let engine = st.voice.server.engine.clone();
         let (voice, voice2) = (voice.clone(), voice.clone());
         st.net.spawn(
             async move {
                 if voice2 == SYSTEM_VOICE {
                     return tokio::task::spawn_blocking(move || system_speech(&text, speed)).await.map_err(|e| e.to_string())?;
                 }
-                let res = client.get(format!("{}/tts", server_url())).query(&[("voice", voice2.as_str()), ("text", text.as_str()), ("speed", &speed.to_string())]).timeout(Duration::from_secs(60)).send().await.map_err(|e| e.to_string())?;
-                let res = res.error_for_status().map_err(|e| e.to_string())?;
-                res.bytes().await.map(|b| b.to_vec()).map_err(|e| e.to_string())
+                let engine = engine.ok_or("The voices aren't running.")?;
+                let reply = engine.call(json!({"op": "tts", "voice": voice2, "text": text, "speed": speed, "accent": accent}), Duration::from_secs(60)).await?;
+                bytes_of(&reply, "audio")
             },
             move |st, res| {
-                let Some(r) = st.voice.reading.as_mut().filter(|r| r.page == page && r.voice == voice) else { return };
+                let Some(r) = st.voice.reading.as_mut().filter(|r| r.page == page && r.voice == voice && (r.speed - speed).abs() < 0.001 && (r.accent - accent).abs() < 0.001) else { return };
                 match res {
                     Ok(data) => {
                         r.audio.insert(k, data);
@@ -589,8 +716,9 @@ pub fn start_dictation(st: &mut State) {
     if st.voice.server.state != Server::Up {
         Voice::check(st, true);
     }
-    let client = st.voice.client.clone();
-    st.net.spawn(async move { client.get(format!("{}/stt", server_url())).timeout(Duration::from_secs(120)).send().await.map(|_| ()) }, |_, _| {});
+    if let Some(engine) = st.voice.server.engine.clone() {
+        st.net.spawn(async move { engine.call(json!({"op": "stt"}), Duration::from_secs(120)).await.map(|_| ()) }, |_, _| {});
+    }
 
     let on = Arc::new(AtomicBool::new(true));
     let samples = Arc::new(Mutex::new(Vec::new()));
@@ -668,22 +796,18 @@ pub fn dictate_recording(st: &mut State, samples: Vec<f32>, rate: u32) {
 fn transcribe(st: &mut State, samples: Vec<f32>, rate: u32) {
     let Some(d) = &mut st.voice.dictation else { return };
     d.transcribing = true;
-    let body = wav(&samples, rate);
-    let client = st.voice.client.clone();
+    let audio = base64::engine::general_purpose::STANDARD.encode(wav(&samples, rate));
+    let engine = st.voice.server.engine.clone();
     let lang = st.prefs.voice.dictation_language.clone();
     st.net.spawn(
         async move {
-            let mut req = client.post(format!("{}/stt", server_url())).header("Content-Type", "audio/wav").body(body).timeout(Duration::from_secs(180));
+            let engine = engine.ok_or("The voices aren't running.")?;
+            let mut req = json!({"op": "stt", "audio": audio});
             if !lang.is_empty() {
-                req = req.query(&[("lang", lang.as_str())]);
+                req["lang"] = lang.into();
             }
-            #[derive(Deserialize)]
-            struct Heard {
-                text: String,
-            }
-            let res = req.send().await.map_err(|e| e.to_string())?;
-            let res = res.error_for_status().map_err(|e| e.to_string())?;
-            res.json::<Heard>().await.map(|h| h.text).map_err(|e| e.to_string())
+            let reply = engine.call(req, Duration::from_secs(180)).await?;
+            Ok::<_, String>(reply["text"].as_str().unwrap_or_default().to_owned())
         },
         |st, res| {
             let Some(d) = st.voice.dictation.take() else { return };
@@ -697,7 +821,7 @@ fn transcribe(st: &mut State, samples: Vec<f32>, rate: u32) {
                     }
                 },
                 Err(_) if !matches!(st.voice.server.state, Server::Up) => {
-                    st.error("Dictation needs the voice server (Whisper). It's starting; try again in a moment.");
+                    st.error("Dictation needs Notes' voices (Whisper). They're starting; try again in a moment.");
                 }
                 Err(e) => st.error(format!("Couldn't turn speech into text: {e}")),
             }
@@ -729,6 +853,15 @@ mod tests {
         let parts = cut(long, 30);
         assert!(parts.len() >= 2 && parts.iter().all(|p| p.chars().count() <= 45), "{parts:?}");
         assert_eq!(parts.join(" "), long);
+    }
+
+    #[test]
+    fn accents_are_named_by_the_nearest_mark() {
+        assert_eq!(accent_name(0.0), "American");
+        assert_eq!(accent_name(0.15), "American");
+        assert_eq!(accent_name(0.4), "Slight Japanese");
+        assert_eq!(accent_name(0.6), "Japanese");
+        assert_eq!(accent_name(0.9), "Strong Japanese");
     }
 
     #[test]
