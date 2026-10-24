@@ -58,6 +58,29 @@ fn drag_rename_trash_restore() {
     wait(&mut h, "the tree", |st| st.tree_loaded && page_by_title(st, "Beta page").is_some());
     h.run_steps(5);
 
+    // A row's ⋯ (shown on hover) opens its menu, and the menu stays open.
+    let row = h.get_by_label("Gamma page").rect();
+    let more = egui::pos2(row.right() - 36.0, row.center().y);
+    h.hover_at(row.center());
+    h.run_steps(2);
+    h.hover_at(more);
+    h.run_steps(2);
+    h.event(egui::Event::PointerButton { pos: more, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() });
+    h.step();
+    h.event(egui::Event::PointerButton { pos: more, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() });
+    h.run_steps(3);
+    let item = h.query_by_label("Move to trash").map(|n| n.rect().center());
+    assert!(item.is_some(), "the menu is open");
+    shot(&mut h, "sidebar-more-menu");
+    // The pointer can go over to the menu without it closing.
+    h.hover_at(item.unwrap());
+    h.run_steps(4);
+    assert!(h.query_by_label("Move to trash").is_some(), "the menu stays open on the way to it");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    h.remove_cursor();
+    h.run_steps(2);
+
     // Drag "Beta page" onto the middle of "Alpha page": it becomes its sub-page.
     let from = h.get_by_label("Beta page").rect().center();
     let to = h.get_by_label("Alpha page").rect().center();

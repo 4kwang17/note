@@ -43,5 +43,15 @@ fn main() -> eframe::Result {
             .with_icon(note_app::icon::icon_data()),
         ..Default::default()
     };
-    eframe::run_native("Notes", options, Box::new(|cc| Ok(Box::new(note_app::NotesApp::new(cc)))))
+    eframe::run_native(
+        "Notes",
+        options,
+        Box::new(|cc| {
+            let mut app = note_app::NotesApp::new(cc);
+            app.state.open_default_vault();
+            // The voices load for a while: start them now, not when first read with.
+            note_app::voice::Voice::warm_up(&mut app.state);
+            Ok(Box::new(app))
+        }),
+    )
 }

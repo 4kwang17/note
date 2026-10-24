@@ -115,6 +115,15 @@ pub fn gallery_dir() -> PathBuf {
     notes_folder(&exe_dir()).join("GALLERY")
 }
 
+/// The vault Notes opens on a first run: `NOTE/` in the Notes folder (as for
+/// [`programs_dir`]). `NOTES_VAULT` names another folder.
+pub fn vault_dir() -> PathBuf {
+    if let Some(dir) = std::env::var_os("NOTES_VAULT") {
+        return PathBuf::from(dir);
+    }
+    notes_folder(&exe_dir()).join("NOTE")
+}
+
 /// Notes' voice server (`server.py`, its Python in `.venv/`, its models): `voice/` in the
 /// Notes folder (as for [`programs_dir`]). `NOTES_VOICE_DIR` names another folder.
 pub fn voice_dir() -> PathBuf {

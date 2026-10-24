@@ -94,7 +94,7 @@ Next time, double-click **notes.exe** again (right-click it → **Pin to Start**
 
 ### 🚀 First launch
 
-Notes asks where your notes live:
+The first time, Notes opens the `NOTE` folder next to the Notes app as your vault (a folder of Markdown files; it's made if it isn't there), as the Gallery uses the `GALLERY` folder beside it. To keep your notes somewhere else, click the vault's name at the top of the sidebar → **Close vault**, then choose:
 
 - **Open a folder as a vault.** Pick a folder of Markdown notes, such as an Obsidian vault, or an empty folder. Its notes appear as pages; nothing in it is rewritten until you edit a page.
 - **Create a new vault.** Give it a name (it goes in your Documents folder unless you pick another place). It starts with a short *Getting started* page.
@@ -123,7 +123,7 @@ Used Notes before vaults existed? Open **Settings → Server & account → Move 
 - **Another vault:** click the vault's name at the top of the sidebar to switch to a recent one, open another or **Close vault**.
 - **Text size:** ⌘+ and ⌘−, or Settings → Appearance.
 - **Study site look:** Settings → Appearance → **Style** → **Sharp** gives Notes the study site's font (Geist), neutral greys, indigo accent and rounder corners. **Mute** brings back the usual look.
-- **Read aloud and dictate:** 🔊 in a page's top bar reads it aloud from the cursor (or the top), shading each sentence as it's read; the bar at the bottom pauses, skips or stops. 🎤 records what you say and types it where the cursor was; click it again or **Done** to stop. Notes' own voices (character voices and Whisper, set up once in the `voice` folder next to the Notes app) do the speaking and listening: Notes runs them inside itself when needed, with no port or network. Arona reads unless you choose another voice; the voices take about 45 seconds to start the first time, and reading waits for them. Change the voice, the speed and the character voices' **Accent** (from American to strong Japanese) with ▾ beside 🔊 or, while reading, the voice and speed buttons on the bar (the next sentence uses them), or in **Settings → Voice**, where the dictation language is too.
+- **Read aloud and dictate:** 🔊 in a page's top bar reads it aloud from the cursor (or the top), shading each sentence as it's read; the bar at the bottom pauses, skips or stops. 🎤 records what you say and types it where the cursor was; click it again or **Done** to stop. Notes' own voices (character voices and Whisper, set up once in the `voice` folder next to the Notes app) do the speaking and listening: Notes starts them inside itself in the background as it opens, with no port or network. Arona reads unless you choose another voice; the voices take about 45 seconds to load after Notes opens, and reading started before then waits for them. Change the voice, the speed and the character voices' **Accent** (from American to strong Japanese) with ▾ beside 🔊 or, while reading, the voice and speed buttons on the bar (the next sentence uses them), or in **Settings → Voice**, where the dictation language is too.
 
 All keyboard shortcuts are in [Keyboard shortcuts](#shortcuts) below.
 

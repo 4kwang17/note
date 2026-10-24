@@ -137,6 +137,15 @@ fn reading_aloud_and_dictation() {
     }
     h.run_steps(4);
 
+    // Notes starts the voices as it opens, only when they're set up: here they aren't, and
+    // nothing is said about it until something is read.
+    let no_voices = tempfile::tempdir().unwrap();
+    // SAFETY: nothing else reads the environment at this point.
+    unsafe { std::env::set_var("NOTES_VOICE_DIR", no_voices.path()) };
+    voice::Voice::warm_up(&mut h.state_mut().state);
+    assert_eq!(h.state().state.voice.server.state, Server::Unknown);
+    unsafe { std::env::remove_var("NOTES_VOICE_DIR") };
+
     // The program's voices: known at once, but still starting until it says they have loaded.
     // Reading waits for them (there's no other voice), and says so.
     h.state_mut().state.voice.attach(engine);

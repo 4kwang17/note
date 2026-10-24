@@ -378,7 +378,10 @@ fn tree_row(ui: &mut Ui, st: &mut State, node: &TreeNode, depth: usize, section:
 
     // Title, or the rename field.
     let renaming = st.ui.sidebar.renaming.as_ref().is_some_and(|(r, _)| *r == id);
-    let actions_w = if resp.hovered() || st.ui.sidebar.icon_for == Some(id) { 50.0 } else { 0.0 };
+    // Not `hovered`: pressing ⋯ makes only ⋯ hovered, and it has to be there for its click
+    // to count. They stay while its menu is open.
+    let menu_open = egui::Popup::is_id_open(ui.ctx(), row_id.with("more").with("popup"));
+    let actions_w = if (resp.contains_pointer() && moving.is_none()) || menu_open || st.ui.sidebar.icon_for == Some(id) { 50.0 } else { 0.0 };
     if renaming {
         let r = Rect::from_min_max(pos2(text_x - 2.0, rect.top() + 2.0), pos2(rect.right() - 4.0, rect.bottom() - 2.0));
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r));

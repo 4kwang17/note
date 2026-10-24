@@ -246,6 +246,17 @@ impl State {
         }
     }
 
+    /// On a first run (nothing chosen, no vault opened before), opens the default vault,
+    /// `NOTE/` in the Notes folder, instead of showing the start screen.
+    pub fn open_default_vault(&mut self) {
+        if self.prefs.server != ServerChoice::Unset || !self.prefs.recent_vaults.is_empty() {
+            return;
+        }
+        if let Err(e) = self.open_vault(crate::open_with::vault_dir()) {
+            self.error(format!("Couldn't open the vault: {e}"));
+        }
+    }
+
     /// Whether the notes are a vault (a folder of Markdown files) on this computer.
     pub fn is_vault(&self) -> bool {
         matches!(self.prefs.server, ServerChoice::Vault { .. })

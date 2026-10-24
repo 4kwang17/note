@@ -2,7 +2,7 @@
 
 Optional local server for the Notes app: it reads pages aloud (🔊) in Blue Archive characters' voices (about 90,
 including Arona), a dedicated Arona model or KonoSuba's Megumin, in natural English, and turns speech into text for
-dictation (🎤, Whisper). Notes starts it when it's needed and stops it when Notes quits. It's the only voice Notes reads
+dictation (🎤, Whisper). Notes starts it in the background when it opens and stops it when Notes quits. It's the only voice Notes reads
 with (Arona unless another is chosen): its voices load for about 45 seconds after it starts, and reading waits for them.
 
 How it works: the character models only speak Japanese, so they are not used to read lessons directly.

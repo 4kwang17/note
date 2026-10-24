@@ -434,6 +434,14 @@ impl Voice {
         );
     }
 
+    /// Starts the voice program in the background when it's set up (Notes calls this as it
+    /// opens), so its voices have loaded by the time something is read.
+    pub fn warm_up(st: &mut State) {
+        if server_command().is_some() && st.voice.server.engine.is_none() {
+            Voice::check(st, true);
+        }
+    }
+
     /// Starts the voice program as Notes' child, talked to over its stdin and stdout; it then
     /// loads its models (about 30 s).
     fn start_engine() -> Result<Arc<Engine>, String> {

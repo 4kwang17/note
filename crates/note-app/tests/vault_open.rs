@@ -55,6 +55,33 @@ fn opens_the_vault_in_the_background() {
     st.shutdown();
     assert!(st.embedded.is_none());
 
+    // A first run opens the default vault (NOTE/ in the Notes folder; NOTES_VAULT here),
+    // making it, instead of showing the start screen; after a vault was used, it doesn't.
+    let default = docs.path().join("NOTE");
+    // SAFETY: as above.
+    unsafe { std::env::set_var("NOTES_VAULT", &default) };
+    let mut st = State::new(egui::Context::default(), Prefs::default());
+    st.boot();
+    assert!(matches!(st.phase, Phase::Welcome(_)));
+    st.open_default_vault();
+    assert!(matches!(&st.phase, Phase::Opening(name) if name == "NOTE"));
+    assert!(default.is_dir());
+    let start = Instant::now();
+    while !st.tree_loaded {
+        for job in st.net.drain() {
+            job(&mut st);
+        }
+        std::thread::sleep(Duration::from_millis(15));
+        assert!(start.elapsed() < Duration::from_secs(30), "timed out waiting for the default vault");
+    }
+    assert_eq!(st.vault_path(), Some(default.clone()));
+    st.shutdown();
+    let mut st = State::new(egui::Context::default(), Prefs { recent_vaults: vec![vault.to_string_lossy().into_owned()], ..Default::default() });
+    st.boot();
+    st.open_default_vault();
+    assert!(matches!(st.phase, Phase::Welcome(_)), "not after a vault was used");
+    st.shutdown();
+
     // What the window shows meanwhile (started on the start screen, so nothing replaces it).
     Prefs::default().save();
     let mut h = Harness::builder().with_size([1000.0, 640.0]).with_theme(egui::Theme::Light).build_eframe(|cc| NotesApp::new(cc));
