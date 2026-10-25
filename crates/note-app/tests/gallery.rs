@@ -1,6 +1,7 @@
-//! The gallery after Health: the pictures and videos in the GALLERY folder as tiles, filtered
-//! by kind, picking up files added to the folder; a picture opens large and ← / → step
-//! through them; files renamed from a tile's menu or the large view: `cargo test -p note-app --test gallery -- --nocapture` (screenshots go to
+//! The gallery after Health: the pictures and videos in the vault's .gallery folder as tiles,
+//! filtered by kind, picking up files added to the folder; a picture opens large and ← / →
+//! step through them; files renamed from a tile's menu or the large view; another vault has
+//! its own gallery, and a server none: `cargo test -p note-app --test gallery -- --nocapture` (screenshots go to
 //! target/tmp/screens; NOTES_SCREENS=dir overrides).
 
 use std::io::Cursor;
@@ -14,6 +15,7 @@ use note_app::NotesApp;
 use note_app::app::{Route, State};
 use note_app::ui::gallery::Kind;
 use note_core::api::{AuthResponse, Me, SignupRequest};
+use note_core::vault::GALLERY_DIR;
 
 fn wait(h: &mut Harness<'_, NotesApp>, what: &str, cond: impl Fn(&State) -> bool) {
     let start = Instant::now();
@@ -57,32 +59,26 @@ fn names(st: &State) -> Vec<String> {
 }
 
 #[test]
-fn the_gallery_shows_the_gallery_folder() {
+fn the_gallery_shows_the_vaults_gallery_folder() {
     let home = tempfile::tempdir().unwrap();
-    let gallery = tempfile::tempdir().unwrap();
+    let vaults = tempfile::tempdir().unwrap();
     // SAFETY: the only test in this binary.
-    unsafe {
-        std::env::set_var("NOTES_HOME", home.path());
-        std::env::set_var("NOTES_GALLERY", gallery.path());
-    }
-    put(gallery.path(), "sunset.png", &picture(320, 180, [250, 140, 60], [120, 40, 140]), 300);
-    put(gallery.path(), "Garden/tulips.png", &picture(160, 240, [230, 70, 110], [250, 220, 90]), 200);
-    put(gallery.path(), "clip.mp4", b"\0\0\0\x18ftypmp42", 100);
-    put(gallery.path(), "notes.txt", b"not a picture", 50);
+    unsafe { std::env::set_var("NOTES_HOME", home.path()) };
+    let vault = vaults.path().join("Notes");
+    let gallery = vault.join(GALLERY_DIR);
+    put(&vault, "Trips.md", b"# Trips\n\nKyoto in spring.\n", 400);
+    put(&gallery, "sunset.png", &picture(320, 180, [250, 140, 60], [120, 40, 140]), 300);
+    put(&gallery, "Garden/tulips.png", &picture(160, 240, [230, 70, 110], [250, 220, 90]), 200);
+    put(&gallery, "clip.mp4", b"\0\0\0\x18ftypmp42", 100);
+    put(&gallery, "notes.txt", b"not a picture", 50);
+    put(&gallery, "Garden/About.md", b"Not a page either.\n", 50);
 
     let mut h = Harness::builder().with_size([1200.0, 760.0]).with_theme(egui::Theme::Light).build_eframe(|cc| NotesApp::new(cc));
-    {
-        let st = &mut h.state_mut().state;
-        st.prefs.local_port = 0;
-        st.start_local().unwrap();
-        let api = st.net.api.clone();
-        let req = SignupRequest { email: "gallery@example.com".into(), password: "correct horse".into(), name: "Gallery".into() };
-        let auth: AuthResponse = st.net.rt.block_on(api.post("/api/auth/signup", &req)).unwrap();
-        api.set_token(Some(auth.token));
-        let me: Me = st.net.rt.block_on(api.get("/api/me")).unwrap();
-        st.signed_in(me);
-    }
-    wait(&mut h, "the tree", |st| st.tree_loaded);
+    h.state_mut().state.open_vault(vault.clone()).expect("vault");
+    wait(&mut h, "the tree", |st| st.tree_loaded && st.pages.values().any(|p| p.title == "Trips"));
+    // The gallery's folder holds no pages.
+    let titles: Vec<String> = h.state().state.pages.values().map(|p| p.title.clone()).collect();
+    assert!(!titles.iter().any(|t| [".gallery", "gallery", "Garden", "About"].contains(&t.as_str())), "{titles:?}");
 
     // Gallery is in the sidebar after Health.
     let (health, entry, settings) = (h.get_by_label("Health").rect(), h.get_by_label("Gallery").rect(), h.get_by_label("Settings").rect());
@@ -98,7 +94,7 @@ fn the_gallery_shows_the_gallery_folder() {
     }
 
     // A picture put in the folder shows up while the gallery is open.
-    put(gallery.path(), "fern.png", &picture(200, 200, [40, 120, 70], [180, 220, 120]), 0);
+    put(&gallery, "fern.png", &picture(200, 200, [40, 120, 70], [180, 220, 120]), 0);
     wait(&mut h, "the new picture", |st| names(st).first().is_some_and(|n| n == "fern.png"));
     h.run_steps(10);
     shot(&mut h, "gallery");
@@ -113,7 +109,7 @@ fn the_gallery_shows_the_gallery_folder() {
     // A picture opens large; ← and → step through the pictures (newest first), Esc closes.
     h.get_by_label("Garden/tulips.png").click();
     h.run_steps(5);
-    let path = |name: &str| gallery.path().join(name);
+    let path = |name: &str| gallery.join(name);
     assert_eq!(h.state().state.ui.gallery.viewing(), Some(path("Garden/tulips.png").as_path()));
     shot(&mut h, "gallery-viewer");
     h.key_press(Key::ArrowRight);
@@ -181,5 +177,32 @@ fn the_gallery_shows_the_gallery_folder() {
     // A picture taken out of the folder goes from the gallery.
     std::fs::remove_file(path("sunset.png")).unwrap();
     wait(&mut h, "the picture gone", |st| !names(st).contains(&"sunset.png".to_owned()));
+
+    // Another vault has a gallery of its own.
+    let other = vaults.path().join("Work");
+    put(&other.join(GALLERY_DIR), "chart.png", &picture(240, 160, [60, 90, 200], [200, 230, 250]), 10);
+    h.state_mut().state.open_vault(other.clone()).expect("the other vault");
+    wait(&mut h, "the other tree", |st| st.tree_loaded && st.vault_path().as_deref() == Some(other.as_path()));
+    h.get_by_label("Gallery").click();
+    wait(&mut h, "the other gallery", |st| st.route == Route::Gallery && st.ui.gallery.is_loaded());
+    assert_eq!(names(&h.state().state), ["chart.png"]);
+    assert!(path("leaf.png").exists(), "the first vault's gallery is left as it was");
+
+    // A server's notes have no gallery.
+    {
+        let st = &mut h.state_mut().state;
+        st.close_vault();
+        st.prefs.local_port = 0;
+        st.start_local().unwrap();
+        let api = st.net.api.clone();
+        let req = SignupRequest { email: "ann@example.com".into(), password: "correct horse".into(), name: "Ann".into() };
+        let auth: AuthResponse = st.net.rt.block_on(api.post("/api/auth/signup", &req)).unwrap();
+        api.set_token(Some(auth.token));
+        let me: Me = st.net.rt.block_on(api.get("/api/me")).unwrap();
+        st.signed_in(me);
+    }
+    wait(&mut h, "the server's tree", |st| st.tree_loaded && !st.is_vault());
+    h.get_by_label("Health");
+    assert!(h.query_by_label("Gallery").is_none(), "no Gallery in the sidebar");
     h.state_mut().state.shutdown();
 }

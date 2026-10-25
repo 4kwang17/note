@@ -3,6 +3,7 @@
 //! Each page is `Title.md`; its sub-pages sit in the folder `Title/` beside it. A page with
 //! sub-pages and no text of its own may be just the folder. Uploads go to `assets/`, the
 //! calendar to `Calendar.md` and the health logs to `Health/`, as an export writes them.
+//! `.gallery/` holds the vault's pictures and videos for the app's Gallery, not pages.
 //! The files are what counts: other apps may change them, and the app reads them back
 //! (with [`crate::import::plan_import`] in vault mode).
 //!
@@ -30,6 +31,10 @@ pub const TRASH_DIR: &str = ".trash";
 pub const ASSETS_DIR: &str = "assets";
 /// The health logs, as an export writes them.
 pub const HEALTH_DIR: &str = "Health";
+/// The pictures and videos the app's Gallery shows: hidden like the app's other folders, so
+/// it's never read into the workspace and no page's file (never named with a leading dot)
+/// can take its name.
+pub const GALLERY_DIR: &str = ".gallery";
 pub const CALENDAR_META: &str = ".notes/calendar.json";
 pub const HEALTH_META: &str = ".notes/health.json";
 pub const FOODS_META: &str = ".notes/foods.json";
@@ -375,6 +380,7 @@ mod tests {
             tp(4, None, "Calendar", "a1", None),
             tp(5, None, "a/b: c?", "a2", None),
             tp(6, None, "", "a3", None),
+            tp(7, None, "Gallery", "a4", None),
         ];
         let l = layout(&pages);
         assert_eq!(l[&id(1)], "Trips");
@@ -383,6 +389,7 @@ mod tests {
         assert_eq!(l[&id(4)], "Calendar (2)", "the calendar's name is taken at the root");
         assert_eq!(l[&id(5)], "ab c");
         assert_eq!(l[&id(6)], "Untitled");
+        assert_eq!(l[&id(7)], "Gallery", "the gallery's folder (`.gallery`) doesn't take the name");
     }
 
     #[test]

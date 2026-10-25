@@ -40,7 +40,7 @@ Rust로만 만든 Mac용 데스크톱 앱입니다.
 - **검색.** ⌘K를 누르면 페이지 제목과 본문을 검색합니다. 한국어도 일부 글자만으로 찾을 수 있습니다.
 - **캘린더.** 월간·주간 보기에서 일정을 추가하고, 페이지와 연결하고, 다른 날로 끌어 옮길 수 있습니다. 날마다 데일리 노트를 쓸 수 있습니다.
 - **건강 기록.** 수면, 식사, 운동을 기록하고 7일·30일 그래프로 볼 수 있습니다. 식사는 한국어와 영어로 검색되는 음식 목록에서 고릅니다.
-- **사진과 동영상 모아 보기.** **Gallery**(갤러리)는 `GALLERY` 폴더(Notes 앱 옆에 있으며 **Open folder**(폴더 열기)로 열 수 있습니다)에 있는 사진과 동영상을 최신순 타일로 보여 주고, 파일을 넣거나 빼면 바로 반영합니다. 사진을 클릭하면 크게 보이고(← →로 넘김), 동영상은 컴퓨터의 동영상 플레이어로 열립니다. 파일 이름을 바꾸려면 타일을 오른쪽 클릭해 **Rename**(이름 바꾸기)을 고르거나, 크게 본 사진에서 **Rename**(또는 F2)을 누르고 새 이름을 입력한 뒤 Enter를 누르세요(Esc는 취소). 확장자는 그대로 유지됩니다.
+- **사진과 동영상 모아 보기.** **Gallery**(갤러리)는 볼트의 숨김 폴더 `.gallery`(볼트마다 따로 있으며 **Open folder**(폴더 열기)로 열 수 있습니다)에 있는 사진과 동영상을 최신순 타일로 보여 주고, 파일을 넣거나 빼면 바로 반영합니다. 사진을 클릭하면 크게 보이고(← →로 넘김), 동영상은 컴퓨터의 동영상 플레이어로 열립니다. 파일 이름을 바꾸려면 타일을 오른쪽 클릭해 **Rename**(이름 바꾸기)을 고르거나, 크게 본 사진에서 **Rename**(또는 F2)을 누르고 새 이름을 입력한 뒤 Enter를 누르세요(Esc는 취소). 확장자는 그대로 유지됩니다. 갤러리는 노트가 볼트일 때 나타납니다.
 - **함께 작업.** 볼트 폴더를 여러 컴퓨터에 동기화하거나, Notes 서버를 써서 같은 페이지를 동시에 편집하고 서로의 커서를 볼 수 있습니다.
 - **AI에게 묻기.** 열린 페이지에 대해 Claude나 Gemini에게 묻고, 선택한 글을 다시 쓰게 하고, (켜면) 자동 완성과 이어 쓰기도 받을 수 있습니다. 내 API 키를 씁니다.
 - **노트 가져오기와 내보내기.** Notion, Obsidian, Markdown, HTML, CSV, 캘린더(`.ics`) 파일과 스터디 사이트의 강의·퀴즈를 가져올 수 있습니다. 페이지나 전체를 Markdown으로 내보낼 수 있습니다.
@@ -96,7 +96,7 @@ Rust로만 만든 Mac용 데스크톱 앱입니다.
 
 ### 🚀 처음 실행할 때
 
-처음에는 Notes 앱 옆의 `NOTE` 폴더를 볼트(Markdown 파일 폴더, 없으면 만들어집니다)로 엽니다. 갤러리가 그 옆의 `GALLERY` 폴더를 쓰는 것과 같습니다. 노트를 다른 곳에 두려면 사이드바 맨 위의 볼트 이름 → **Close vault**(볼트 닫기)를 누른 뒤 고릅니다.
+처음에는 Notes 앱 옆의 `NOTE` 폴더를 볼트(Markdown 파일 폴더, 없으면 만들어집니다)로 엽니다. 갤러리의 사진과 동영상은 `NOTE/.gallery`에 둡니다. 노트를 다른 곳에 두려면 사이드바 맨 위의 볼트 이름 → **Close vault**(볼트 닫기)를 누른 뒤 고릅니다.
 
 - **Open a folder as a vault**(폴더를 볼트로 열기): Obsidian 볼트 같은 Markdown 노트 폴더나 빈 폴더를 고릅니다. 안의 노트가 페이지로 나타나며, 페이지를 고치기 전까지는 파일을 다시 쓰지 않습니다.
 - **Create a new vault**(새 볼트 만들기): 이름을 정합니다(다른 곳을 고르지 않으면 문서 폴더에 만들어집니다). 짧은 *Getting started* 페이지로 시작합니다.
@@ -119,7 +119,7 @@ Rust로만 만든 Mac용 데스크톱 앱입니다.
 - **블록 옮기기:** 블록 왼쪽 손잡이를 끌거나 ⇧⌘↑ / ⇧⌘↓를 누릅니다. 선택한 블록은 그중 아무 블록의 손잡이를 끌거나 블록 자체를 끌어 한꺼번에 옮길 수 있습니다.
 - **페이지 복사:** 하위 페이지 블록을 붙여넣거나 복제(⌘D)하면 그 페이지가 하위 페이지와 파일까지 함께 복사됩니다. 나중에 원본을 지워도 복사본은 그대로 남습니다.
 - **끌어서 페이지 옮기기:** 사이드바의 페이지를 열린 페이지로 끌어 놓으면 놓은 자리에 하위 페이지로 들어갑니다. 페이지 안의 하위 페이지 블록을 ⋮⋮ 손잡이로 끌어 **Private**(개인) 제목에 놓으면 맨 위 단계로, 사이드바의 다른 페이지에 놓으면 그 안으로 옮겨집니다.
-- **PDF, 스프레드시트, 슬라이드 열기:** 페이지에서 클릭하면 [PdfCraft](https://github.com/storytold/pdfcraft), [GridCraft](https://github.com/storytold/gridcraft), [DeckCraft](https://github.com/storytold/deckcraft)에서 열립니다(Notion에서 가져온 PDF도). 거기서 저장하면 파일이 페이지에 다시 들어갑니다. 블록의 ⤓ 버튼은 대신 내려받습니다. 처음에는 Notes가 프로그램을 Notes 옆의 `programs` 폴더에 내려받을지 묻습니다(Program Files에는 설치하지 않습니다). **Settings → Files**(파일)에서 내려받기, 업데이트, 직접 고르기를 할 수 있습니다.
+- **PDF, 스프레드시트, 슬라이드 열기:** 페이지에서 클릭하면 [PdfCraft](https://github.com/storytold/pdfcraft), [GridCraft](https://github.com/storytold/gridcraft), [DeckCraft](https://github.com/storytold/deckcraft)에서 열립니다(Notion에서 가져온 PDF도). 거기서 저장하면 파일이 페이지에 다시 들어갑니다. 블록의 ⤓ 버튼은 대신 내려받습니다. 처음에는 Notes가 프로그램을 Notes 옆의 `programs` 폴더에 내려받을지 묻습니다(Program Files나 응용 프로그램 폴더에는 설치하지 않습니다). **Settings → Files**(파일)에서 내려받기, 업데이트, 직접 고르기를 할 수 있습니다.
 - **실행 취소:** ⌘Z(Windows에서는 Ctrl+Z)는 다른 사람이 함께 편집하고 있어도 내가 한 변경만 되돌립니다. 하위 페이지 블록 삭제를 되돌리면 그 페이지도 휴지통(**Trash**)에서 돌아옵니다.
 - **데일리 노트:** **Calendar**(캘린더)에서 날짜를 누르고 **Create daily note**를 누릅니다.
 - **다른 볼트:** 사이드바 맨 위의 볼트 이름을 누르면 최근 볼트로 바꾸거나, 다른 볼트를 열거나, **Close vault**(볼트 닫기)를 할 수 있습니다.
@@ -144,6 +144,7 @@ Rust로만 만든 Mac용 데스크톱 앱입니다.
 ├── assets/               Notes에서 넣은 사진과 파일
 ├── Calendar.md           캘린더(월별)
 ├── Health/               Sleep.md, Diet.md, Workouts.md(표)
+├── .gallery/             갤러리의 사진과 동영상(페이지가 아님)
 ├── .notes/               Markdown에 담을 수 없는 정보(볼트와 함께 두세요)
 └── .trash/               휴지통에 있는 페이지
 ```
@@ -166,12 +167,6 @@ Rust로만 만든 Mac용 데스크톱 앱입니다.
   4. 상대방은 Notes를 열고 **Connect to a server**를 고른 뒤 링크를 붙여넣습니다.
 
   다른 사람이 접속하려면 내 Mac이 켜져 있고 Notes가 실행 중이어야 합니다.
-
-  **바로 실행:** Notes를 직접 빌드했다면 2단계를 명령 하나로 할 수 있습니다. 터미널의 `note` 폴더에서 다음을 실행합니다.
-  ```bash
-  scripts/wifi.sh
-  ```
-  네트워크 공유를 켠 채로 Notes를 열고, 다른 사람이 입력할 주소(예: `http://192.168.0.10:7878`)를 보여 줍니다. 공유는 **Settings → Server**에서 다시 끌 수 있습니다.
 - **항상 켜져 있는 서버로.** 개발 경험이 있는 사람이 서버를 설치하고([서버 운영하기](#server) 참고), 모두 그 주소로 접속합니다.
 
 서버에서는 페이지 하나만 공유할 수도 있습니다. 그 페이지를 열고 **Share**(공유)를 누른 뒤 상대의 이메일을 입력합니다. 상대가 같은 서버에 그 이메일로 로그인하면 *Shared with me*(나와 공유됨)에 페이지가 나타납니다. 페이지를 공유하면 그 안의 하위 페이지도 함께 공유됩니다.
@@ -296,7 +291,6 @@ Obsidian 볼트나 Markdown 노트 폴더를 계속 쓰려면 그냥 볼트로 �
 cargo run --release -p note-app        # 데스크톱 앱(실행 파일 이름: notes)
 cargo run --release -p note-server     # 단독 서버
 scripts/bundle-macos.sh                # target/release/bundle/Notes.app 과 note-server
-scripts/wifi.sh                        # 앱이 연 서버를 로컬 네트워크에 공개해 실행(notes --wifi)
 ```
 
 Windows의 릴리스 빌드는 콘솔 창 없이 실행되며(`windows_subsystem`) 앱 아이콘이 들어갑니다(`build.rs`).
@@ -319,7 +313,6 @@ crates/
                 화면(ui/), Claude·Gemini에게 묻기(ai.rs), 첨부 파일을 다른 프로그램으로 열기(open_with.rs)
 scripts/
   bundle-macos.sh   Notes.app(아이콘은 앱이 직접 그림)과 note-server 빌드
-  wifi.sh           앱이 연 서버를 로컬 네트워크에 공개해 실행
 ```
 
 <a name="how-it-works"></a>
@@ -331,9 +324,9 @@ scripts/
 - **실시간 동기화.** 세션마다 WebSocket 하나를 씁니다. 페이지를 구독할 때 상태 벡터를 교환해 서로 없는 부분만 보내고, 이후 편집은 Yjs 업데이트로 전달됩니다. 서버는 열린 페이지를 메모리에 두고 1초마다 저장하며, 검색용 텍스트와 `[[링크]]` 행을 여기서 만듭니다. 같은 소켓으로 오는 변경 알림("pages changed", "calendar changed"…)이 사이드바와 화면을 최신으로 유지합니다. 오프라인에서 한 편집은 연결이 돌아오면 전송됩니다.
 - **접근 권한.** 누가 어떤 페이지를 보고, 편집하고, 공유할 수 있는지에 대한 규칙은 `note_core::tree`에 있습니다. 서버는 모든 요청과 구독에 이 규칙을 적용하고, 공유가 바뀌면 열린 페이지를 즉시 다시 검사합니다.
 - **AI**(`note-app/src/ai.rs`)는 note-server를 거치지 않고 앱이 직접 제공자를 부릅니다. Claude는 Messages API를 HTTP로 부르고(Rust용 공식 SDK가 없습니다), Sonnet 요청은 `fallbacks: "default"`를 써서 안전 장치가 거절한 요청을 Anthropic이 권하는 대체 모델이 답하게 합니다. Gemini는 `generateContent`를 부릅니다. 키는 환경 변수나 `.env` 파일(앱 데이터 폴더, 작업 폴더, 실행 파일 폴더와 그 위 폴더들)에서 읽습니다. `ANTHROPIC_BASE_URL`과 `GEMINI_BASE_URL`로 호출할 주소를 바꿀 수 있어, `tests/ai_screens.rs`는 대역 서버를 씁니다. 사용량과 설정은 앱 환경설정에 남지만 키는 남지 않습니다.
-- **첨부 파일 열기**(`note-app/src/open_with.rs`, **Settings → Files**): 페이지의 PDF, 스프레드시트, 슬라이드는 PdfCraft, GridCraft, DeckCraft에서 열립니다. 프로그램은 Settings에서 고른 것이거나, Notes가 Notes 폴더의 `programs/`(실행 파일 옆, 빌드라면 `target/` 위의 프로젝트; `NOTES_PROGRAMS`로 바꿀 수 있음)에 내려받은 것입니다. 내려받기는 최신 릴리스의 Windows portable zip을 `SHA256SUMS.txt`로 확인한 뒤, 기존 사본 옆에 풀고 바꿔 넣습니다(`tests/open_files.rs`는 `NOTES_RELEASES_URL`로 대역 서버를 씁니다). 다른 OS에서는 릴리스 페이지가 열립니다. 앱은 파일을 `<NOTES_HOME>/open/<id>/`에 내려받아 그 프로그램으로 열고, 사본을 지켜보다가 저장이 끝나면 `PUT /api/assets/{id}`로 돌려보냅니다. 이 요청은 파일의 id와 이름을 유지하며, 그 페이지의 편집 권한이 필요합니다. 볼트에서는 볼트의 파일 자체가 바뀝니다.
+- **첨부 파일 열기**(`note-app/src/open_with.rs`, **Settings → Files**): 페이지의 PDF, 스프레드시트, 슬라이드는 PdfCraft, GridCraft, DeckCraft에서 열립니다. 프로그램은 Settings에서 고른 것이거나, Notes가 Notes 폴더의 `programs/`(실행 파일 옆, Mac에서는 `Notes.app` 옆, 빌드라면 `target/` 위의 프로젝트; `NOTES_PROGRAMS`로 바꿀 수 있음)에 내려받은 것입니다. 내려받기는 그 컴퓨터용 최신 릴리스 빌드를 `SHA256SUMS.txt`로 확인한 뒤, 기존 사본 옆에 풀고 바꿔 넣습니다(`tests/open_files.rs`는 `NOTES_RELEASES_URL`로 대역 서버를 씁니다). Windows에서는 portable zip, Mac에서는 universal `.dmg`를 `hdiutil`로 (Finder에 보이지 않게) 마운트해 그 안의 `PdfCraft.app`을 서명이 유지되도록 `ditto`로 복사하고, `Contents/MacOS/`에서 실행합니다. 다른 OS에서는 릴리스 페이지가 열립니다. Settings에서 Mac 앱을 고르면 그 안의 프로그램을 실행합니다. 앱은 파일을 `<NOTES_HOME>/open/<id>/`에 내려받아 그 프로그램으로 열고, 사본을 지켜보다가 저장이 끝나면 `PUT /api/assets/{id}`로 돌려보냅니다. 이 요청은 파일의 id와 이름을 유지하며, 그 페이지의 편집 권한이 필요합니다. 볼트에서는 볼트의 파일 자체가 바뀝니다.
 - **Notion 데이터베이스**는 데이터베이스의 `_all.csv`(모든 행)에서 만든 `.xlsx` 파일(`note_core::import::xlsx`: 시트 하나, 머리글 행은 굵게 고정, 숫자는 숫자로, 행 페이지 링크는 이름으로)과, 하위 페이지인 행 페이지들이 됩니다.
-- **갤러리**(`note-app/src/ui/gallery.rs`): 앱이 Notes 폴더의 `GALLERY/`(`programs/`와 같은 곳, `NOTES_GALLERY`로 바꿀 수 있음)와 그 안의 폴더를, 화면이 열릴 때와 열려 있는 동안 2초마다 UI 스레드 밖에서 읽습니다. 사진은 확장자로, 동영상은 `note_core::api::is_video_name`으로 구분합니다. 화면에 보이는 타일만 그리므로 그 사진만 읽고, 바뀐 파일은 다시 읽습니다. 동영상은 시스템 기본 앱으로 엽니다. 이름 바꾸기(`gallery::rename`)는 확장자를 유지한 채 같은 폴더에서 파일 이름을 바꾸며, 파일을 숨기게 되는 이름(점으로 시작), Windows가 허용하지 않는 문자가 든 이름, 다른 파일과 겹치는 이름은 거부합니다. 이름을 바꾸기 전에 시작된 폴더 읽기 결과는 버립니다. 서버는 거치지 않습니다.
+- **갤러리**(`note-app/src/ui/gallery.rs`): 앱이 볼트의 `.gallery/`(`State::gallery_dir`, 그래서 볼트마다 따로 있고 서버 모드에는 갤러리가 없음)와 그 안의 폴더를, 화면이 열릴 때와 열려 있는 동안 2초마다 UI 스레드 밖에서 읽습니다. 사진은 확장자로, 동영상은 `note_core::api::is_video_name`으로 구분합니다. 화면에 보이는 타일만 그리므로 그 사진만 읽고, 바뀐 파일은 다시 읽습니다. 동영상은 시스템 기본 앱으로 엽니다. 이름 바꾸기(`gallery::rename`)는 확장자를 유지한 채 같은 폴더에서 파일 이름을 바꾸며, 파일을 숨기게 되는 이름(점으로 시작), Windows가 허용하지 않는 문자가 든 이름, 다른 파일과 겹치는 이름은 거부합니다. 이름을 바꾸기 전에 시작된 폴더 읽기 결과는 버립니다. 서버는 거치지 않습니다. `.gallery/`는 점으로 시작하는 폴더라 볼트를 읽을 때 `.notes/`처럼 건너뛰고(지켜볼 때도) 그 안의 것은 페이지가 되지 않으며, 페이지 파일 이름은 점으로 시작하지 않으므로 이름이 겹치지 않습니다.
 - **가져오기**(`note_core::import`)는 올라온 파일을 데이터베이스에 손대지 않고 계획(페이지, 첨부 파일, 일정, 건강 기록, 경고)으로 바꿉니다. 그다음 서버(`import_api.rs`)가 이 계획을 트랜잭션 하나로 기록하며, 이미 있는 일정과 건강 기록은 건너뜁니다. 스터디 사이트의 `content/`는 따로 계획을 세웁니다(`import/study.rs`). 앱은 `content/`와 거기 쓰인 슬라이드만 읽고, 서버가 SVG를 저장하지 않으므로 사이트의 인라인 SVG 도표를 먼저 PNG로 그립니다(resvg). 소리 내어 읽기와 받아쓰기(`voice.rs`, `ui/voice.rs`)는 Notes의 음성 서버(Notes 폴더의 `voice/server.py`, 설치는 `voice/README.md`, Notes가 8765 포트에 `--exit-with-parent`로 켬. 스터디 사이트의 `serve.py`도 `/voice/*`를 이 서버로 넘기고 꺼져 있으면 켬)를 씁니다. 문장마다 `GET /tts`로 음성을 받아 두 문장 앞서 가져와 rodio로 재생하고, 녹음한 WAV는 `POST /stt`(`voice/stt.py`의 Whisper)로 보냅니다. `NOTES_VOICE_URL`로 다른 주소를 쓸 수 있으며 테스트의 대역 서버도 이렇게 씁니다. 퀴즈 블록은 문제 하나를 사이트의 형식 그대로 담고(`note_core::quiz`가 읽고 채점), Markdown에는 ```` ```quiz ```` 펜스로 씁니다.
 
 <a name="vault-internals"></a>

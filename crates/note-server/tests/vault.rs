@@ -284,6 +284,27 @@ async fn opening_a_folder_of_notes() {
 }
 
 #[tokio::test]
+async fn the_gallery_folder_is_not_pages() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir_all(root.join(".gallery/Garden")).unwrap();
+    std::fs::write(root.join("Home.md"), "Hello\n").unwrap();
+    std::fs::write(root.join(".gallery/sunset.png"), PNG).unwrap();
+    std::fs::write(root.join(".gallery/Garden/About.md"), "Tulips.\n").unwrap();
+
+    let v = open(root).await;
+    v.sync().await;
+    let titles: Vec<String> = v.user.tree(v.user.ws).await.pages.into_iter().map(|p| p.title).collect();
+    assert_eq!(titles, ["Home"], "the gallery's pictures and notes are left to the gallery");
+    // A page named after it keeps its name: its sub-pages' folder isn't the gallery's.
+    let gallery = v.user.page("Gallery").await;
+    v.sub_page(gallery, "Favourites").await;
+    v.sync().await;
+    assert!(v.exists("Gallery.md") && v.exists("Gallery/Favourites.md"));
+    assert!(!v.exists(".gallery/Favourites.md") && v.exists(".gallery/sunset.png") && v.exists(".gallery/Garden/About.md"));
+}
+
+#[tokio::test]
 async fn calendar_and_health_logs() {
     let dir = tempfile::tempdir().unwrap();
     let v = open(dir.path()).await;

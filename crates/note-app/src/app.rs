@@ -270,6 +270,12 @@ impl State {
         }
     }
 
+    /// The pictures and videos the Gallery shows: the vault's `.gallery` folder, so each vault
+    /// has its own. Only a vault has one.
+    pub fn gallery_dir(&self) -> Option<std::path::PathBuf> {
+        self.vault_path().map(|v| v.join(note_core::vault::GALLERY_DIR))
+    }
+
     /// Opens a folder as the vault (making it if needed): starts the server keeping it inside
     /// the app (no port, no network), and signs in as its owner. Leaves the notes open before. A vault opened
     /// before answers from its cache at once and is read behind it; a new one is read in full first, so the

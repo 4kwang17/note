@@ -72,7 +72,6 @@ Sync your vault between computers, or connect to a Notes server to edit the same
 | Learn the basics | [Everyday use](docs/README.en.md#everyday) | [기본 사용법](docs/README.ko.md#everyday) | [基本的な使い方](docs/README.ja.md#everyday) |
 | Know where my notes are, and use them on several computers | [Your files](docs/README.en.md#files) | [노트 파일](docs/README.ko.md#files) | [ノートのファイル](docs/README.ja.md#files) |
 | Share notes with other people | [Working together](docs/README.en.md#together) | [함께 쓰기](docs/README.ko.md#together) | [共同作業](docs/README.ja.md#together) |
-| Write together live on our Wi-Fi, in one command | [`scripts/wifi.sh`](docs/README.en.md#together) | [`scripts/wifi.sh`](docs/README.ko.md#together) | [`scripts/wifi.sh`](docs/README.ja.md#together) |
 | Ask AI about my notes, or have it help me write | [Asking AI](docs/README.en.md#ai) | [AI에게 묻기](docs/README.ko.md#ai) | [AI に聞く](docs/README.ja.md#ai) |
 | Move my notes from Notion | [Import](docs/README.en.md#import) | [가져오기](docs/README.ko.md#import) | [取り込み](docs/README.ja.md#import) |
 | Build it, run a server, or change the code | [For developers](docs/README.en.md#developers) | [개발자](docs/README.ko.md#developers) | [開発者](docs/README.ja.md#developers) |
@@ -83,7 +82,6 @@ Sync your vault between computers, or connect to a Notes server to edit the same
 git clone https://github.com/4kwang17/note.git && cd note
 cargo run --release -p note-app      # run the app
 scripts/bundle-macos.sh              # or build Notes.app into target/release/bundle/
-scripts/wifi.sh                      # host a server for others on your Wi-Fi
 ```
 
 Needs Rust 1.95 or later. See the [developer guide](docs/README.en.md#developers) for the server, tests and how it all fits together.

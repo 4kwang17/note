@@ -3,14 +3,12 @@
 /data
 *.sqlite3
 *.sqlite3-*
-# The default vault (NOTE/ in the Notes folder): kept empty in git, its notes ignored.
+# The default vault (NOTE/ in the Notes folder, with the Gallery's pictures and videos in
+# NOTE/.gallery/): kept empty in git, its notes ignored.
 /NOTE/*
 !/NOTE/.gitkeep
 # Programs Notes downloads to open attached files (PdfCraft, GridCraft, DeckCraft).
 /programs/
-# Pictures and videos the Gallery shows (GALLERY/ in the Notes folder): kept empty in git.
-/GALLERY/*
-!/GALLERY/.gitkeep
 # The voice server's Python, models and outputs (voice/README.md sets them up).
 /voice/.venv/
 /voice/models/

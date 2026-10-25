@@ -241,9 +241,13 @@ pub fn spawn(st: AppState, mut stop: tokio::sync::oneshot::Receiver<()>) -> Opti
     let vault = st.vault.clone()?;
     Some(tokio::spawn(async move {
         let (tx, mut changes) = tokio::sync::mpsc::unbounded_channel::<()>();
+        let root = vault.root.clone();
+        // Changes in the gallery's folder aren't the workspace's.
+        let in_gallery = move |path: &std::path::Path| path.strip_prefix(&root).ok().and_then(|rel| rel.components().next()).is_some_and(|c| c.as_os_str().to_string_lossy().eq_ignore_ascii_case(note_core::vault::GALLERY_DIR));
         let watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
             if let Ok(event) = res
                 && !event.kind.is_access()
+                && !(!event.paths.is_empty() && event.paths.iter().all(|p| in_gallery(p)))
             {
                 let _ = tx.send(());
             }

@@ -6,7 +6,7 @@ use egui_material_icons::icons::*;
 
 use super::parts;
 use crate::app::State;
-use crate::open_with::{Program, programs_dir};
+use crate::open_with::{Program, chosen_program, programs_dir};
 
 pub fn show(ui: &mut Ui, st: &mut State) {
     let p = st.palette;
@@ -21,10 +21,12 @@ pub fn show(ui: &mut Ui, st: &mut State) {
         let chosen = st.prefs.programs.get(program.key()).cloned();
         let found = program.find(chosen.as_deref());
         let installing = st.installing.get(&program).cloned();
-        let about = match (&installing, &found, &chosen) {
+        let unusable = chosen.as_deref().filter(|path| chosen_program(path).is_none());
+        let about = match (&installing, unusable, &found) {
             (Some(progress), ..) => format!("{}. {}", program.kinds(), progress.line()),
-            (None, Some(path), _) => format!("{}. {}", program.kinds(), path.display()),
-            (None, None, Some(path)) => format!("{}. Not found at {path}.", program.kinds()),
+            (None, Some(path), Some(found)) => format!("{}. {path} isn't a program; using {}.", program.kinds(), found.display()),
+            (None, Some(path), None) => format!("{}. {path} isn't a program.", program.kinds()),
+            (None, None, Some(path)) => format!("{}. {}", program.kinds(), path.display()),
             (None, None, None) => format!("{}. Not downloaded yet.", program.kinds()),
         };
         let (mut choose, mut get, mut reset) = (false, false, false);
@@ -43,9 +45,18 @@ pub fn show(ui: &mut Ui, st: &mut State) {
                 get = parts::button(ui, label, true).on_hover_text("The latest version, into the Notes folder").clicked();
             }
         });
-        if choose && let Some(path) = rfd::FileDialog::new().set_title(format!("Where is {}?", program.name())).pick_file() {
-            st.prefs.programs.insert(program.key().to_owned(), path.display().to_string());
-            st.prefs.save();
+        let pick = || {
+            let dialog = rfd::FileDialog::new().set_title(format!("Where is {}?", program.name()));
+            if cfg!(windows) { dialog.add_filter("Programs", &["exe"]) } else { dialog }.pick_file()
+        };
+        if choose && let Some(path) = pick() {
+            let path = path.display().to_string();
+            if chosen_program(&path).is_some() {
+                st.prefs.programs.insert(program.key().to_owned(), path);
+                st.prefs.save();
+            } else {
+                st.error(format!("{path} isn't a program. Choose {} itself.", program.name()));
+            }
         }
         if get {
             st.install_program(program, None);

@@ -1,5 +1,5 @@
-//! The gallery: the pictures and videos in the `GALLERY` folder (in the Notes folder, see
-//! [`crate::open_with::gallery_dir`]) as a grid of tiles, newest first. The folder is read
+//! The gallery: the pictures and videos in the vault's `.gallery` folder (see
+//! [`State::gallery_dir`]; only a vault has one) as a grid of tiles, newest first. The folder is read
 //! again every few seconds while the view is open. A picture opens large (←/→ step through
 //! them, Esc closes); a video opens in the computer's own player (egui can't play one). A file
 //! can be renamed from its tile's menu or from the large view (F2).
@@ -15,8 +15,7 @@ use egui::{Align, Align2, Color32, CornerRadius, Key, Layout, Pos2, Rect, RichTe
 use egui_material_icons::icons::*;
 use note_core::api::is_video_name;
 
-use crate::app::State;
-use crate::open_with::gallery_dir;
+use crate::app::{Route, State};
 use crate::theme::{Palette, bold, font};
 use crate::ui::images::ImageState;
 use crate::ui::sidebar::reveal;
@@ -237,7 +236,11 @@ enum Act {
 }
 
 pub fn show(ui: &mut Ui, st: &mut State) {
-    refresh(st);
+    let Some(dir) = st.gallery_dir() else {
+        st.navigate(Route::Home);
+        return;
+    };
+    refresh(st, &dir);
     ui.ctx().request_repaint_after(RESCAN);
     let p = st.palette;
     widgets::top_bar(ui, st, |ui, st| {
@@ -257,7 +260,7 @@ pub fn show(ui: &mut Ui, st: &mut State) {
             ui.add_space(side);
             ui.vertical(|ui| {
                 ui.set_width(column);
-                content(ui, st, &mut acts);
+                content(ui, st, &dir, &mut acts);
             });
         });
     });
@@ -268,13 +271,13 @@ pub fn show(ui: &mut Ui, st: &mut State) {
 }
 
 /// Reads the folder (off the UI thread) when it's due.
-fn refresh(st: &mut State) {
+fn refresh(st: &mut State, dir: &Path) {
     let g = &mut st.ui.gallery;
     if g.scanning || g.scanned.is_some_and(|t| t.elapsed() < RESCAN) {
         return;
     }
     g.scanning = true;
-    let (dir, renames) = (gallery_dir(), g.renames);
+    let (dir, renames) = (dir.to_owned(), g.renames);
     st.net.spawn(async move { tokio::task::spawn_blocking(move || scan(&dir)).await.unwrap_or_default() }, move |st, items| {
         let g = &mut st.ui.gallery;
         g.scanning = false;
@@ -358,19 +361,18 @@ fn name_field_end(ui: &mut Ui, path: &Path, error: Option<&str>, color: Color32)
     }
 }
 
-fn content(ui: &mut Ui, st: &mut State, acts: &mut Vec<Act>) {
+fn content(ui: &mut Ui, st: &mut State, dir: &Path, acts: &mut Vec<Act>) {
     let p = st.palette;
-    let dir = gallery_dir();
     ui.add_space(28.0);
     ui.horizontal(|ui| {
         ui.label(RichText::new("Gallery").font(bold(28.0)).color(p.text));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if ui.button(format!("{}  Open folder", ICON_FOLDER_OPEN.codepoint)).on_hover_text(dir.display().to_string()).clicked() {
-                acts.push(Act::ShowFolder(dir.clone()));
+                acts.push(Act::ShowFolder(dir.to_owned()));
             }
         });
     });
-    ui.label(RichText::new("Pictures and videos in the GALLERY folder, newest first.").size(13.0).color(p.muted));
+    ui.label(RichText::new("Pictures and videos in the vault's .gallery folder, newest first.").size(13.0).color(p.muted));
     ui.add_space(14.0);
     let g = &st.ui.gallery;
     let count = |f: Filter| g.items.iter().filter(|m| f.keeps(m)).count();
@@ -408,10 +410,10 @@ fn content(ui: &mut Ui, st: &mut State, acts: &mut Vec<Act>) {
                 Filter::Videos => "No videos yet",
             };
             ui.label(RichText::new(what).font(bold(16.0)).color(p.muted));
-            ui.label(RichText::new("Put pictures and videos in the GALLERY folder to see them here.").size(13.0).color(p.muted));
+            ui.label(RichText::new("Put pictures and videos in the vault's .gallery folder (Open folder shows it) to see them here.").size(13.0).color(p.muted));
             ui.add_space(8.0);
             if ui.button("Open the folder").clicked() {
-                acts.push(Act::ShowFolder(dir.clone()));
+                acts.push(Act::ShowFolder(dir.to_owned()));
             }
         });
         return;

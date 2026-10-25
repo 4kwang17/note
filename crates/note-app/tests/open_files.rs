@@ -1,6 +1,7 @@
 //! A PDF attached to a page opens in its program (selected or not), and what's saved there goes back to the
 //! page; with no program, Notes offers to download it into the Notes folder, from a stand-in
-//! for GitHub's releases (nothing leaves the computer): `cargo test -p note-app --test open_files`.
+//! for GitHub's releases (nothing leaves the computer; the portable zip on Windows, the app out
+//! of a disk image on a Mac): `cargo test -p note-app --test open_files`.
 //! Screenshots go to target/tmp/screens (NOTES_SCREENS=dir overrides).
 
 use std::io::{BufRead, BufReader, Write};
@@ -27,6 +28,31 @@ fn portable_zip(key: &str) -> Vec<u8> {
     zip.finish().unwrap().into_inner()
 }
 
+/// A Mac build as the releases have it: a disk image holding `PdfCraft.app` (made once per
+/// program with `hdiutil`, so only on a Mac).
+fn disk_image(key: &str) -> Vec<u8> {
+    static MADE: std::sync::Mutex<Vec<(String, Vec<u8>)>> = std::sync::Mutex::new(Vec::new());
+    let mut made = MADE.lock().unwrap();
+    if let Some((_, data)) = made.iter().find(|(k, _)| k == key) {
+        return data.clone();
+    }
+    let name = Program::ALL.into_iter().find(|p| p.key() == key).unwrap().name();
+    let dir = tempfile::tempdir().unwrap();
+    let macos = dir.path().join(format!("stage/{name}.app/Contents/MacOS"));
+    std::fs::create_dir_all(&macos).unwrap();
+    std::fs::write(macos.join(name), b"not really a program").unwrap();
+    let image = dir.path().join("image.dmg");
+    let status = std::process::Command::new("hdiutil").args(["create", "-quiet", "-fs", "HFS+", "-format", "UDZO", "-volname", name, "-srcfolder"]).arg(dir.path().join("stage")).arg(&image).status().unwrap();
+    assert!(status.success(), "hdiutil create");
+    let data = std::fs::read(&image).unwrap();
+    made.push((key.to_owned(), data.clone()));
+    data
+}
+
+fn sha256(data: &[u8]) -> String {
+    Sha256::digest(data).iter().map(|b| format!("{b:02x}")).collect()
+}
+
 /// Answers like GitHub's latest-release API and its downloads. GridCraft's checksum is wrong.
 fn releases_stand_in() -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -49,15 +75,25 @@ fn releases_stand_in() -> String {
             let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
             let body: Option<Vec<u8>> = match parts.as_slice() {
                 ["repos", "storytold", key, "releases", "latest"] => {
-                    let mut assets: Vec<_> = ["x64", "arm64", "x86"].iter().map(|arch| format!("{key}-0.9.0-windows-{arch}-portable.zip")).chain(["SHA256SUMS.txt".to_owned()]).map(|name| json!({"name": name, "browser_download_url": format!("{base}/files/{key}/{name}")})).collect();
+                    let mut assets: Vec<_> = ["x64", "arm64", "x86"]
+                        .iter()
+                        .map(|arch| format!("{key}-0.9.0-windows-{arch}-portable.zip"))
+                        .chain([format!("{key}-cli-0.9.0-macos-universal.zip"), format!("{key}-0.9.0-macos-universal.dmg"), "SHA256SUMS.txt".to_owned()])
+                        .map(|name| json!({"name": name, "browser_download_url": format!("{base}/files/{key}/{name}")}))
+                        .collect();
                     assets.insert(0, json!({"name": format!("{key}-0.9.0-windows-x64.msi"), "browser_download_url": format!("{base}/files/{key}/setup.msi")}));
                     Some(json!({"tag_name": "v0.9.0", "assets": assets}).to_string().into_bytes())
                 }
                 ["files", key, "SHA256SUMS.txt"] => {
-                    let sum: String = if *key == "gridcraft" { "0".repeat(64) } else { Sha256::digest(portable_zip(key)).iter().map(|b| format!("{b:02x}")).collect() };
-                    Some(["x64", "arm64", "x86"].iter().map(|arch| format!("{sum}  {key}-0.9.0-windows-{arch}-portable.zip\n")).collect::<String>().into_bytes())
+                    let sum = |data: Vec<u8>| if *key == "gridcraft" { "0".repeat(64) } else { sha256(&data) };
+                    let mut sums: String = ["x64", "arm64", "x86"].iter().map(|arch| format!("{}  {key}-0.9.0-windows-{arch}-portable.zip\n", sum(portable_zip(key)))).collect();
+                    if cfg!(target_os = "macos") {
+                        sums.push_str(&format!("{}  {key}-0.9.0-macos-universal.dmg\n", sum(disk_image(key))));
+                    }
+                    Some(sums.into_bytes())
                 }
                 ["files", key, name] if name.ends_with("-portable.zip") => Some(portable_zip(key)),
+                ["files", key, name] if name.ends_with(".dmg") => Some(disk_image(key)),
                 _ => None,
             };
             let _ = match body {
@@ -177,14 +213,21 @@ fn a_pdf_opens_in_its_program_and_saves_come_back() {
     h.run_steps(3);
     assert_eq!(h.query_all_by_label("Choose…").count(), 3, "the Files section shows the three programs");
     shot(&mut h, "settings-files");
-    if cfg!(windows) {
+    if cfg!(any(windows, target_os = "macos")) {
         h.query_all_by_label("Download").next().expect("PdfCraft's Download").click();
         h.run_steps(2);
         assert!(h.state().state.installing.contains_key(&Program::Pdf));
         wait(&mut h, "PdfCraft downloaded", |st| st.installing.is_empty());
         let exe = Program::Pdf.find(None).expect("PdfCraft in the Notes folder");
         assert!(exe.starts_with(&programs), "{}", exe.display());
-        assert!(exe.ends_with("pdfcraft-0.9.0-windows-x64-portable/pdfcraft.exe") || exe.ends_with("pdfcraft-0.9.0-windows-arm64-portable/pdfcraft.exe") || exe.ends_with("pdfcraft.exe"));
+        if cfg!(windows) {
+            assert!(exe.ends_with("pdfcraft-0.9.0-windows-x64-portable/pdfcraft.exe") || exe.ends_with("pdfcraft-0.9.0-windows-arm64-portable/pdfcraft.exe") || exe.ends_with("pdfcraft.exe"));
+        } else {
+            // The app copied out of the disk image, which is unmounted and gone.
+            assert_eq!(exe, programs.join("PdfCraft/PdfCraft.app/Contents/MacOS/PdfCraft"));
+            assert_eq!(std::fs::read(&exe).unwrap(), b"not really a program");
+            assert!(!programs.join("PdfCraft/download.dmg").exists() && !programs.join("PdfCraft/mount").exists());
+        }
         assert!(h.state().state.toasts.iter().any(|t| t.text == "PdfCraft is ready"));
         assert!(h.query_by_label("Update").is_some(), "PdfCraft can be updated now");
         shot(&mut h, "settings-files-downloaded");

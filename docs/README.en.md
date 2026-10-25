@@ -38,7 +38,7 @@ It is a desktop app for the Mac, written entirely in Rust.
 - **Find anything.** Press ⌘K to search page titles and text, in any language.
 - **Keep a calendar.** Add events by month or week, link them to pages, and drag them to another day. Each day can have its own daily note.
 - **Log your health.** Record sleep, meals and workouts, and see 7- or 30-day charts. Meals use a food list in Korean and English.
-- **See your pictures and videos.** **Gallery** shows the pictures and videos in the `GALLERY` folder (next to the Notes app; **Open folder** shows it) as tiles, newest first, and picks up files you add or remove. Click a picture to see it large (← and → step through them); a video opens in your computer's video player. To rename a file, right-click its tile and choose **Rename**, or press **Rename** (or F2) on a picture open large; type the new name and press Enter (Esc gives up). The extension stays as it was.
+- **See your pictures and videos.** **Gallery** shows the pictures and videos in the vault's hidden `.gallery` folder (each vault has its own; **Open folder** shows it) as tiles, newest first, and picks up files you add or remove. Click a picture to see it large (← and → step through them); a video opens in your computer's video player. To rename a file, right-click its tile and choose **Rename**, or press **Rename** (or F2) on a picture open large; type the new name and press Enter (Esc gives up). The extension stays as it was. The Gallery is there when your notes are a vault.
 - **Work together.** Sync your vault folder between computers, or use a Notes server to edit the same page at the same time and see each other's cursors.
 - **Ask AI.** Ask Claude or Gemini about the open page, have selected text rewritten, and (if you turn them on) get autocomplete and new paragraphs, with your own API keys.
 - **Bring your notes with you.** Import from Notion, Obsidian, Markdown, HTML, CSV and calendar (`.ics`) files, and the study site's lessons and quizzes. Export a page or everything as Markdown.
@@ -94,7 +94,7 @@ Next time, double-click **notes.exe** again (right-click it → **Pin to Start**
 
 ### 🚀 First launch
 
-The first time, Notes opens the `NOTE` folder next to the Notes app as your vault (a folder of Markdown files; it's made if it isn't there), as the Gallery uses the `GALLERY` folder beside it. To keep your notes somewhere else, click the vault's name at the top of the sidebar → **Close vault**, then choose:
+The first time, Notes opens the `NOTE` folder next to the Notes app as your vault (a folder of Markdown files; it's made if it isn't there), with the Gallery's pictures and videos in `NOTE/.gallery`. To keep your notes somewhere else, click the vault's name at the top of the sidebar → **Close vault**, then choose:
 
 - **Open a folder as a vault.** Pick a folder of Markdown notes, such as an Obsidian vault, or an empty folder. Its notes appear as pages; nothing in it is rewritten until you edit a page.
 - **Create a new vault.** Give it a name (it goes in your Documents folder unless you pick another place). It starts with a short *Getting started* page.
@@ -117,7 +117,7 @@ Used Notes before vaults existed? Open **Settings → Server & account → Move 
 - **Move blocks:** drag the handle to the left of a block, or press ⇧⌘↑ / ⇧⌘↓. Selected blocks move together when you drag the handle of any of them, or drag the blocks themselves.
 - **Copy a page:** pasting or duplicating (⌘D) a sub-page block makes a copy of the page, with its sub-pages and files. Deleting the original later leaves the copy alone.
 - **Move pages by dragging:** drag a page from the sidebar into the open page to make it a sub-page right where you let go. Drag a sub-page block out of the page by its ⋮⋮ handle onto the **Private** heading to put it at the top level, or onto a page in the sidebar to move it in there.
-- **Open PDFs, spreadsheets and slide decks:** click one on a page to open it in [PdfCraft](https://github.com/storytold/pdfcraft), [GridCraft](https://github.com/storytold/gridcraft) or [DeckCraft](https://github.com/storytold/deckcraft) (PDFs from a Notion import too). Saving there puts the file back into the page. The ⤓ button on the block downloads it instead. The first time, Notes offers to download the program into the `programs` folder beside Notes (nothing is installed in Program Files); **Settings → Files** downloads, updates or chooses them.
+- **Open PDFs, spreadsheets and slide decks:** click one on a page to open it in [PdfCraft](https://github.com/storytold/pdfcraft), [GridCraft](https://github.com/storytold/gridcraft) or [DeckCraft](https://github.com/storytold/deckcraft) (PDFs from a Notion import too). Saving there puts the file back into the page. The ⤓ button on the block downloads it instead. The first time, Notes offers to download the program into the `programs` folder beside Notes (nothing is installed in Program Files or Applications); **Settings → Files** downloads, updates or chooses them.
 - **Undo:** ⌘Z (Ctrl+Z on Windows) undoes only your own changes, even when others are editing. Undoing the deletion of sub-page blocks brings their pages back from the Trash.
 - **Daily note:** in the **Calendar**, click a day, then **Create daily note**.
 - **Another vault:** click the vault's name at the top of the sidebar to switch to a recent one, open another or **Close vault**.
@@ -142,6 +142,7 @@ My notes/
 ├── assets/               pictures and files you add in Notes
 ├── Calendar.md           your calendar, month by month
 ├── Health/               Sleep.md, Diet.md and Workouts.md, as tables
+├── .gallery/             pictures and videos for the Gallery (not pages)
 ├── .notes/               what Markdown can't hold (keep it with the vault)
 └── .trash/               pages in the Trash
 ```
@@ -164,12 +165,6 @@ My notes/
   4. They open Notes, choose **Connect to a server**, and paste the link.
 
   Your Mac has to be on and running Notes for them to reach it.
-
-  **Shortcut:** if you built Notes yourself, step 2 is one command. In Terminal, in the `note` folder, run:
-  ```bash
-  scripts/wifi.sh
-  ```
-  It starts Notes with sharing turned on and prints the address the others use (such as `http://192.168.0.10:7878`). Turn sharing off again in **Settings → Server**.
 - **On a server that's always on.** Someone technical sets it up (see [Running a server](#server)), and everyone connects to its address.
 
 On a server, you can also share just one page: open it, click **Share**, and enter the person's email. When they sign in to the same server with that email, the page appears under *Shared with me*. Sharing a page also shares the pages inside it.
@@ -294,7 +289,6 @@ To put the imported pages inside an existing page, use **Import into this page�
 cargo run --release -p note-app        # the desktop app (binary: notes)
 cargo run --release -p note-server     # the standalone server
 scripts/bundle-macos.sh                # target/release/bundle/Notes.app and note-server
-scripts/wifi.sh                        # the app hosting its server on the local network (notes --wifi)
 ```
 
 A release build on Windows has no console window (`windows_subsystem`) and carries the app's icon (`build.rs`).
@@ -319,7 +313,6 @@ crates/
                 attached files in other programs (open_with.rs)
 scripts/
   bundle-macos.sh   builds Notes.app (the icon is drawn by the app itself) and note-server
-  wifi.sh           runs the app with its hosted server open to the local network
 ```
 
 <a name="how-it-works"></a>
@@ -331,9 +324,9 @@ scripts/
 - **Live sync.** One WebSocket per session. Subscribing to a page exchanges state vectors, so each side sends exactly what the other lacks; edits are then relayed as Yjs updates. The server keeps open pages in memory, saves them every second, and derives search text and `[[link]]` rows from them. Change notices ("pages changed", "calendar changed"…) on the same socket keep sidebars and views fresh. Offline edits are kept and sent when the connection returns.
 - **Access.** The access rules (who may view, edit or share which page) live in `note_core::tree`. The server applies them on every request and subscription, and re-checks open pages as soon as a share changes.
 - **AI** (`note-app/src/ai.rs`) calls the providers from the app itself, never through a note-server: Claude's Messages API over HTTP (Rust has no official SDK; Sonnet requests opt into `fallbacks: "default"`, so a request its safeguards decline is answered by Anthropic's recommended fallback model), and Gemini's `generateContent`. Keys come from the environment or `.env` files (the app's data folder, the working folder, the executable's folder and those above it); `ANTHROPIC_BASE_URL` and `GEMINI_BASE_URL` point the calls elsewhere, as `tests/ai_screens.rs` does with a stand-in server. Usage and settings are kept in the app's preferences; the keys never are.
-- **Opening attached files** (`note-app/src/open_with.rs`, **Settings → Files**): a PDF, spreadsheet or slide deck on a page opens in PdfCraft, GridCraft or DeckCraft, either chosen in Settings or downloaded by Notes into `programs/` in the Notes folder (beside the executable, or the project above `target/` for a build; `NOTES_PROGRAMS` overrides). Downloads take the latest release's Windows portable zip, checked against its `SHA256SUMS.txt`, unpacked beside the old copy and then swapped in (`NOTES_RELEASES_URL` points at a stand-in in `tests/open_files.rs`); elsewhere the release page opens. The app downloads the file to `<NOTES_HOME>/open/<id>/`, starts the program on it, and watches the copy: once a save has settled it sends the file back with `PUT /api/assets/{id}`, which keeps the file's id and name and needs edit rights on its page. In a vault that rewrites the vault's own file.
+- **Opening attached files** (`note-app/src/open_with.rs`, **Settings → Files**): a PDF, spreadsheet or slide deck on a page opens in PdfCraft, GridCraft or DeckCraft, either chosen in Settings or downloaded by Notes into `programs/` in the Notes folder (beside the executable, beside `Notes.app` on a Mac, or the project above `target/` for a build; `NOTES_PROGRAMS` overrides). Downloads take the latest release's build for the computer, checked against its `SHA256SUMS.txt`, unpacked beside the old copy and then swapped in (`NOTES_RELEASES_URL` points at a stand-in in `tests/open_files.rs`): on Windows the portable zip; on a Mac the universal `.dmg`, mounted with `hdiutil` (hidden from Finder) and its `PdfCraft.app` copied out with `ditto`, which keeps the signature, then run from `Contents/MacOS/`. On other systems the release page opens. A Mac app chosen in Settings runs the program inside it. The app downloads the file to `<NOTES_HOME>/open/<id>/`, starts the program on it, and watches the copy: once a save has settled it sends the file back with `PUT /api/assets/{id}`, which keeps the file's id and name and needs edit rights on its page. In a vault that rewrites the vault's own file.
 - **Notion databases** become an `.xlsx` file (`note_core::import::xlsx`: one sheet, header frozen and bold, plain numbers as numbers, links to row pages as their names) from the database's `_all.csv` with every row, plus the row pages as sub-pages.
-- **Gallery** (`note-app/src/ui/gallery.rs`): the app reads `GALLERY/` in the Notes folder (as for `programs/`; `NOTES_GALLERY` overrides) and the folders in it, off the UI thread, when the view opens and every two seconds while it is open. Pictures are known by their extension, videos by `note_core::api::is_video_name`. Only the tiles in view are drawn, so only their pictures are read; a changed file is read again. Videos open with the system's default app. Renaming (`gallery::rename`) renames the file in its folder, keeping the extension, and refuses names that would hide it (a leading dot), have characters Windows doesn't allow, or take another file's; a folder reading started before a rename is dropped. No server is involved.
+- **Gallery** (`note-app/src/ui/gallery.rs`): the app reads the vault's `.gallery/` (`State::gallery_dir`; so each vault has its own, and server modes have no Gallery) and the folders in it, off the UI thread, when the view opens and every two seconds while it is open. Pictures are known by their extension, videos by `note_core::api::is_video_name`. Only the tiles in view are drawn, so only their pictures are read; a changed file is read again. Videos open with the system's default app. Renaming (`gallery::rename`) renames the file in its folder, keeping the extension, and refuses names that would hide it (a leading dot), have characters Windows doesn't allow, or take another file's; a folder reading started before a rename is dropped. No server is involved: being a dot-folder, `.gallery/` is skipped by the vault's reader like `.notes/` (and by its watcher), so nothing in it becomes a page, and no page's file can take its name (file names never start with a dot).
 - **Import** (`note_core::import`) turns the uploaded files into a plan — pages, assets, events, health rows and warnings — without touching the database. The server (`import_api.rs`) then writes the plan in one transaction, skipping events and health rows that already exist. The study site's `content/` has its own planner (`import/study.rs`); the app reads only `content/` and the slides it uses, and draws the site's inline SVG diagrams as PNGs first (resvg), since the server stores no SVG. Reading aloud and dictation (`voice.rs`, `ui/voice.rs`) use Notes' voice server (`voice/server.py` in the Notes folder, set up by `voice/README.md`, started by Notes on port 8765 with `--exit-with-parent`; the study site's `serve.py` forwards `/voice/*` to it and starts it too): `GET /tts` speech per sentence, fetched two ahead and played with rodio, and `POST /stt` for a recorded WAV (Whisper in `voice/stt.py`); `NOTES_VOICE_URL` points elsewhere, as the tests' stand-in does. Quiz blocks keep one question in the site's own format (`note_core::quiz` parses and grades it), written to Markdown as a ```` ```quiz ```` fence.
 
 <a name="vault-internals"></a>

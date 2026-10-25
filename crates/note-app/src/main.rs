@@ -1,6 +1,5 @@
 //! Starts the Notes desktop app. `notes --write-icon DIR` writes the app icon as PNGs (for
-//! packaging) and exits. `notes --wifi` first turns on Settings → Server → "Let other devices
-//! on your network join" (see `scripts/wifi.sh`).
+//! packaging) and exits.
 
 // A window, without a console beside it, on Windows (debug builds keep the console's logs).
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
@@ -17,18 +16,6 @@ fn main() -> eframe::Result {
             }
         }
         return Ok(());
-    }
-
-    if args.iter().any(|a| a == "--wifi") {
-        let mut prefs = note_app::prefs::Prefs::load();
-        if matches!(prefs.server, note_app::prefs::ServerChoice::Remote { .. }) {
-            eprintln!("--wifi: this app is connected to another server, so there's nothing to share from here");
-        } else if matches!(prefs.server, note_app::prefs::ServerChoice::Vault { .. }) {
-            eprintln!("--wifi: a vault is a folder of files, shared by syncing the folder; to write together live, host a server (on the start screen)");
-        } else if !prefs.local_network {
-            prefs.local_network = true;
-            prefs.save();
-        }
     }
 
     tracing_subscriber::fmt()

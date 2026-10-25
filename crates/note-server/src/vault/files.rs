@@ -21,7 +21,8 @@ impl Seen {
 }
 
 /// The vault's files by POSIX path relative to its root: everything but hidden files and
-/// folders (`.notes`, `.trash`, `.obsidian`…), which [`walk_meta`] reads instead.
+/// folders (`.notes`, `.trash`, `.obsidian`…), which [`walk_meta`] reads instead (or, for the
+/// gallery's `.gallery`, the app itself).
 pub fn walk(root: &Path) -> io::Result<HashMap<String, Seen>> {
     let mut out = HashMap::new();
     walk_into(root, "", &mut out, &|rel| !is_ignored(rel))?;

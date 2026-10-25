@@ -1,7 +1,8 @@
 //! Opening the PDFs, spreadsheets and slide decks attached to pages in PdfCraft, GridCraft and
 //! DeckCraft: a working copy under `<NOTES_HOME>/open/`, the program started on it, and the
 //! copy sent back to the page's file each time it's saved there. The programs live in the
-//! Notes folder (`programs/`), where Notes downloads their portable builds.
+//! Notes folder (`programs/`), where Notes downloads their portable builds (on Windows) or
+//! copies the app out of their disk images (on a Mac).
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -87,13 +88,51 @@ impl Program {
         programs_dir().join(self.name())
     }
 
-    /// The program: the one chosen in Settings, else the one downloaded into the Notes folder.
+    /// The program: the one chosen in Settings while it's a program (a Mac app runs the program
+    /// inside it), else the one downloaded into the Notes folder.
     pub fn find(self, chosen: Option<&str>) -> Option<PathBuf> {
-        if let Some(path) = chosen.filter(|p| !p.is_empty()) {
-            return Some(PathBuf::from(path)).filter(|p| p.is_file());
-        }
-        find_in(&self.folder(), &format!("{}{}", self.key(), std::env::consts::EXE_SUFFIX), 2)
+        chosen.and_then(chosen_program).or_else(|| find_in(&self.folder(), &self.exe_in(std::env::consts::OS), 2))
     }
+
+    /// The program's path in its download on `os`: inside `PdfCraft.app` on a Mac (what the
+    /// disk image holds), else `pdfcraft.exe` (in the portable zip's folder).
+    fn exe_in(self, os: &str) -> String {
+        match os {
+            "macos" => format!("{0}.app/Contents/MacOS/{0}", self.name()),
+            "windows" => format!("{}.exe", self.key()),
+            _ => self.key().to_owned(),
+        }
+    }
+}
+
+/// A program chosen in Settings, when it is one: a Mac app's program, or a file Windows can
+/// start (not, say, a spreadsheet picked by mistake, which Windows refuses to run).
+pub fn chosen_program(path: &str) -> Option<PathBuf> {
+    if path.is_empty() {
+        return None;
+    }
+    let path = PathBuf::from(path);
+    if path.is_dir() {
+        return bundle_exe(&path);
+    }
+    Some(path).filter(|p| p.is_file() && (!cfg!(windows) || is_windows_program(p)))
+}
+
+/// Whether Windows starts the file as a program (by its extension).
+fn is_windows_program(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| ["exe", "com", "bat", "cmd"].contains(&e.to_lowercase().as_str()))
+}
+
+/// The program inside a Mac app (`Contents/MacOS/`): the one named like the app, else the
+/// first there.
+fn bundle_exe(app: &Path) -> Option<PathBuf> {
+    let dir = app.join("Contents").join("MacOS");
+    let named = app.file_stem().map(|stem| dir.join(stem)).filter(|p| p.is_file());
+    named.or_else(|| {
+        let mut files: Vec<PathBuf> = std::fs::read_dir(&dir).ok()?.flatten().map(|e| e.path()).filter(|p| p.is_file()).collect();
+        files.sort();
+        files.into_iter().next()
+    })
 }
 
 /// The programs Notes downloads: `programs/` in the Notes folder, which is the folder of the
@@ -104,15 +143,6 @@ pub fn programs_dir() -> PathBuf {
         return PathBuf::from(dir);
     }
     notes_folder(&exe_dir()).join("programs")
-}
-
-/// The pictures and videos the Gallery shows: `GALLERY/` in the Notes folder (as for
-/// [`programs_dir`]). `NOTES_GALLERY` names another folder.
-pub fn gallery_dir() -> PathBuf {
-    if let Some(dir) = std::env::var_os("NOTES_GALLERY") {
-        return PathBuf::from(dir);
-    }
-    notes_folder(&exe_dir()).join("GALLERY")
 }
 
 /// The vault Notes opens on a first run: `NOTE/` in the Notes folder (as for
@@ -153,13 +183,10 @@ fn exe_dir() -> PathBuf {
 }
 
 fn notes_folder(exe_dir: &Path) -> PathBuf {
-    exe_dir
-        .ancestors()
-        .find(|a| a.file_name().is_some_and(|n| n == "target"))
-        .and_then(Path::parent)
-        .filter(|project| project.join("Cargo.toml").is_file())
-        .unwrap_or(exe_dir)
-        .to_path_buf()
+    let build = exe_dir.ancestors().find(|a| a.file_name().is_some_and(|n| n == "target")).and_then(Path::parent).filter(|project| project.join("Cargo.toml").is_file());
+    // A Mac app (`Notes.app/Contents/MacOS`): the folder holding it, never inside the app.
+    let app = || exe_dir.ends_with("Contents/MacOS").then(|| exe_dir.ancestors().nth(3)).flatten();
+    build.or_else(app).unwrap_or(exe_dir).to_path_buf()
 }
 
 /// `exe` in `dir` or in a folder inside it (a portable zip holds one folder).
@@ -176,18 +203,22 @@ fn find_in(dir: &Path, exe: &str, depth: usize) -> Option<PathBuf> {
     dirs.iter().find_map(|d| find_in(d, exe, depth - 1))
 }
 
-/// The end of the name of the portable build for this computer, where there is one.
-fn portable_suffix() -> Option<String> {
-    if !cfg!(windows) {
-        return None;
+/// The end of the name of the build Notes can unpack for `os` on `arch`, where there is one:
+/// the portable zip on Windows, the disk image on a Mac (one for both kinds of Mac).
+fn build_suffix(os: &str, arch: &str) -> Option<String> {
+    match os {
+        "windows" => {
+            let arch = match arch {
+                "x86_64" => "x64",
+                "aarch64" => "arm64",
+                "x86" => "x86",
+                _ => return None,
+            };
+            Some(format!("-windows-{arch}-portable.zip"))
+        }
+        "macos" => Some("-macos-universal.dmg".to_owned()),
+        _ => None,
     }
-    let arch = match std::env::consts::ARCH {
-        "x86_64" => "x64",
-        "aarch64" => "arm64",
-        "x86" => "x86",
-        _ => return None,
-    };
-    Some(format!("-windows-{arch}-portable.zip"))
 }
 
 /// The SHA-256 a `SHA256SUMS.txt` lists for `name`.
@@ -219,6 +250,26 @@ fn unpack(data: &[u8], dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Copies `{app}.app` out of a disk image into `dir`: `hdiutil` mounts the image (inside `dir`,
+/// without showing it in Finder) and `ditto` copies the app with its signature intact.
+fn unpack_dmg(data: &[u8], dir: &Path, app: &str) -> Result<(), String> {
+    let run = |cmd: &mut std::process::Command| -> Result<(), String> {
+        let out = cmd.output().map_err(|e| e.to_string())?;
+        if out.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&out.stderr).trim().to_owned()) }
+    };
+    let (image, mount) = (dir.join("download.dmg"), dir.join("mount"));
+    std::fs::create_dir_all(&mount).map_err(|e| e.to_string())?;
+    std::fs::write(&image, data).map_err(|e| e.to_string())?;
+    run(std::process::Command::new("hdiutil").args(["attach", "-nobrowse", "-readonly", "-noautoopen", "-mountpoint"]).arg(&mount).arg(&image)).map_err(|e| format!("Couldn't open the disk image: {e}"))?;
+    let bundle = format!("{app}.app");
+    let copied = run(std::process::Command::new("ditto").arg(mount.join(&bundle)).arg(dir.join(&bundle)));
+    let detached = run(std::process::Command::new("hdiutil").args(["detach", "-force"]).arg(&mount));
+    let _ = std::fs::remove_file(&image);
+    copied.map_err(|e| format!("Couldn't copy {bundle}: {e}"))?;
+    detached.map_err(|e| format!("Couldn't close the disk image: {e}"))?;
+    std::fs::remove_dir(&mount).map_err(|e| e.to_string())
+}
+
 /// A download under way: bytes so far, of how many (0 until known).
 #[derive(Clone, Default)]
 pub struct Progress {
@@ -241,7 +292,7 @@ fn releases_base() -> String {
     std::env::var("NOTES_RELEASES_URL").unwrap_or_else(|_| "https://api.github.com".to_owned())
 }
 
-/// Downloads the program's latest portable build, checks it against the release's
+/// Downloads the program's latest build for this computer, checks it against the release's
 /// `SHA256SUMS.txt`, and unpacks it into its folder (replacing an older one).
 async fn download(program: Program, suffix: String, progress: Progress) -> Result<PathBuf, String> {
     let client = reqwest::Client::builder().user_agent("Notes").connect_timeout(Duration::from_secs(20)).build().map_err(|e| e.to_string())?;
@@ -270,12 +321,16 @@ async fn download(program: Program, suffix: String, progress: Progress) -> Resul
     if got != expected {
         return Err("The download doesn't match the release's checksum".to_owned());
     }
-    let folder = program.folder();
+    let (folder, image) = (program.folder(), name.ends_with(".dmg"));
     tokio::task::spawn_blocking(move || {
         // Unpacked beside the old one first: a failed download leaves the old one working.
         let partial = folder.with_extension("partial");
         let _ = std::fs::remove_dir_all(&partial);
-        unpack(&data, &partial)?;
+        let unpacked = if image { unpack_dmg(&data, &partial, program.name()) } else { unpack(&data, &partial) };
+        if let Err(e) = unpacked {
+            let _ = std::fs::remove_dir_all(&partial);
+            return Err(e);
+        }
         if folder.exists() {
             std::fs::remove_dir_all(&folder).map_err(|e| format!("{} is in use: {e}", folder.display()))?;
         }
@@ -359,7 +414,7 @@ impl State {
     /// Downloads a program into the Notes folder (its release page opens instead where there's
     /// no build Notes can unpack); then opens `then`, the file that asked for it.
     pub fn install_program(&mut self, program: Program, then: Option<(Id, String, bool)>) {
-        let Some(suffix) = portable_suffix() else {
+        let Some(suffix) = build_suffix(std::env::consts::OS, std::env::consts::ARCH) else {
             if let Err(e) = webbrowser::open(&program.download_url()) {
                 self.error(format!("Couldn't open the link: {e}"));
             }
@@ -419,10 +474,24 @@ mod tests {
     #[test]
     fn a_chosen_program_wins_and_must_exist() {
         let dir = tempfile::tempdir().unwrap();
-        let exe = dir.path().join("my-pdf-app");
+        let exe = dir.path().join(if cfg!(windows) { "my-pdf-app.exe" } else { "my-pdf-app" });
         std::fs::write(&exe, b"").unwrap();
         assert_eq!(Program::Pdf.find(Some(exe.to_str().unwrap())), Some(exe.clone()));
-        assert_eq!(Program::Pdf.find(Some(dir.path().join("gone").to_str().unwrap())), None);
+        assert_eq!(chosen_program(dir.path().join("gone").to_str().unwrap()), None);
+        assert_eq!(chosen_program(""), None);
+    }
+
+    #[test]
+    fn only_programs_count_as_chosen_ones_on_windows() {
+        assert!(is_windows_program(Path::new(r"C:\Apps\gridcraft.EXE")) && is_windows_program(Path::new("fake pdf app.bat")));
+        assert!(!is_windows_program(Path::new(r"C:\Users\PC\Downloads\CNTR SCHEDULE.xlsx")) && !is_windows_program(Path::new("gridcraft")));
+        if cfg!(windows) {
+            // A spreadsheet picked by mistake isn't the program.
+            let dir = tempfile::tempdir().unwrap();
+            let sheet = dir.path().join("schedule.xlsx");
+            std::fs::write(&sheet, b"PK").unwrap();
+            assert_eq!(chosen_program(sheet.to_str().unwrap()), None);
+        }
     }
 
     #[test]
@@ -436,6 +505,37 @@ mod tests {
         let installed = dir.path().join("Apps/Notes");
         std::fs::create_dir_all(&installed).unwrap();
         assert_eq!(notes_folder(&installed), installed);
+        // A Mac app: beside it, not inside it.
+        let app = dir.path().join("Applications/Notes.app/Contents/MacOS");
+        assert_eq!(notes_folder(&app), dir.path().join("Applications"));
+        // A Mac app built in the project: the project.
+        assert_eq!(notes_folder(&project.join("target/release/bundle/Notes.app/Contents/MacOS")), project);
+    }
+
+    #[test]
+    fn builds_for_each_computer() {
+        assert_eq!(build_suffix("windows", "x86_64").as_deref(), Some("-windows-x64-portable.zip"));
+        assert_eq!(build_suffix("windows", "aarch64").as_deref(), Some("-windows-arm64-portable.zip"));
+        assert_eq!(build_suffix("macos", "aarch64").as_deref(), Some("-macos-universal.dmg"));
+        assert_eq!(build_suffix("macos", "x86_64").as_deref(), Some("-macos-universal.dmg"));
+        assert_eq!(build_suffix("linux", "x86_64"), None);
+        assert_eq!(Program::Pdf.exe_in("macos"), "PdfCraft.app/Contents/MacOS/PdfCraft");
+        assert_eq!(Program::Sheet.exe_in("windows"), "gridcraft.exe");
+    }
+
+    #[test]
+    fn a_chosen_mac_app_runs_the_program_inside() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("PdfCraft.app");
+        std::fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
+        std::fs::write(app.join("Contents/MacOS/PdfCraft"), b"").unwrap();
+        assert_eq!(Program::Pdf.find(Some(app.to_str().unwrap())), Some(app.join("Contents").join("MacOS").join("PdfCraft")));
+        // Named otherwise: the program that's there.
+        let other = dir.path().join("Renamed.app");
+        std::fs::create_dir_all(other.join("Contents/MacOS")).unwrap();
+        std::fs::write(other.join("Contents/MacOS/pdfcraft"), b"").unwrap();
+        assert_eq!(Program::Pdf.find(Some(other.to_str().unwrap())), Some(other.join("Contents").join("MacOS").join("pdfcraft")));
+        assert_eq!(chosen_program(dir.path().to_str().unwrap()), None, "a folder that isn't an app");
     }
 
     #[test]
