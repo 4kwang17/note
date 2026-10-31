@@ -1,8 +1,8 @@
 //! Opening the PDFs, spreadsheets and slide decks attached to pages in PdfCraft, GridCraft and
 //! DeckCraft: a working copy under `<NOTES_HOME>/open/`, the program started on it, and the
 //! copy sent back to the page's file each time it's saved there. The programs live in the
-//! Notes folder (`programs/`), where Notes downloads their portable builds (on Windows) or
-//! copies the app out of their disk images (on a Mac).
+//! Notes folder (`programs/`), where Notes downloads their portable builds (on Windows and
+//! Linux) or copies the app out of their disk images (on a Mac).
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -95,7 +95,8 @@ impl Program {
     }
 
     /// The program's path in its download on `os`: inside `PdfCraft.app` on a Mac (what the
-    /// disk image holds), else `pdfcraft.exe` (in the portable zip's folder).
+    /// disk image holds), `pdfcraft.exe` (in the portable zip's folder) on Windows, else
+    /// `pdfcraft` (in the tarball's `bin/`).
     fn exe_in(self, os: &str) -> String {
         match os {
             "macos" => format!("{0}.app/Contents/MacOS/{0}", self.name()),
@@ -105,8 +106,8 @@ impl Program {
     }
 }
 
-/// A program chosen in Settings, when it is one: a Mac app's program, or a file Windows can
-/// start (not, say, a spreadsheet picked by mistake, which Windows refuses to run).
+/// A program chosen in Settings, when it is one: a Mac app's program, or a file the system can
+/// start (not, say, a spreadsheet picked by mistake, which it refuses to run).
 pub fn chosen_program(path: &str) -> Option<PathBuf> {
     if path.is_empty() {
         return None;
@@ -115,7 +116,21 @@ pub fn chosen_program(path: &str) -> Option<PathBuf> {
     if path.is_dir() {
         return bundle_exe(&path);
     }
-    Some(path).filter(|p| p.is_file() && (!cfg!(windows) || is_windows_program(p)))
+    Some(path).filter(|p| p.is_file() && (!cfg!(windows) || is_windows_program(p)) && is_executable(p))
+}
+
+/// Whether the file may be run (elsewhere than Windows, by its permissions).
+fn is_executable(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path).is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        true
+    }
 }
 
 /// Whether Windows starts the file as a program (by its extension).
@@ -204,7 +219,8 @@ fn find_in(dir: &Path, exe: &str, depth: usize) -> Option<PathBuf> {
 }
 
 /// The end of the name of the build Notes can unpack for `os` on `arch`, where there is one:
-/// the portable zip on Windows, the disk image on a Mac (one for both kinds of Mac).
+/// the portable zip on Windows, the tarball on Linux (AppImages need FUSE, often missing), the
+/// disk image on a Mac (one for both kinds of Mac).
 fn build_suffix(os: &str, arch: &str) -> Option<String> {
     match os {
         "windows" => {
@@ -217,8 +233,15 @@ fn build_suffix(os: &str, arch: &str) -> Option<String> {
             Some(format!("-windows-{arch}-portable.zip"))
         }
         "macos" => Some("-macos-universal.dmg".to_owned()),
+        "linux" if ["x86_64", "aarch64", "riscv64"].contains(&arch) => Some(format!("-linux-{arch}.tar.gz")),
         _ => None,
     }
+}
+
+/// Whether a release file is the program's build with this `suffix`: `pdfcraft-0.15.0…`, not
+/// the command-line tool's `pdfcraft-cli-0.15.0…`.
+fn is_build(name: &str, key: &str, suffix: &str) -> bool {
+    name.ends_with(suffix) && name.strip_prefix(key).and_then(|rest| rest.strip_prefix('-')).is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
 }
 
 /// The SHA-256 a `SHA256SUMS.txt` lists for `name`.
@@ -248,6 +271,13 @@ fn unpack(data: &[u8], dir: &Path) -> Result<(), String> {
         std::io::copy(&mut entry, &mut out).map_err(|e| e.to_string())?;
     }
     Ok(())
+}
+
+/// Unpacks a `.tar.gz` into `dir`, keeping programs executable; entries that would land outside
+/// it are skipped.
+fn unpack_tar_gz(data: &[u8], dir: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    tar::Archive::new(flate2::read::GzDecoder::new(data)).unpack(dir).map_err(|e| e.to_string())
 }
 
 /// Copies `{app}.app` out of a disk image into `dir`: `hdiutil` mounts the image (inside `dir`,
@@ -305,7 +335,7 @@ async fn download(program: Program, suffix: String, progress: Progress) -> Resul
         .as_array()
         .map(|a| a.iter().filter_map(|a| Some((a["name"].as_str()?.to_owned(), a["browser_download_url"].as_str()?.to_owned()))).collect())
         .unwrap_or_default();
-    let (name, url) = assets.iter().find(|(name, _)| name.starts_with(program.key()) && name.ends_with(&suffix)).ok_or("The latest release has no build for this computer")?;
+    let (name, url) = assets.iter().find(|(name, _)| is_build(name, program.key(), &suffix)).ok_or("The latest release has no build for this computer")?;
     let (_, sums_url) = assets.iter().find(|(name, _)| name == "SHA256SUMS.txt").ok_or("The latest release has no checksums")?;
     let sums = get(sums_url.clone()).await?.text().await.map_err(|e| e.to_string())?;
     let expected = listed_sum(&sums, name).ok_or("The release's checksums don't list its build")?;
@@ -321,12 +351,18 @@ async fn download(program: Program, suffix: String, progress: Progress) -> Resul
     if got != expected {
         return Err("The download doesn't match the release's checksum".to_owned());
     }
-    let (folder, image) = (program.folder(), name.ends_with(".dmg"));
+    let (folder, name) = (program.folder(), name.clone());
     tokio::task::spawn_blocking(move || {
         // Unpacked beside the old one first: a failed download leaves the old one working.
         let partial = folder.with_extension("partial");
         let _ = std::fs::remove_dir_all(&partial);
-        let unpacked = if image { unpack_dmg(&data, &partial, program.name()) } else { unpack(&data, &partial) };
+        let unpacked = if name.ends_with(".dmg") {
+            unpack_dmg(&data, &partial, program.name())
+        } else if name.ends_with(".tar.gz") {
+            unpack_tar_gz(&data, &partial)
+        } else {
+            unpack(&data, &partial)
+        };
         if let Err(e) = unpacked {
             let _ = std::fs::remove_dir_all(&partial);
             return Err(e);
@@ -476,6 +512,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let exe = dir.path().join(if cfg!(windows) { "my-pdf-app.exe" } else { "my-pdf-app" });
         std::fs::write(&exe, b"").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            // A file that may not be run isn't a program.
+            assert_eq!(chosen_program(exe.to_str().unwrap()), None);
+            std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
         assert_eq!(Program::Pdf.find(Some(exe.to_str().unwrap())), Some(exe.clone()));
         assert_eq!(chosen_program(dir.path().join("gone").to_str().unwrap()), None);
         assert_eq!(chosen_program(""), None);
@@ -518,9 +561,50 @@ mod tests {
         assert_eq!(build_suffix("windows", "aarch64").as_deref(), Some("-windows-arm64-portable.zip"));
         assert_eq!(build_suffix("macos", "aarch64").as_deref(), Some("-macos-universal.dmg"));
         assert_eq!(build_suffix("macos", "x86_64").as_deref(), Some("-macos-universal.dmg"));
-        assert_eq!(build_suffix("linux", "x86_64"), None);
+        assert_eq!(build_suffix("linux", "x86_64").as_deref(), Some("-linux-x86_64.tar.gz"));
+        assert_eq!(build_suffix("linux", "aarch64").as_deref(), Some("-linux-aarch64.tar.gz"));
+        assert_eq!(build_suffix("linux", "x86"), None);
+        assert_eq!(build_suffix("freebsd", "x86_64"), None);
+        assert_eq!(Program::Pdf.exe_in("linux"), "pdfcraft");
         assert_eq!(Program::Pdf.exe_in("macos"), "PdfCraft.app/Contents/MacOS/PdfCraft");
         assert_eq!(Program::Sheet.exe_in("windows"), "gridcraft.exe");
+    }
+
+    #[test]
+    fn the_program_s_build_is_not_its_command_line_tool() {
+        let suffix = "-linux-x86_64.tar.gz";
+        assert!(is_build("pdfcraft-0.15.0-linux-x86_64.tar.gz", "pdfcraft", suffix));
+        assert!(!is_build("pdfcraft-cli-0.15.0-linux-x86_64.tar.gz", "pdfcraft", suffix));
+        assert!(!is_build("pdfcraft-0.15.0-linux-aarch64.tar.gz", "pdfcraft", suffix));
+        assert!(!is_build("gridcraft-0.13.0-linux-x86_64.tar.gz", "pdfcraft", suffix));
+        assert!(is_build("gridcraft-0.13.0-windows-x64-portable.zip", "gridcraft", "-windows-x64-portable.zip"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_tarball_unpacks_with_its_program_runnable_and_found() {
+        use std::os::unix::fs::PermissionsExt;
+        let mut data = Vec::new();
+        {
+            let gz = flate2::write::GzEncoder::new(&mut data, flate2::Compression::fast());
+            let mut tar = tar::Builder::new(gz);
+            let mut add = |path: &str, mode: u32| {
+                let mut header = tar::Header::new_gnu();
+                header.set_size(2);
+                header.set_mode(mode);
+                tar.append_data(&mut header, path, &b"hi"[..]).unwrap();
+            };
+            add("pdfcraft-0.9.0-linux-x86_64/share/doc/pdfcraft/NOTICE", 0o644);
+            add("pdfcraft-0.9.0-linux-x86_64/bin/pdfcraft-cli", 0o755);
+            add("pdfcraft-0.9.0-linux-x86_64/bin/pdfcraft", 0o755);
+            tar.into_inner().unwrap().finish().unwrap();
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("programs/PdfCraft");
+        unpack_tar_gz(&data, &folder).unwrap();
+        let exe = folder.join("pdfcraft-0.9.0-linux-x86_64/bin/pdfcraft");
+        assert_eq!(find_in(&folder, &Program::Pdf.exe_in("linux"), 2), Some(exe.clone()));
+        assert_ne!(std::fs::metadata(&exe).unwrap().permissions().mode() & 0o111, 0);
     }
 
     #[test]

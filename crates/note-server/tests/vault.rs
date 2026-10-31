@@ -462,3 +462,30 @@ async fn notices_changes_by_itself() {
     eventually("the file to be renamed", || async { v.exists("Errands.md").then_some(()) }).await;
     assert!(!v.exists("Inbox.md"));
 }
+
+/// Files of a vault belong to no page in particular: exporting any page that links one brings it.
+#[tokio::test(flavor = "multi_thread")]
+async fn exporting_a_page_brings_the_vault_files_it_links() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir_all(root.join("attachments")).unwrap();
+    std::fs::write(root.join("attachments/photo.png"), PNG).unwrap();
+    std::fs::write(root.join("One.md"), "![a](attachments/photo.png)\n").unwrap();
+    std::fs::write(root.join("Two.md"), "![b](attachments/photo.png)\n").unwrap();
+    let v = open(root).await;
+    v.sync().await;
+    for title in ["One", "Two"] {
+        let page = v.page_titled(title).await.expect("a page");
+        let file = v.user.api.download(&format!("/api/export?scope=page&page={}", page.id)).await.unwrap();
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(file.bytes)).unwrap();
+        let names: Vec<String> = zip.file_names().map(|n| n.unwrap().into_owned()).collect();
+        assert!(!names.iter().any(|n| n == note_core::export::ERRORS_FILE), "{title}: {names:?}");
+        let asset = names.iter().find(|n| n.starts_with("assets/")).unwrap_or_else(|| panic!("{title}: {names:?}")).clone();
+        let mut data = Vec::new();
+        std::io::Read::read_to_end(&mut zip.by_name(&asset).unwrap(), &mut data).unwrap();
+        assert_eq!(data, PNG);
+        let mut md = String::new();
+        std::io::Read::read_to_string(&mut zip.by_name(&format!("{title}.md")).unwrap(), &mut md).unwrap();
+        assert!(md.contains(&format!("({asset})")), "{md}");
+    }
+}

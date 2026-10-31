@@ -10,5 +10,7 @@ pub mod prefs;
 pub mod theme;
 pub mod ui;
 pub mod voice;
+#[cfg(target_os = "linux")]
+pub mod wayland_drop;
 
 pub use app::NotesApp;

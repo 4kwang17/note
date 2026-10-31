@@ -55,6 +55,8 @@ struct Source {
     states: HashMap<Id, Vec<u8>>,
     exported: HashSet<Id>,
     assets_dir: std::path::PathBuf,
+    /// A vault's files are its one user's, whichever page they were first linked from.
+    vault: bool,
 }
 
 impl ExportSource for Source {
@@ -74,8 +76,8 @@ impl ExportSource for Source {
         .flatten();
         let (page, path, name) = row?;
         // Only files of pages in this export: a body can't pull in someone else's file.
-        let page = crate::db::parse_id(&page?);
-        if !self.exported.contains(&page) || path.split('/').any(|part| part == "..") {
+        let allowed = self.vault || page.is_some_and(|p| self.exported.contains(&crate::db::parse_id(&p)));
+        if !allowed || path.split('/').any(|part| part == "..") {
             return None;
         }
         let data = std::fs::read(self.assets_dir.join(path)).ok()?;
@@ -143,6 +145,7 @@ async fn export(State(st): State<AppState>, user: AuthUser, Query(q): Query<Expo
     let scope = q.scope;
     let conn = st.db.conn()?;
     let assets_dir = st.config.assets_dir();
+    let vault = st.config.vault.is_some();
     let output = tokio::task::spawn_blocking(move || -> ApiResult<ExportOutput> {
         let extras = if scope == ExportScope::Workspace {
             let events = crate::calendar::all_events(&conn, workspace)?;
@@ -160,7 +163,7 @@ async fn export(State(st): State<AppState>, user: AuthUser, Query(q): Query<Expo
             None
         };
         let input = ExportInput { pages: pages.iter().map(to_export_page).collect(), root_ids: roots, mode: scope, archive_name, extras };
-        let source = Source { exported: pages.iter().map(|p| p.id).collect(), conn, states, assets_dir };
+        let source = Source { exported: pages.iter().map(|p| p.id).collect(), conn, states, assets_dir, vault };
         build_export(&input, &source).map_err(|e| AppError::new(axum::http::StatusCode::BAD_GATEWAY, e.to_string()))
     })
     .await??;

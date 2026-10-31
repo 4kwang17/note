@@ -726,20 +726,35 @@ pub fn show(ui: &mut Ui, st: &mut State) {
     let _ = Route::Home;
 }
 
+/// What a drop would do, for the files dragged over the window (`None`: not known yet; Wayland
+/// tells only when they land). Notes, tables, calendars and folders import; the rest, and files
+/// not known yet, go into the page being edited.
+fn drop_hint(hovered: &[Option<PathBuf>], page: bool, can_import: bool) -> Option<&'static str> {
+    if hovered.is_empty() {
+        return None;
+    }
+    let imports = hovered.iter().flatten().any(|p| importable(p));
+    if page && !imports {
+        return Some("Drop to add to this page");
+    }
+    (can_import && (imports || hovered.iter().any(Option::is_none))).then_some("Drop to import")
+}
+
 /// Files dragged over the window: a hint while hovering, the dialog when dropped.
 pub fn drops(ui: &mut Ui, st: &mut State) {
-    let (hovering, dropped) = ui.input(|i| {
-        let hovering = i.raw.hovered_files.iter().any(|f| f.path.as_deref().is_none_or(importable));
-        (hovering, i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| importable(p)).collect::<Vec<_>>())
+    let (hovered, dropped) = ui.input(|i| {
+        let hovered: Vec<Option<PathBuf>> = i.raw.hovered_files.iter().map(|f| f.path.clone()).collect();
+        (hovered, i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| importable(p)).collect::<Vec<_>>())
     });
     let can = st.can_edit_workspace() && !matches!(st.ui.import.as_ref().map(|d| &d.stage), Some(Stage::Importing { .. } | Stage::Reading(_)));
-    if hovering && can {
+    let page = matches!(st.route, Route::Page(id) if st.access(id).is_some_and(|a| a.can_edit()) && st.editor.as_ref().is_some_and(|e| e.page_id == id));
+    if let Some(hint) = drop_hint(&hovered, page, can) {
         let p = st.palette;
         let rect = ui.ctx().content_rect();
         let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("drop-hint")));
         painter.rect_filled(rect, 0.0, if p.dark { Color32::from_black_alpha(225) } else { Color32::from_white_alpha(235) });
         painter.rect_stroke(rect.shrink(12.0), 12.0, egui::Stroke::new(2.0, p.accent), egui::StrokeKind::Inside);
-        painter.text(rect.center(), egui::Align2::CENTER_CENTER, "Drop to import", bold(22.0), p.text);
+        painter.text(rect.center(), egui::Align2::CENTER_CENTER, hint, bold(22.0), p.text);
     }
     if !dropped.is_empty() && can {
         let parent = match st.ui.import.as_ref() {
@@ -753,6 +768,19 @@ pub fn drops(ui: &mut Ui, st: &mut State) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_hint_says_what_a_drop_will_do() {
+        let file = |name: &str| Some(PathBuf::from(name));
+        assert_eq!(drop_hint(&[], true, true), None);
+        assert_eq!(drop_hint(&[file("paper.pdf")], true, true), Some("Drop to add to this page"));
+        assert_eq!(drop_hint(&[file("paper.pdf")], false, true), None, "no page to add it to");
+        assert_eq!(drop_hint(&[file("notes.md")], true, true), Some("Drop to import"));
+        assert_eq!(drop_hint(&[file("notes.md")], true, false), None);
+        assert_eq!(drop_hint(&[None], true, true), Some("Drop to add to this page"));
+        assert_eq!(drop_hint(&[None], false, true), Some("Drop to import"));
+        assert_eq!(drop_hint(&[None], false, false), None);
+    }
 
     #[test]
     fn collects_a_folder_with_its_name_and_a_vault_mark() {

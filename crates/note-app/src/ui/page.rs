@@ -399,8 +399,21 @@ fn title_block(ui: &mut Ui, st: &mut State, page: &Page, editable: bool) {
         let clean = title.replace('\n', " ");
         st.set_title(id, clean);
     }
-    // Enter or ↓ moves into the body.
-    if resp.has_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter) || i.consume_key(egui::Modifiers::NONE, Key::ArrowDown)) {
+    // Enter splits the title as it would a heading: what follows the caret starts the body.
+    if resp.has_focus() && editable && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter)) {
+        let chars: Vec<char> = title.chars().collect();
+        let [a, b] = egui::text_edit::TextEditState::load(ui.ctx(), title_id).and_then(|s| s.cursor.char_range()).map_or([chars.len(); 2], |r| r.sorted_cursors().map(|c| c.index.0.min(chars.len())));
+        let (before, after): (String, String) = (chars[..a].iter().collect(), chars[b..].iter().collect());
+        if (a, b) != (chars.len(), chars.len()) {
+            st.set_title(id, before);
+        }
+        if let Some(ed) = &mut st.editor {
+            ed.cmds.push(crate::editor::Cmd::FromTitle { text: after.replace('\n', " ") });
+        }
+        resp.surrender_focus();
+    }
+    // ↓ moves into the body.
+    if resp.has_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::ArrowDown)) {
         if let Some(ed) = &mut st.editor
             && let Some(first) = ed.rows.iter().find(|r| r.block.kind.has_text()).map(|r| r.block.id.clone())
         {
@@ -509,6 +522,7 @@ fn handle_event(st: &mut State, page: Id, e: EditorEvent) {
         EditorEvent::Suggest { id, ask } => st.suggest(page, id, ask),
         EditorEvent::FocusTitle => st.ui.focus_title = Some(page),
         EditorEvent::AskAbout(text) => crate::ui::ask::ask_about(st, &text),
+        EditorEvent::Toast(text) => st.toast(text),
         EditorEvent::PickFile { block, image } => {
             let mut dialog = rfd::FileDialog::new();
             if image {
@@ -614,12 +628,17 @@ pub fn export(st: &mut State, page: Option<Id>, scope: ExportScope) {
     };
     let api = st.net.api.clone();
     st.toast("Preparing the export…");
-    st.net.spawn(async move { api.download(&query).await }, |st, res| match res {
+    st.net.spawn(async move { api.download(&query).await }, move |st, res| match res {
         Ok((bytes, name)) => {
             let name = name.unwrap_or_else(|| "export.zip".into());
+            // One page is always its Markdown file, even when the server zipped it with its uploads.
+            let zipped_page = scope == ExportScope::Page && bytes.starts_with(b"PK");
+            let name = if zipped_page { format!("{}.md", name.trim_end_matches(".zip")) } else { name };
             if let Some(path) = rfd::FileDialog::new().set_file_name(&name).save_file() {
-                match std::fs::write(&path, bytes) {
-                    Ok(()) => st.toast(format!("Exported to {}", path.display())),
+                let saved = if zipped_page { save_page_files(&bytes, &path) } else { std::fs::write(&path, bytes).map(|()| None).map_err(|e| e.to_string()) };
+                match saved {
+                    Ok(None) => st.toast(format!("Exported to {}", path.display())),
+                    Ok(Some(problems)) => st.error(format!("Exported to {}, but: {problems}", path.display())),
                     Err(e) => st.error(format!("Couldn't save: {e}")),
                 }
             }
@@ -629,6 +648,32 @@ pub fn export(st: &mut State, page: Option<Id>, scope: ExportScope) {
     let _ = pos2(0.0, 0.0);
 }
 
+/// Saves a page's export zip as `md_path` with its uploads in `assets/` beside it, where the
+/// page's links point. Returns what the export reported as left out.
+fn save_page_files(zip: &[u8], md_path: &std::path::Path) -> Result<Option<String>, String> {
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(zip)).map_err(|e| e.to_string())?;
+    let mut problems = None;
+    for i in 0..archive.len() {
+        let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
+        let Some(rel) = entry.enclosed_name() else { continue };
+        if rel == std::path::Path::new(note_core::export::ERRORS_FILE) {
+            problems = Some(std::io::read_to_string(&mut entry).map_err(|e| e.to_string())?.trim().to_owned());
+            continue;
+        }
+        let path = if rel.starts_with("assets") {
+            md_path.parent().unwrap_or(std::path::Path::new("")).join(rel)
+        } else {
+            md_path.to_owned()
+        };
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let mut out = std::fs::File::create(&path).map_err(|e| e.to_string())?;
+        std::io::copy(&mut entry, &mut out).map_err(|e| e.to_string())?;
+    }
+    Ok(problems)
+}
+
 trait FilledOrSelf {
     fn filled_or_self(self) -> Self;
 }
@@ -636,5 +681,51 @@ trait FilledOrSelf {
 impl FilledOrSelf for egui_material_icons::MaterialIcon {
     fn filled_or_self(self) -> Self {
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write as _;
+
+    use super::*;
+
+    fn zip_of(files: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for (path, data) in files {
+            out.start_file(*path, zip::write::SimpleFileOptions::default()).unwrap();
+            out.write_all(data).unwrap();
+        }
+        out.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn a_zipped_page_is_saved_as_its_markdown_with_assets_beside_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let md = dir.path().join("Renamed.md");
+        let zip = zip_of(&[("Photos.md", b"![a](assets/1-pic.png)"), ("assets/1-pic.png", b"png")]);
+        assert_eq!(save_page_files(&zip, &md).unwrap(), None);
+        assert_eq!(std::fs::read(&md).unwrap(), b"![a](assets/1-pic.png)");
+        assert_eq!(std::fs::read(dir.path().join("assets/1-pic.png")).unwrap(), b"png");
+        assert!(!dir.path().join("Photos.md").exists());
+    }
+
+    #[test]
+    fn what_a_page_export_left_out_is_reported_not_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let md = dir.path().join("Photos.md");
+        let zip = zip_of(&[("Photos.md", b"text"), (note_core::export::ERRORS_FILE, b"Asset 1 on page \"Photos\": not found\n")]);
+        assert_eq!(save_page_files(&zip, &md).unwrap().as_deref(), Some("Asset 1 on page \"Photos\": not found"));
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_page_zip_cannot_write_outside_the_chosen_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let inner = dir.path().join("inner");
+        std::fs::create_dir_all(&inner).unwrap();
+        let zip = zip_of(&[("Photos.md", b"text"), ("../evil.txt", b"x")]);
+        save_page_files(&zip, &inner.join("Photos.md")).unwrap();
+        assert!(!dir.path().join("evil.txt").exists());
     }
 }

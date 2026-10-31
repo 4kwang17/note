@@ -100,9 +100,9 @@ fn blocks_move_by_their_handle_and_a_click_selects_a_divider() {
     drag_by_handle(&mut h, "one", "four");
     assert_eq!(texts(&h), ["two", "three", "four", "one"]);
 
-    // Box-select "two" and "three" from the space to their right, then drag them together.
+    // Box-select "two" and "three" from the space to the right of the column, then drag them together.
     let (two, three) = (rect_of(&h, "two"), rect_of(&h, "three"));
-    drag(&mut h, pos2(two.right() - 20.0, two.top() - 4.0), pos2(two.right() - 40.0, three.center().y));
+    drag(&mut h, pos2(two.right() + 20.0, two.top() - 4.0), pos2(two.right() - 40.0, three.center().y));
     assert_eq!(h.state().state.editor.as_ref().unwrap().selected.len(), 2);
     drag_by_handle(&mut h, "two", "one");
     assert_eq!(texts(&h), ["four", "one", "two", "three"]);
@@ -115,11 +115,15 @@ fn blocks_move_by_their_handle_and_a_click_selects_a_divider() {
     let ed = h.state().state.editor.as_ref().unwrap();
     assert_eq!((ed.selected.len(), ed.caret.is_none()), (2, true), "still selected, no text selection");
     // Only by what they show: a drag from the empty space beside a selected block selects
-    // (from it down to "four") instead of moving it.
+    // (text, from it down to "four") instead of moving it.
     let (two, four) = (rect_of(&h, "two"), rect_of(&h, "four"));
     drag(&mut h, pos2(two.left() + 200.0, two.center().y), pos2(four.left() + 200.0, four.center().y));
     assert_eq!(texts(&h), ["two", "three", "four", "one"], "nothing moved");
-    assert_eq!(h.state().state.editor.as_ref().unwrap().selected.len(), 3, "two, three and four selected");
+    let ed = h.state().state.editor.as_ref().unwrap();
+    let ids: Vec<String> = ["two", "three", "four"].iter().map(|t| ed.rows.iter().find(|r| r.block.text.as_str() == *t).unwrap().block.id.clone()).collect();
+    assert_eq!(ed.text_span.as_ref().map(|s| (s.anchor.clone(), s.head.clone())), Some(((ids[0].clone(), 3), (ids[2].clone(), 4))), "text from the end of two to the end of four");
+    h.state_mut().state.editor.as_mut().unwrap().selected = ids;
+    h.run_steps(2);
     // A click on the text of a selected block ends the block selection and puts the caret there.
     let id = h.state().state.editor.as_ref().unwrap().rows.iter().find(|r| r.block.text.as_str() == "three").unwrap().block.id.clone();
     let (galley, origin) = h.state().state.editor.as_ref().unwrap().galleys[&TextTarget::block(&id)].clone();

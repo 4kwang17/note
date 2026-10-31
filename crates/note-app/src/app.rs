@@ -1323,6 +1323,8 @@ fn owner_name() -> String {
 /// The eframe application.
 pub struct NotesApp {
     pub state: State,
+    #[cfg(target_os = "linux")]
+    drops: Option<crate::wayland_drop::Drops>,
 }
 
 impl NotesApp {
@@ -1330,7 +1332,11 @@ impl NotesApp {
         theme::install(&cc.egui_ctx);
         let mut state = State::new(cc.egui_ctx.clone(), Prefs::load());
         state.boot();
-        NotesApp { state }
+        NotesApp {
+            state,
+            #[cfg(target_os = "linux")]
+            drops: crate::wayland_drop::Drops::start(cc),
+        }
     }
 }
 
@@ -1346,7 +1352,18 @@ impl eframe::App for NotesApp {
         ui::show(ui, &mut self.state);
     }
 
+    #[cfg(target_os = "linux")]
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        if let Some(drops) = &self.drops {
+            drops.fill(ctx, raw_input);
+        }
+    }
+
     fn on_exit(&mut self) {
+        #[cfg(target_os = "linux")]
+        if let Some(drops) = &mut self.drops {
+            drops.stop();
+        }
         self.state.shutdown();
     }
 }

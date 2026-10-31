@@ -11,6 +11,7 @@ pub mod layout;
 pub mod math;
 pub mod quiz;
 pub mod session;
+pub mod span;
 pub mod view;
 
 use std::collections::{HashMap, HashSet};
@@ -72,6 +73,11 @@ pub enum Cmd {
     Convert { id: String, remove: std::ops::Range<usize>, kind: BlockType, props: BlockProps },
     SetChecked { id: String, checked: bool },
     InsertAfter { after: Option<String>, blocks: Vec<NewBlock>, focus: bool },
+    /// Enter in the title, as at the end of a heading: `text` (what followed the caret) starts
+    /// a new first block, focused; an empty first line takes the caret instead of another.
+    FromTitle { text: String },
+    /// Typing, ⌫ or a paste over text selected across blocks: `with` takes its place.
+    ReplaceSpan { with: RichText },
     /// A first child (e.g. inside an empty toggle), focused.
     InsertChild { parent: String, block: NewBlock },
     /// Pasted blocks at a caret: the text before stays, the text after follows the paste.
@@ -230,6 +236,11 @@ pub struct PageEditor {
     pub(crate) ui_menu_close: bool,
     /// Text being dragged across blocks: the block where it started.
     pub text_drag_from: Option<String>,
+    /// A text selection dragged from the space between blocks: its text and where it started.
+    pub(crate) ui_gap_drag: Option<(TextTarget, usize)>,
+    /// Text selected across blocks, and whether the pointer is still dragging it.
+    pub text_span: Option<span::TextSpan>,
+    pub(crate) ui_span_drag: bool,
     /// Enter/Tab chose the highlighted `[[` entry (applied when the picker draws).
     pub(crate) ui_choose_link: bool,
     /// The link being edited (⌘K): text, range and URL so far.
@@ -312,6 +323,9 @@ impl PageEditor {
             ui_menu_pick: 0,
             ui_menu_close: false,
             text_drag_from: None,
+            ui_gap_drag: None,
+            text_span: None,
+            ui_span_drag: false,
             ui_choose_link: false,
             ui_link_edit: None,
             ui_open_slash_on_new: false,
@@ -877,6 +891,15 @@ impl PageEditor {
                     }
                 }
             }
+            Cmd::FromTitle { text } => {
+                let empty = self.rows.first().filter(|r| text.is_empty() && r.block.kind == BlockType::Paragraph && r.block.text.is_empty()).map(|r| r.block.id.clone());
+                let id = empty.unwrap_or_else(|| {
+                    let mut txn = self.session.txn();
+                    blocks.insert(&mut txn, &NewBlock::paragraph(RichText::plain(&text)), &Placement::Start(ROOT.into()))
+                });
+                self.focus(&id, CursorReq::Start);
+            }
+            Cmd::ReplaceSpan { with } => self.replace_span(&with),
             Cmd::InsertChild { parent, block } => {
                 let id = {
                     let mut txn = self.session.txn();

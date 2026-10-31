@@ -1,7 +1,7 @@
 //! A PDF attached to a page opens in its program (selected or not), and what's saved there goes back to the
 //! page; with no program, Notes offers to download it into the Notes folder, from a stand-in
-//! for GitHub's releases (nothing leaves the computer; the portable zip on Windows, the app out
-//! of a disk image on a Mac): `cargo test -p note-app --test open_files`.
+//! for GitHub's releases (nothing leaves the computer; the portable zip on Windows, the tarball
+//! on Linux, the app out of a disk image on a Mac): `cargo test -p note-app --test open_files`.
 //! Screenshots go to target/tmp/screens (NOTES_SCREENS=dir overrides).
 
 use std::io::{BufRead, BufReader, Write};
@@ -26,6 +26,22 @@ fn portable_zip(key: &str) -> Vec<u8> {
     zip.start_file(format!("{key}-0.9.0-windows-x64-portable/{key}.exe"), zip::write::SimpleFileOptions::default()).unwrap();
     zip.write_all(b"MZ not really a program").unwrap();
     zip.finish().unwrap().into_inner()
+}
+
+/// A Linux build as the releases have it: one folder with the program in `bin/`, and with `cli`
+/// the command-line tool's own release, which holds no program of that name.
+fn tarball(key: &str, cli: bool) -> Vec<u8> {
+    let mut data = Vec::new();
+    {
+        let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(&mut data, flate2::Compression::fast()));
+        let mut header = tar::Header::new_gnu();
+        header.set_size(20);
+        header.set_mode(0o755);
+        let path = if cli { format!("{key}-cli-0.9.0/bin/{key}-cli") } else { format!("{key}-0.9.0-linux/bin/{key}") };
+        tar.append_data(&mut header, path, &b"not really a program"[..]).unwrap();
+        tar.into_inner().unwrap().finish().unwrap();
+    }
+    data
 }
 
 /// A Mac build as the releases have it: a disk image holding `PdfCraft.app` (made once per
@@ -75,9 +91,12 @@ fn releases_stand_in() -> String {
             let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
             let body: Option<Vec<u8>> = match parts.as_slice() {
                 ["repos", "storytold", key, "releases", "latest"] => {
+                    let arch = std::env::consts::ARCH;
                     let mut assets: Vec<_> = ["x64", "arm64", "x86"]
                         .iter()
                         .map(|arch| format!("{key}-0.9.0-windows-{arch}-portable.zip"))
+                        // The command-line tool comes first: it must not be taken for the program.
+                        .chain([format!("{key}-cli-0.9.0-linux-{arch}.tar.gz"), format!("{key}-0.9.0-linux-{arch}.tar.gz")])
                         .chain([format!("{key}-cli-0.9.0-macos-universal.zip"), format!("{key}-0.9.0-macos-universal.dmg"), "SHA256SUMS.txt".to_owned()])
                         .map(|name| json!({"name": name, "browser_download_url": format!("{base}/files/{key}/{name}")}))
                         .collect();
@@ -87,12 +106,16 @@ fn releases_stand_in() -> String {
                 ["files", key, "SHA256SUMS.txt"] => {
                     let sum = |data: Vec<u8>| if *key == "gridcraft" { "0".repeat(64) } else { sha256(&data) };
                     let mut sums: String = ["x64", "arm64", "x86"].iter().map(|arch| format!("{}  {key}-0.9.0-windows-{arch}-portable.zip\n", sum(portable_zip(key)))).collect();
+                    let arch = std::env::consts::ARCH;
+                    sums.push_str(&format!("{}  {key}-cli-0.9.0-linux-{arch}.tar.gz\n", sum(tarball(key, true))));
+                    sums.push_str(&format!("{}  {key}-0.9.0-linux-{arch}.tar.gz\n", sum(tarball(key, false))));
                     if cfg!(target_os = "macos") {
                         sums.push_str(&format!("{}  {key}-0.9.0-macos-universal.dmg\n", sum(disk_image(key))));
                     }
                     Some(sums.into_bytes())
                 }
                 ["files", key, name] if name.ends_with("-portable.zip") => Some(portable_zip(key)),
+                ["files", key, name] if name.ends_with(".tar.gz") => Some(tarball(key, name.contains("-cli-"))),
                 ["files", key, name] if name.ends_with(".dmg") => Some(disk_image(key)),
                 _ => None,
             };
@@ -213,7 +236,7 @@ fn a_pdf_opens_in_its_program_and_saves_come_back() {
     h.run_steps(3);
     assert_eq!(h.query_all_by_label("Choose…").count(), 3, "the Files section shows the three programs");
     shot(&mut h, "settings-files");
-    if cfg!(any(windows, target_os = "macos")) {
+    if cfg!(any(windows, target_os = "macos", target_os = "linux")) {
         h.query_all_by_label("Download").next().expect("PdfCraft's Download").click();
         h.run_steps(2);
         assert!(h.state().state.installing.contains_key(&Program::Pdf));
@@ -222,6 +245,13 @@ fn a_pdf_opens_in_its_program_and_saves_come_back() {
         assert!(exe.starts_with(&programs), "{}", exe.display());
         if cfg!(windows) {
             assert!(exe.ends_with("pdfcraft-0.9.0-windows-x64-portable/pdfcraft.exe") || exe.ends_with("pdfcraft-0.9.0-windows-arm64-portable/pdfcraft.exe") || exe.ends_with("pdfcraft.exe"));
+        } else if cfg!(target_os = "linux") {
+            assert_eq!(exe, programs.join("PdfCraft/pdfcraft-0.9.0-linux/bin/pdfcraft"));
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                assert_ne!(std::fs::metadata(&exe).unwrap().permissions().mode() & 0o111, 0, "it can be run");
+            }
         } else {
             // The app copied out of the disk image, which is unmounted and gone.
             assert_eq!(exe, programs.join("PdfCraft/PdfCraft.app/Contents/MacOS/PdfCraft"));
