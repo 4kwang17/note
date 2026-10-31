@@ -488,6 +488,7 @@ impl State {
         self.tree = PageTree::default();
         self.pages.clear();
         self.groups = PageGroups::default();
+        self.tree_loaded = false;
         self.route = Route::Home;
         self.back.clear();
         self.forward.clear();
@@ -665,6 +666,10 @@ impl State {
 
     /// Opens the last page of this workspace, else the first one.
     fn open_start_page(&mut self) {
+        // The tree comes in the background: wherever the user went meanwhile, they stay.
+        if self.route != Route::Home {
+            return;
+        }
         let Some(ws) = self.workspace else { return };
         let last = self.prefs.last_page.get(&ws).copied().filter(|id| self.pages.get(id).is_some_and(Page::is_live));
         let first = || {
