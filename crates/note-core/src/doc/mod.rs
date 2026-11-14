@@ -807,9 +807,14 @@ impl BlockDoc {
         }
     }
 
+    /// An image's width as a fraction of the text column; 0 (or less) goes back to its own size.
     pub fn set_width(&self, txn: &mut TransactionMut, id: &str, width: f32) {
         if let Some(rec) = self.record(txn, id) {
-            rec.insert(txn, key::WIDTH, Any::from(width.clamp(0.05, 1.0) as f64));
+            if width > 0.0 {
+                rec.insert(txn, key::WIDTH, Any::from(width.clamp(0.05, 1.0) as f64));
+            } else {
+                rec.remove(txn, key::WIDTH);
+            }
         }
     }
 
@@ -1091,5 +1096,25 @@ mod tests {
         assert_eq!(old.indent, 0);
         // Markdown doesn't hold it.
         assert_eq!(markdown::blocks_to_markdown(&view.blocks).trim(), "- in");
+    }
+
+    #[test]
+    fn image_width_is_set_kept_in_range_and_cleared() {
+        let doc = Doc::new();
+        let bd = BlockDoc::new(&doc);
+        let mut txn = doc.transact_mut();
+        let a = bd.insert(&mut txn, &NewBlock::new(BlockType::Image), &Placement::End(ROOT.into()));
+        let width = |txn: &TransactionMut| bd.read(txn).blocks[0].props.width;
+        assert_eq!(width(&txn), 0.0, "its own size to begin with");
+        bd.set_width(&mut txn, &a, 0.4);
+        assert!((width(&txn) - 0.4).abs() < 1e-6);
+        bd.set_width(&mut txn, &a, 3.0);
+        assert_eq!(width(&txn), 1.0, "no wider than the column");
+        bd.set_width(&mut txn, &a, 0.01);
+        assert_eq!(width(&txn), 0.05);
+        // 0 takes it off: its own size again.
+        bd.set_width(&mut txn, &a, 0.0);
+        assert_eq!(width(&txn), 0.0);
+        assert!(bd.record(&txn, &a).unwrap().get(&txn, key::WIDTH).is_none());
     }
 }

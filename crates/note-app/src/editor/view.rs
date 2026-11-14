@@ -2750,7 +2750,10 @@ impl PageEditor {
                 return;
             }
             let max_w = width;
-            let w = if props.width > 0.0 { (props.width * max_w).max(60.0) } else { max_w };
+            // While its handle is dragged, the width so far; otherwise the one chosen (0: its own size).
+            let resizing = self.ui_resizing.as_deref() == Some(id.as_str());
+            let frac = if resizing { self.ui_resize_width.unwrap_or(props.width) } else { props.width };
+            let w = if frac > 0.0 { (frac * max_w).max(60.0) } else { max_w };
             let source = if !props.asset.is_empty() {
                 match cx.images.get(&props.asset) {
                     ImageState::Ready(bytes) => Some(egui::Image::from_bytes(format!("bytes://asset/{}", props.asset), bytes)),
@@ -2765,14 +2768,20 @@ impl PageEditor {
             };
             match source {
                 Some(img) => {
-                    // Its own size, narrowed to the column: not fitted to the space left in the
+                    // A chosen width is that width, larger than the picture itself if need be. Else
+                    // its own size, narrowed to the column: not fitted to the space left in the
                     // row, which is a line high (the picture would shrink to nothing).
-                    let resp = ui.add(img.fit_to_original_size(1.0).max_width(w).corner_radius(CornerRadius::same(4)).sense(Sense::click()));
-                    // Drag the right edge to resize.
-                    if editable && resp.hovered() || self.ui_resizing.as_deref() == Some(id.as_str()) {
-                        let handle = Rect::from_center_size(pos2(resp.rect.right() - 6.0, resp.rect.center().y), vec2(6.0, (resp.rect.height() * 0.3).max(24.0)));
-                        let h = ui.interact(handle.expand(4.0), EguiId::unique(("img-resize", &id)), Sense::drag());
-                        ui.painter().rect_filled(handle, CornerRadius::same(3), Color32::from_black_alpha(140));
+                    let img = if frac > 0.0 { img.fit_to_exact_size(vec2(w, f32::INFINITY)) } else { img.fit_to_original_size(1.0).max_width(w) };
+                    let resp = ui.add(img.corner_radius(CornerRadius::same(4)).sense(Sense::click()));
+                    // Drag the right edge to resize; double-click it for the picture's own size.
+                    // Kept up while egui has its drag: the picture then no longer has the pointer
+                    // (nor the hover, which the handle on top takes anyway).
+                    let handle_id = EguiId::unique(("img-resize", &id));
+                    if editable && resp.contains_pointer() || resizing || ui.ctx().is_being_dragged(handle_id) {
+                        let handle = Rect::from_center_size(pos2(resp.rect.right() - 7.0, resp.rect.center().y), vec2(6.0, (resp.rect.height() * 0.3).clamp(24.0, 80.0)));
+                        let h = ui.interact(handle.expand(5.0), handle_id, Sense::click_and_drag()).on_hover_text("Drag to resize, double-click for its own size");
+                        ui.painter().rect_filled(handle, CornerRadius::same(3), Color32::from_black_alpha(160));
+                        ui.painter().rect_stroke(handle, CornerRadius::same(3), Stroke::new(1.0, Color32::from_white_alpha(200)), egui::StrokeKind::Outside);
                         if h.hovered() || h.dragged() {
                             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
                         }
@@ -2782,8 +2791,13 @@ impl PageEditor {
                             self.ui_resizing = Some(id.clone());
                             let frac = ((pos.x - resp.rect.left()) / max_w).clamp(0.1, 1.0);
                             self.ui_resize_width = Some(frac);
+                            ui.ctx().request_repaint();
                         }
-                        if h.drag_stopped() {
+                        // (A click's release also ends a drag, so the double-click goes first.)
+                        if h.double_clicked() {
+                            self.cmds.push(Cmd::SetWidth { id: id.clone(), width: 0.0 });
+                            (self.ui_resize_width, self.ui_resizing) = (None, None);
+                        } else if h.drag_stopped() {
                             if let Some(frac) = self.ui_resize_width.take() {
                                 self.cmds.push(Cmd::SetWidth { id: id.clone(), width: frac });
                             }
