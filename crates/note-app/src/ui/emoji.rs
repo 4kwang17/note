@@ -104,7 +104,7 @@ pub fn picker_popup(button: &Response) -> Option<String> {
     egui::Popup::menu(button).close_behavior(PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
         ui.set_width(300.0);
         let mut q: String = ui.data_mut(|d| d.get_temp(id).unwrap_or_default());
-        ui.add(TextEdit::singleline(&mut q).hint_text("Search emoji").desired_width(f32::INFINITY));
+        ui.add(TextEdit::singleline(&mut q).hint_text("Search emoji").desired_width(f32::INFINITY).margin(crate::ui::widgets::FIELD_MARGIN));
         picked = emoji_grid(ui, &q, 8);
         ui.data_mut(|d| d.insert_temp(id, q));
         if picked.is_some() {
@@ -147,7 +147,7 @@ pub fn page_icon_popup(button: &Response, has_icon: bool) -> Option<IconPick> {
             });
         });
         let hint = if symbols { format!("Search {} icons", icons::SYMBOLS.len()) } else { "Search emoji".to_owned() };
-        ui.add(TextEdit::singleline(&mut q).hint_text(hint).desired_width(f32::INFINITY));
+        ui.add(TextEdit::singleline(&mut q).hint_text(hint).desired_width(f32::INFINITY).margin(crate::ui::widgets::FIELD_MARGIN));
         if symbols {
             ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
                 egui::Grid::new("symbol-grid").spacing(vec2(2.0, 2.0)).show(ui, |ui| {

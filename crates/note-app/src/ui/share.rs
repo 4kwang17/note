@@ -68,7 +68,7 @@ pub fn show(ui: &mut Ui, st: &mut State) {
     let mut change: Option<(String, ShareRole)> = None;
     let mut remove: Option<String> = None;
     let mut copy = false;
-    let modal = egui::Modal::new(egui::Id::unique("share")).show(ui.ctx(), |ui| {
+    let modal = egui::Modal::new(egui::Id::unique("share")).frame(widgets::dialog_frame(ui)).show(ui.ctx(), |ui| {
         ui.set_width(460.0);
         ui.horizontal(|ui| {
             ui.label(RichText::new(format!("Share \u{201c}{}\u{201d}", d.title)).font(bold(16.0)));
@@ -85,7 +85,7 @@ pub fn show(ui: &mut Ui, st: &mut State) {
         };
         if list.can_manage {
             ui.horizontal(|ui| {
-                let te = ui.add(TextEdit::singleline(&mut d.email).hint_text("Email address").desired_width(250.0));
+                let te = ui.add(TextEdit::singleline(&mut d.email).hint_text("Email address").desired_width(250.0).margin(widgets::FIELD_MARGIN));
                 egui::ComboBox::from_id_salt("share-role").selected_text(d.role.label()).show_ui(ui, |ui| {
                     ui.selectable_value(&mut d.role, ShareRole::Viewer, ShareRole::Viewer.label());
                     ui.selectable_value(&mut d.role, ShareRole::Editor, ShareRole::Editor.label());

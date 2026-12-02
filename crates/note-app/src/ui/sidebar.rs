@@ -1,8 +1,12 @@
-//! The sidebar: workspace switcher, navigation, and the page tree in sections (Favorites,
-//! Public, Private, Shared with me, Trash) with drag and drop: between rows, onto the Private
-//! heading (the top level), into the open page's body, and from sub-page blocks of the page.
+//! The sidebar: Utility (Calendar, Graph, Health, Gallery), the page tree in sections with drag
+//! and drop (between rows, onto the Notes or Private heading for the top level, into the open
+//! page's body, and from sub-page blocks of the page), the computer's Files (`ui::files`), and
+//! Search and Settings pinned under them. A vault's tree is one section, Notes (its favourites on
+//! top, the trash last; the vault's menu on its heading); a server's has a workspace switcher
+//! above and Favorites, Public, Private, Shared with me and Trash. Shown in full, or as a rail of
+//! icons whose Notes and Files pop out.
 
-use egui::{Align, Align2, CornerRadius, Id as EguiId, Key, Layout, Rect, RichText, Sense, Stroke, TextEdit, Ui, pos2, vec2};
+use egui::{Align, Align2, CornerRadius, Frame, Id as EguiId, Key, Layout, Margin, Rect, RichText, Sense, Stroke, TextEdit, Ui, pos2, vec2};
 use egui_material_icons::MaterialIcon;
 use egui_material_icons::icons::*;
 use note_core::api::{CreateWorkspace, Id, Workspace};
@@ -30,66 +34,100 @@ pub struct SidebarState {
     pub new_workspace: Option<String>,
     pub join: Option<String>,
     pub icon_for: Option<Id>,
+    /// The page row a file dragged from Files is over (it's copied in when let go). Found again
+    /// each frame.
+    pub file_target: Option<Id>,
+    /// A file dragged from Files is over the Notes heading: a new page for it.
+    pub file_to_top: bool,
 }
 
 pub fn show(ui: &mut Ui, st: &mut State) {
-    let p = st.palette;
     ui.spacing_mut().item_spacing.y = 1.0;
     st.ui.sidebar.drop = None;
     st.ui.sidebar.to_top = false;
     st.ui.sidebar.dropped = None;
-    workspace_switcher(ui, st);
-    ui.add_space(6.0);
-    nav_row(ui, st, ICON_SEARCH, "Search", Some("⌘K"), false, |st| st.ui.search = Some(crate::ui::search::Search::new(st)));
-    nav_row(ui, st, ICON_CALENDAR_MONTH, "Calendar", None, st.route == Route::Calendar, |st| st.navigate(Route::Calendar));
-    nav_row(ui, st, ICON_HUB, "Graph", None, st.route == Route::Graph, |st| st.navigate(Route::Graph));
-    nav_row(ui, st, ICON_FAVORITE, "Health", None, st.route == Route::Health, |st| st.navigate(Route::Health));
-    if st.is_vault() {
-        nav_row(ui, st, ICON_PHOTO_LIBRARY, "Gallery", None, st.route == Route::Gallery, |st| st.navigate(Route::Gallery));
+    st.ui.sidebar.file_target = None;
+    st.ui.sidebar.file_to_top = false;
+    let vault = st.is_vault();
+    // A vault has no workspaces to switch between: its menu is on the Notes heading.
+    if !vault {
+        workspace_switcher(ui, st);
+        ui.add_space(6.0);
     }
-    nav_row(ui, st, ICON_SETTINGS, "Settings", None, st.route == Route::Settings, |st| st.navigate(Route::Settings));
-    ui.add_space(10.0);
+    egui::Panel::bottom("sidebar-bottom").resizable(false).show_separator_line(false).frame(Frame::NONE.inner_margin(Margin { top: 6, ..Margin::ZERO })).show(ui, |ui| bottom_bar(ui, st));
 
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 1.0;
-        if !st.tree_loaded {
-            ui.add_space(12.0);
-            ui.spinner();
-            return;
-        }
-        // Favorites.
-        let favorites: Vec<Id> = st.tree.favorites.iter().copied().filter(|id| st.pages.get(id).is_some_and(|p| p.is_live())).collect();
+        utility(ui, st);
+        ui.add_space(8.0);
+        sections(ui, st);
+        ui.add_space(40.0);
+    });
+
+    finish_drag(ui, st);
+    rename_commit(ui, st);
+    workspace_dialogs(ui, st);
+}
+
+/// The page tree's sections (a vault's Notes; a server's Favorites, Public, Private, Shared with
+/// me and Trash): in the sidebar, or popped out of the rail.
+fn sections(ui: &mut Ui, st: &mut State) {
+    sections_but_files(ui, st);
+    ui.add_space(10.0);
+    files_section(ui, st);
+}
+
+/// The page tree's sections (in the rail's Notes, without Files).
+fn sections_but_files(ui: &mut Ui, st: &mut State) {
+    let p = st.palette;
+    let vault = st.is_vault();
+    if !st.tree_loaded {
+        ui.add_space(12.0);
+        ui.spinner();
+        return;
+    }
+    let favorites: Vec<Id> = st.tree.favorites.iter().copied().filter(|id| st.pages.get(id).is_some_and(|p| p.is_live())).collect();
+    let groups = st.groups.clone();
+    if !vault {
         if !favorites.is_empty() && section(ui, st, "Favorites", None) {
-            for id in favorites {
-                if let Some(node) = node_of(st, id) {
+            for id in &favorites {
+                if let Some(node) = node_of(st, *id) {
                     tree_row(ui, st, &node, 0, "fav");
                 }
             }
         }
-        let groups = st.groups.clone();
         if !groups.public_roots.is_empty() && section(ui, st, "Public", Some("Pages you shared")) {
             for n in &groups.public_roots {
                 tree_row(ui, st, n, 0, "pub");
             }
         }
-        let can_create = st.can_edit_workspace();
-        let add_private = can_create.then_some(ICON_ADD);
-        let (open, heading) = section_header(ui, st, "Private", add_private);
-        top_level_drop(ui, st, heading);
-        if open {
-            for n in &groups.private_roots {
-                tree_row(ui, st, n, 0, "priv");
-            }
-            if groups.private_roots.is_empty() {
-                ui.label(RichText::new("    No pages yet").size(12.5).color(p.faint));
-            }
-            if can_create {
-                let r = plain_row(ui, &p, ICON_ADD, "New page", false);
-                if r.clicked() {
-                    st.create_page(None, true);
-                }
+    }
+    let can_create = st.can_edit_workspace();
+    let add_private = can_create.then_some(ICON_ADD);
+    let (open, heading) = section_header(ui, st, if vault { "Notes" } else { "Private" }, add_private, vault.then_some(Menu::Vault));
+    top_level_drop(ui, st, heading);
+    if open {
+        if vault && !favorites.is_empty() {
+            favorites_group(ui, st, &favorites);
+        }
+        for n in &groups.private_roots {
+            tree_row(ui, st, n, 0, "priv");
+        }
+        if groups.private_roots.is_empty() {
+            ui.label(RichText::new("    No pages yet").size(12.5).color(p.faint));
+        }
+        if can_create {
+            let r = plain_row(ui, &p, ICON_ADD, "New page", false);
+            if r.clicked() {
+                st.create_page(None, true);
             }
         }
+        if vault {
+            ui.add_space(4.0);
+            trash_section(ui, st, &groups.trash);
+        }
+    }
+    if !vault {
         if !groups.shared_with_me.is_empty() && section(ui, st, "Shared with me", None) {
             for s in &groups.shared_with_me {
                 let resp = tree_row(ui, st, &s.node, 0, "shared");
@@ -100,12 +138,82 @@ pub fn show(ui: &mut Ui, st: &mut State) {
         }
         ui.add_space(12.0);
         trash_section(ui, st, &groups.trash);
-        ui.add_space(40.0);
-    });
+    }
+}
 
-    finish_drag(ui, st);
-    rename_commit(ui, st);
-    workspace_dialogs(ui, st);
+/// The computer's files, under their heading.
+fn files_section(ui: &mut Ui, st: &mut State) {
+    if section_header(ui, st, "Files", None, Some(Menu::Files)).0 {
+        crate::ui::files::tree_ui(ui, st);
+    }
+}
+
+/// Calendar, Graph, Health and (in a vault) Gallery, under a heading that stays closed until
+/// it's opened.
+fn utility(ui: &mut Ui, st: &mut State) {
+    let open = st.prefs.utility_open;
+    if heading(ui, st, "Utility", open, None, None).0 {
+        st.prefs.utility_open = !open;
+        st.prefs.save();
+    }
+    if !open {
+        return;
+    }
+    nav_row(ui, st, ICON_CALENDAR_MONTH, "Calendar", None, st.route == Route::Calendar, |st| st.navigate(Route::Calendar));
+    nav_row(ui, st, ICON_HUB, "Graph", None, st.route == Route::Graph, |st| st.navigate(Route::Graph));
+    nav_row(ui, st, ICON_FAVORITE, "Health", None, st.route == Route::Health, |st| st.navigate(Route::Health));
+    if st.is_vault() {
+        nav_row(ui, st, ICON_PHOTO_LIBRARY, "Gallery", None, st.route == Route::Gallery, |st| st.navigate(Route::Gallery));
+    }
+}
+
+/// A vault's favourite pages, at the top of Notes under a row that folds them away.
+fn favorites_group(ui: &mut Ui, st: &mut State, favorites: &[Id]) {
+    let p = st.palette;
+    let open = !st.prefs.collapsed_sections.contains("Favorites");
+    if plain_row(ui, &p, ICON_STAR, "Favorites", false).clicked() {
+        if open {
+            st.prefs.collapsed_sections.insert("Favorites".into());
+        } else {
+            st.prefs.collapsed_sections.remove("Favorites");
+        }
+        st.prefs.save();
+    }
+    if open {
+        for id in favorites {
+            if let Some(node) = node_of(st, *id) {
+                tree_row(ui, st, &node, 1, "fav");
+            }
+        }
+    }
+}
+
+/// Search and Settings, pinned under the sections.
+fn bottom_bar(ui: &mut Ui, st: &mut State) {
+    let p = st.palette;
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
+    let gear = Rect::from_min_max(pos2(rect.right() - ROW - 4.0, rect.top()), rect.max);
+    let fold = gear.translate(vec2(-(ROW + 6.0), 0.0));
+    let search = ui.interact(Rect::from_min_max(rect.min, pos2(fold.left() - 4.0, rect.bottom())), EguiId::unique("sidebar-search"), Sense::click());
+    paint_row(ui, &p, &search, ICON_SEARCH, "Search", false);
+    ui.painter().text(pos2(search.rect.right() - 8.0, search.rect.center().y), Align2::RIGHT_CENTER, "⌘K", font(11.5), p.faint);
+    if search.clicked() {
+        st.ui.search = Some(crate::ui::search::Search::new(st));
+    }
+    if icon_at(ui, &p, fold, ICON_LEFT_PANEL_CLOSE, "Icons only", false).clicked() {
+        st.prefs.sidebar_icons = true;
+        st.prefs.save();
+    }
+    let settings = ui.interact(gear, EguiId::unique("sidebar-settings"), Sense::click());
+    settings.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Settings"));
+    let active = st.route == Route::Settings;
+    if active || settings.hovered() {
+        ui.painter().rect_filled(gear, CornerRadius::same(5), if active { p.selected } else { p.hover });
+    }
+    ui.painter().text(gear.center(), Align2::CENTER_CENTER, ICON_SETTINGS.codepoint, egui::FontId::new(18.0, ICON_SETTINGS.font_family()), if active { p.text } else { p.muted });
+    if settings.on_hover_text("Settings").clicked() {
+        st.navigate(Route::Settings);
+    }
 }
 
 fn node_of(st: &State, id: Id) -> Option<TreeNode> {
@@ -115,13 +223,9 @@ fn node_of(st: &State, id: Id) -> Option<TreeNode> {
     Some(TreeNode { page, children: children.into_iter().filter_map(|c| node_of(st, c.id)).collect() })
 }
 
-fn section(ui: &mut Ui, st: &mut State, title: &str, _tip: Option<&str>) -> bool {
-    section_with_add(ui, st, title, None)
-}
-
 /// A collapsible section header; returns whether it's open.
-fn section_with_add(ui: &mut Ui, st: &mut State, title: &str, add: Option<MaterialIcon>) -> bool {
-    section_header(ui, st, title, add).0
+fn section(ui: &mut Ui, st: &mut State, title: &str, _tip: Option<&str>) -> bool {
+    section_header(ui, st, title, None, None).0
 }
 
 /// Pages being dragged: a sidebar row, or sub-page blocks of the open page.
@@ -136,8 +240,16 @@ fn may_drop(st: &State, pages: &[Id], parent: Option<Id>) -> bool {
     pages.iter().all(|p| note_core::tree::can_move(&st.tree.pages, *p, parent) && can_drop_on_parent(*p, parent, &st.tree, &me_email, ws, st.can_edit_workspace()))
 }
 
-/// The Private heading takes dragged pages to the top level.
+/// The Notes (or Private) heading takes dragged pages to the top level, and a file dragged from
+/// Files into a new page.
 fn top_level_drop(ui: &mut Ui, st: &mut State, heading: Rect) {
+    if st.files.dragging.is_some() {
+        if st.can_edit_workspace() && ui.ctx().pointer_latest_pos().is_some_and(|pos| heading.contains(pos)) {
+            ui.painter().rect_stroke(heading, CornerRadius::same(5), Stroke::new(2.0, st.palette.selection.gamma_multiply(3.0)), egui::StrokeKind::Inside);
+            st.ui.sidebar.file_to_top = true;
+        }
+        return;
+    }
     let Some(pages) = dragged(st) else { return };
     let over = ui.ctx().pointer_interact_pos().is_some_and(|pos| heading.contains(pos));
     if over && may_drop(st, &pages, None) {
@@ -146,36 +258,97 @@ fn top_level_drop(ui: &mut Ui, st: &mut State, heading: Rect) {
     }
 }
 
-/// A collapsible section header: whether it's open, and where it is.
-fn section_header(ui: &mut Ui, st: &mut State, title: &str, add: Option<MaterialIcon>) -> (bool, Rect) {
+/// The rail's width, its frame's margins included.
+pub const RAIL: f32 = 52.0;
+
+/// The sidebar as a rail of icons: Utility's four, Notes and Files (their trees pop out over the
+/// page and go once something is opened), and Search, the full sidebar and Settings at the
+/// bottom.
+pub fn rail(ui: &mut Ui, st: &mut State) {
     let p = st.palette;
-    let open = !st.prefs.collapsed_sections.contains(title);
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, title));
-    if resp.hovered() {
-        ui.painter().rect_filled(rect, CornerRadius::same(5), p.hover);
-    }
-    ui.painter().text(pos2(rect.left() + 6.0, rect.center().y), Align2::LEFT_CENTER, title, font(12.0), p.muted);
-    if resp.hovered() {
-        let glyph = if open { ICON_EXPAND_MORE } else { ICON_CHEVRON_RIGHT };
-        let x = rect.left() + 12.0 + ui.painter().layout_no_wrap(title.to_owned(), font(12.0), p.muted).size().x;
-        ui.painter().text(pos2(x, rect.center().y), Align2::LEFT_CENTER, glyph.codepoint, egui::FontId::new(16.0, glyph.font_family()), p.muted);
-    }
-    let mut add_clicked = false;
-    if let Some(icon) = add
-        && (resp.hovered() || ui.rect_contains_pointer(rect))
-    {
-        let r = Rect::from_center_size(pos2(rect.right() - 14.0, rect.center().y), vec2(22.0, 22.0));
-        let b = ui.interact(r, EguiId::unique(("section-add", title)), Sense::click()).on_hover_text("New page");
-        if b.hovered() {
-            ui.painter().rect_filled(r, CornerRadius::same(4), p.hover);
+    ui.spacing_mut().item_spacing.y = 2.0;
+    st.ui.sidebar.drop = None;
+    st.ui.sidebar.to_top = false;
+    st.ui.sidebar.dropped = None;
+    st.ui.sidebar.file_target = None;
+    st.ui.sidebar.file_to_top = false;
+    egui::Panel::bottom("rail-bottom").resizable(false).show_separator_line(false).frame(Frame::NONE).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 2.0;
+        if rail_button(ui, &p, ICON_SEARCH, "Search", false).on_hover_text("Search  ⌘K").clicked() {
+            st.ui.search = Some(crate::ui::search::Search::new(st));
         }
-        ui.painter().text(r.center(), Align2::CENTER_CENTER, icon.codepoint, egui::FontId::new(17.0, icon.font_family()), p.muted);
-        add_clicked = b.clicked();
+        if rail_button(ui, &p, ICON_LEFT_PANEL_OPEN, "Full sidebar", false).on_hover_text("Full sidebar").clicked() {
+            st.prefs.sidebar_icons = false;
+            st.prefs.save();
+        }
+        if rail_button(ui, &p, ICON_SETTINGS, "Settings", st.route == Route::Settings).on_hover_text("Settings").clicked() {
+            st.navigate(Route::Settings);
+        }
+    });
+    let mut utilities = vec![(ICON_CALENDAR_MONTH, "Calendar", Route::Calendar), (ICON_HUB, "Graph", Route::Graph), (ICON_FAVORITE, "Health", Route::Health)];
+    if st.is_vault() {
+        utilities.push((ICON_PHOTO_LIBRARY, "Gallery", Route::Gallery));
     }
-    if add_clicked {
-        st.create_page(None, true);
-    } else if resp.clicked() {
+    for (icon, name, route) in utilities {
+        if rail_button(ui, &p, icon, name, st.route == route).on_hover_text(name).clicked() {
+            st.navigate(route);
+        }
+    }
+    ui.add_space(4.0);
+    let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 9.0), Sense::hover());
+    ui.painter().hline(line.x_range().shrink(6.0), line.center().y, Stroke::new(1.0, p.border));
+    let name = if st.is_vault() { "Notes" } else { "Pages" };
+    let notes = rail_button(ui, &p, ICON_DESCRIPTION, name, matches!(st.route, Route::Page(_))).on_hover_text(name);
+    pop_out(ui, st, &notes, sections_but_files);
+    let files = rail_button(ui, &p, ICON_FOLDER, "Files", matches!(st.route, Route::File(_))).on_hover_text("Files");
+    pop_out(ui, st, &files, crate::ui::files::tree_ui);
+    finish_drag(ui, st);
+    rename_commit(ui, st);
+    workspace_dialogs(ui, st);
+}
+
+/// `contents` popped out of a rail's icon, over the page; it goes once something is opened.
+fn pop_out(ui: &mut Ui, st: &mut State, icon: &egui::Response, contents: fn(&mut Ui, &mut State)) {
+    let popup = egui::Popup::from_toggle_button_response(icon).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).align(egui::RectAlign::RIGHT_START).gap(14.0).width(280.0);
+    let popup_id = popup.get_id();
+    let before = st.route.clone();
+    let max_height = (ui.ctx().content_rect().height() - icon.rect.top() - 16.0).max(200.0);
+    popup.show(|ui| {
+        // As tall as there's room for, once the tree needs scrolling.
+        egui::ScrollArea::vertical().max_height(max_height).min_scrolled_height(max_height).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 1.0;
+            contents(ui, st);
+        });
+    });
+    // Something opened: the tree goes, and the page or file has the room.
+    if st.route != before {
+        egui::Popup::close_id(ui.ctx(), popup_id);
+    }
+}
+
+/// An icon of the rail, filled while it's the open one or hovered.
+fn rail_button(ui: &mut Ui, p: &Palette, icon: MaterialIcon, name: &str, active: bool) -> egui::Response {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
+    icon_at(ui, p, rect, icon, name, active)
+}
+
+/// A button showing only `icon`, named `name` (for screen readers and tests), at `rect`.
+fn icon_at(ui: &mut Ui, p: &Palette, rect: Rect, icon: MaterialIcon, name: &str, active: bool) -> egui::Response {
+    let resp = ui.interact(rect, EguiId::unique(("icon-button", name)), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+    if active || resp.hovered() {
+        ui.painter().rect_filled(rect, CornerRadius::same(5), if active { p.selected } else { p.hover });
+    }
+    ui.painter().text(rect.center(), Align2::CENTER_CENTER, icon.codepoint, egui::FontId::new(19.0, icon.font_family()), if active { p.text } else { p.muted });
+    resp
+}
+
+/// A collapsible section header: whether it's open, and where it is. `menu`: the vault's menu
+/// on it.
+fn section_header(ui: &mut Ui, st: &mut State, title: &str, add: Option<MaterialIcon>, menu: Option<Menu>) -> (bool, Rect) {
+    let open = !st.prefs.collapsed_sections.contains(title);
+    let (clicked, rect) = heading(ui, st, title, open, add, menu);
+    if clicked {
         if open {
             st.prefs.collapsed_sections.insert(title.to_owned());
         } else {
@@ -186,8 +359,80 @@ fn section_header(ui: &mut Ui, st: &mut State, title: &str, add: Option<Material
     (open, rect)
 }
 
+/// A menu on a section's heading.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Menu {
+    /// The vault's: where it is, other vaults, importing, closing.
+    Vault,
+    /// Files': opening a file, hidden files.
+    Files,
+}
+
+/// A section's heading: its title, a chevron (shown while it's closed, or hovered), and buttons
+/// for a new page (`add`, while hovered) and a menu. Returns whether the heading itself was
+/// clicked (to open or close it), and where it is.
+fn heading(ui: &mut Ui, st: &mut State, title: &str, open: bool, add: Option<MaterialIcon>, menu: Option<Menu>) -> (bool, Rect) {
+    let p = st.palette;
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, title));
+    if resp.hovered() {
+        ui.painter().rect_filled(rect, CornerRadius::same(5), p.hover);
+    }
+    ui.painter().text(pos2(rect.left() + 6.0, rect.center().y), Align2::LEFT_CENTER, title, font(12.0), p.muted);
+    if resp.hovered() || !open {
+        let glyph = if open { ICON_EXPAND_MORE } else { ICON_CHEVRON_RIGHT };
+        let x = rect.left() + 12.0 + ui.painter().layout_no_wrap(title.to_owned(), font(12.0), p.muted).size().x;
+        ui.painter().text(pos2(x, rect.center().y), Align2::LEFT_CENTER, glyph.codepoint, egui::FontId::new(16.0, glyph.font_family()), p.muted);
+    }
+    let mut on_button = false;
+    let mut right = rect.right() - 14.0;
+    let vault = st.vault_path();
+    if let Some(menu) = menu.filter(|m| *m != Menu::Vault || vault.is_some()) {
+        let (name, about) = match menu {
+            Menu::Vault => ("Vault menu", "This vault: other vaults, importing, closing"),
+            Menu::Files => ("Files menu", "Opening a file, hidden files"),
+        };
+        let r = Rect::from_center_size(pos2(right, rect.center().y), vec2(22.0, 22.0));
+        let b = ui.interact(r, EguiId::unique(("section-menu", title)), Sense::click());
+        b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+        if b.hovered() {
+            ui.painter().rect_filled(r, CornerRadius::same(4), p.hover);
+        }
+        ui.painter().text(r.center(), Align2::CENTER_CENTER, ICON_MORE_HORIZ.codepoint, egui::FontId::new(17.0, ICON_MORE_HORIZ.font_family()), p.muted);
+        let b = b.on_hover_text(about);
+        on_button |= b.clicked();
+        egui::Popup::menu(&b).width(260.0).show(|ui| match (menu, &vault) {
+            (Menu::Vault, Some(path)) => vault_menu(ui, st, path),
+            _ => crate::ui::files::menu(ui, st),
+        });
+        right -= 24.0;
+    }
+    if let Some(icon) = add
+        && (resp.hovered() || ui.rect_contains_pointer(rect))
+    {
+        let r = Rect::from_center_size(pos2(right, rect.center().y), vec2(22.0, 22.0));
+        let b = ui.interact(r, EguiId::unique(("section-add", title)), Sense::click()).on_hover_text("New page");
+        if b.hovered() {
+            ui.painter().rect_filled(r, CornerRadius::same(4), p.hover);
+        }
+        ui.painter().text(r.center(), Align2::CENTER_CENTER, icon.codepoint, egui::FontId::new(17.0, icon.font_family()), p.muted);
+        if b.clicked() {
+            on_button = true;
+            st.create_page(None, true);
+        }
+    }
+    (resp.clicked() && !on_button, rect)
+}
+
 fn plain_row(ui: &mut Ui, p: &Palette, icon: MaterialIcon, label: &str, active: bool) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
+    let (_, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
+    paint_row(ui, p, &resp, icon, label, active);
+    resp
+}
+
+/// A row's look: its icon and label, filled while it's the open one or hovered.
+fn paint_row(ui: &Ui, p: &Palette, resp: &egui::Response, icon: MaterialIcon, label: &str, active: bool) {
+    let rect = resp.rect;
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
     if active {
         ui.painter().rect_filled(rect, CornerRadius::same(5), p.selected);
@@ -196,7 +441,6 @@ fn plain_row(ui: &mut Ui, p: &Palette, icon: MaterialIcon, label: &str, active: 
     }
     ui.painter().text(pos2(rect.left() + 16.0, rect.center().y), Align2::CENTER_CENTER, icon.codepoint, egui::FontId::new(18.0, icon.font_family()), p.muted);
     ui.painter().text(pos2(rect.left() + 32.0, rect.center().y), Align2::LEFT_CENTER, label, font(14.0), if active { p.text } else { p.text.gamma_multiply(0.9) });
-    resp
 }
 
 fn nav_row(ui: &mut Ui, st: &mut State, icon: MaterialIcon, label: &str, shortcut: Option<&str>, active: bool, action: impl FnOnce(&mut State)) {
@@ -277,7 +521,7 @@ fn vault_menu(ui: &mut Ui, st: &mut State, path: &std::path::Path) {
     let p = st.palette;
     ui.label(RichText::new(crate::ui::welcome::short_path(path)).size(12.0).color(p.muted));
     ui.add_space(4.0);
-    if ui.button("Show in Finder").clicked() {
+    if ui.button(format!("Show in {}", file_manager())).clicked() {
         reveal(path);
         ui.close();
     }
@@ -304,10 +548,6 @@ fn vault_menu(ui: &mut Ui, st: &mut State, path: &std::path::Path) {
         crate::ui::import::open(st, None);
     }
     ui.separator();
-    if ui.button("Settings").clicked() {
-        st.navigate(Route::Settings);
-        ui.close();
-    }
     if ui.button("Close vault").clicked() {
         ui.close();
         st.close_vault();
@@ -317,6 +557,17 @@ fn vault_menu(ui: &mut Ui, st: &mut State, path: &std::path::Path) {
 fn open_vault(st: &mut State, path: std::path::PathBuf) {
     if let Err(e) = st.open_vault(path) {
         st.error(format!("Couldn't open the vault: {e}"));
+    }
+}
+
+/// This computer's file manager, by name ("Show in Finder").
+pub fn file_manager() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "Finder"
+    } else if cfg!(windows) {
+        "File Explorer"
+    } else {
+        "the file manager"
     }
 }
 
@@ -351,6 +602,11 @@ fn tree_row(ui: &mut Ui, st: &mut State, node: &TreeNode, depth: usize, section:
         ui.painter().rect_filled(rect, CornerRadius::same(5), p.selected);
     } else if resp.hovered() && moving.is_none() {
         ui.painter().rect_filled(rect, CornerRadius::same(5), p.hover);
+    }
+    // A file dragged from Files over the row: copied into this page when let go.
+    if st.files.dragging.is_some() && ui.ctx().pointer_latest_pos().is_some_and(|pos| rect.contains(pos)) && st.access(id).is_some_and(|a| a.can_edit()) {
+        ui.painter().rect_stroke(rect, CornerRadius::same(5), Stroke::new(2.0, p.selection.gamma_multiply(3.0)), egui::StrokeKind::Inside);
+        st.ui.sidebar.file_target = Some(id);
     }
     let x0 = rect.left() + 4.0 + depth as f32 * INDENT;
 
@@ -601,8 +857,8 @@ fn trash_section(ui: &mut Ui, st: &mut State, trash: &[note_core::api::Page]) {
     if !open {
         return;
     }
+    // Empty: the row alone says so.
     if trash.is_empty() {
-        ui.label(RichText::new("    Nothing in the trash").size(12.5).color(p.faint));
         return;
     }
     for page in trash {
@@ -737,11 +993,11 @@ fn workspace_dialogs(ui: &mut Ui, st: &mut State) {
     if let Some(name) = st.ui.sidebar.new_workspace.clone() {
         let mut name = name;
         let mut done: Option<bool> = None;
-        egui::Modal::new(EguiId::unique("new-workspace")).show(ui.ctx(), |ui| {
+        egui::Modal::new(EguiId::unique("new-workspace")).frame(widgets::dialog_frame(ui)).show(ui.ctx(), |ui| {
             ui.set_width(340.0);
             ui.label(RichText::new("Create a workspace").font(bold(16.0)));
             ui.add_space(8.0);
-            let r = ui.add(TextEdit::singleline(&mut name).hint_text("Workspace name").desired_width(f32::INFINITY));
+            let r = ui.add(TextEdit::singleline(&mut name).hint_text("Workspace name").desired_width(f32::INFINITY).margin(widgets::FIELD_MARGIN));
             let entered = widgets::dialog_field_focus(ui, &r);
             ui.add_space(10.0);
             ui.horizontal(|ui| {
@@ -775,12 +1031,12 @@ fn workspace_dialogs(ui: &mut Ui, st: &mut State) {
     if let Some(link) = st.ui.sidebar.join.clone() {
         let mut link = link;
         let mut done: Option<bool> = None;
-        egui::Modal::new(EguiId::unique("join-workspace")).show(ui.ctx(), |ui| {
+        egui::Modal::new(EguiId::unique("join-workspace")).frame(widgets::dialog_frame(ui)).show(ui.ctx(), |ui| {
             ui.set_width(380.0);
             ui.label(RichText::new("Join a workspace").font(bold(16.0)));
             ui.label(RichText::new("Paste the invite link someone sent you.").color(p.muted));
             ui.add_space(8.0);
-            let r = ui.add(TextEdit::singleline(&mut link).hint_text("http://…/invite/…").desired_width(f32::INFINITY));
+            let r = ui.add(TextEdit::singleline(&mut link).hint_text("http://…/invite/…").desired_width(f32::INFINITY).margin(widgets::FIELD_MARGIN));
             let entered = widgets::dialog_field_focus(ui, &r);
             ui.add_space(10.0);
             ui.horizontal(|ui| {

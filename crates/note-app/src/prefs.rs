@@ -44,10 +44,18 @@ pub struct Prefs {
     pub style: Style,
     pub sidebar_width: f32,
     pub sidebar_open: bool,
+    /// The sidebar shown as a rail of icons rather than in full (when it's shown).
+    pub sidebar_icons: bool,
     /// Expanded pages in the sidebar tree.
     pub expanded: HashSet<Id>,
     /// Collapsed sidebar sections by name.
     pub collapsed_sections: HashSet<String>,
+    /// The sidebar's Utility (Calendar, Graph, Health, Gallery) is open: closed until opened.
+    pub utility_open: bool,
+    /// Open folders in the sidebar's Files.
+    pub files_expanded: HashSet<PathBuf>,
+    /// Files shows hidden files (names starting with a dot).
+    pub files_hidden: bool,
     pub calendar_mode: CalendarMode,
     /// Let other devices on the network use the built-in server.
     pub local_network: bool,
@@ -59,9 +67,6 @@ pub struct Prefs {
     pub ai: crate::ai::AiPrefs,
     /// Reading aloud and dictation.
     pub voice: crate::voice::VoicePrefs,
-    /// Programs chosen to open attached files, by [`crate::open_with::Program::key`] (unset:
-    /// found where they're installed).
-    pub programs: HashMap<String, String>,
 }
 
 impl Default for Prefs {
@@ -77,8 +82,12 @@ impl Default for Prefs {
             style: Style::Notes,
             sidebar_width: 260.0,
             sidebar_open: true,
+            sidebar_icons: false,
             expanded: HashSet::new(),
             collapsed_sections: HashSet::new(),
+            utility_open: false,
+            files_expanded: HashSet::new(),
+            files_hidden: false,
             calendar_mode: CalendarMode::Month,
             local_network: false,
             local_port: 7878,
@@ -86,7 +95,6 @@ impl Default for Prefs {
             recent_vaults: Vec::new(),
             ai: crate::ai::AiPrefs::default(),
             voice: crate::voice::VoicePrefs::default(),
-            programs: HashMap::new(),
         }
     }
 }

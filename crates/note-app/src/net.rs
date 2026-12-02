@@ -308,7 +308,7 @@ pub struct Net {
     pub api: Api,
     tx: Sender<Job>,
     rx: Receiver<Job>,
-    ctx: egui::Context,
+    pub ctx: egui::Context,
     live_tx: Option<UnboundedSender<ClientMsg>>,
     live_task: Option<tokio::task::JoinHandle<()>>,
     /// Requests that must reach the server in the order they were made, run one by one.
@@ -485,7 +485,7 @@ impl Net {
 #[derive(Clone)]
 pub struct Poster {
     tx: Sender<Job>,
-    ctx: egui::Context,
+    pub ctx: egui::Context,
 }
 
 impl Poster {

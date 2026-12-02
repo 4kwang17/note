@@ -1,6 +1,6 @@
 //! Small shared pieces: the top bar, avatars, icon buttons, page icons.
 
-use egui::{Align, Align2, Color32, CornerRadius, Layout, Response, Sense, Stroke, Ui, vec2};
+use egui::{Align, Align2, Color32, CornerRadius, Frame, Layout, Margin, Response, Sense, Stroke, Ui, vec2};
 use egui_material_icons::MaterialIcon;
 use egui_material_icons::icons::*;
 
@@ -8,6 +8,15 @@ use crate::app::State;
 use crate::theme::{Palette, font};
 
 pub const TOP_BAR: f32 = 44.0;
+
+/// Inside a text field, set on each: egui's own (the button padding) is lost while a single-line
+/// field has the focus, which puts its text against the border.
+pub const FIELD_MARGIN: Margin = Margin::symmetric(8, 4);
+
+/// A dialog's frame: the popup look with room to breathe (a popup's own margin is a menu's).
+pub fn dialog_frame(ui: &Ui) -> Frame {
+    Frame::popup(ui.style()).inner_margin(Margin::same(22)).corner_radius(CornerRadius::same(12))
+}
 
 /// A frameless icon button with a tooltip.
 pub fn icon_button(ui: &mut Ui, icon: MaterialIcon, tip: &str, p: &Palette) -> Response {

@@ -60,7 +60,11 @@ fn vault() {
     let home = tempfile::tempdir().unwrap();
     let docs = tempfile::tempdir().unwrap();
     // SAFETY: the only test in this binary.
-    unsafe { std::env::set_var("NOTES_HOME", home.path()) };
+    unsafe {
+        std::env::set_var("NOTES_HOME", home.path());
+        // The vault is made in `docs`: Files shows it under Home.
+        std::env::set_var("NOTES_FILES_HOME", docs.path());
+    }
     let mut h = Harness::builder().with_size([1100.0, 760.0]).with_theme(egui::Theme::Light).build_eframe(|cc| NotesApp::new(cc));
     h.run_steps(4);
     for choice in ["Open a folder as a vault", "Create a new vault", "Connect to a server"] {
@@ -97,7 +101,7 @@ fn vault() {
     h.state_mut().state.navigate(Route::Settings);
     h.state_mut().state.ui.settings.section = note_app::ui::settings::Section::Server;
     h.run_steps(4);
-    assert!(h.query_by_label("\u{e2c8}  Show in Finder").is_some());
+    assert!(h.query_by_label(&format!("\u{e2c8}  Show in {}", note_app::ui::sidebar::file_manager())).is_some());
     assert!(h.query_by_label("Members").is_none() && h.query_by_label("Invites").is_none(), "nobody else to manage");
     shot(&mut h, "vault-05-settings");
 

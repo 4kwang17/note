@@ -84,6 +84,7 @@ pub fn router(state: AppState) -> Router {
         .merge(import_api::routes())
         .merge(calendar::routes())
         .merge(health::routes())
+        .merge(vault::routes())
         .merge(ws::routes())
         .merge(landing::routes())
         // Uploads are capped at 10 MB; leave room for multipart framing.

@@ -2,6 +2,8 @@
 //! checked with the study site's grading ([`note_core::quiz`]). Answers belong to the open
 //! page (they aren't saved), like toggles left open.
 
+use std::ops::Range;
+
 use egui::{Align, Align2, Color32, CornerRadius, Frame, Id as EguiId, Layout, Margin, Rect, RichText as Label, Sense, Stroke, Ui, vec2};
 use egui_material_icons::icons::*;
 use note_core::doc::{BlockType, NewBlock};
@@ -17,6 +19,10 @@ use crate::ui::widgets;
 pub struct QuizState {
     /// The question these answers are for: a changed question starts over.
     source: String,
+    /// Character ranges of the question and choices in the spoken card, in source order.
+    speech_parts: Vec<Range<usize>>,
+    reading: Option<Range<usize>>,
+    pub(super) reading_rects: Vec<Rect>,
     /// How many times it was started over (each round shuffles anew).
     round: u64,
     chosen: Vec<usize>,
@@ -49,6 +55,13 @@ impl QuizState {
                 break;
             }
         }
+    }
+
+    fn selection(&self, part: usize) -> Option<Range<usize>> {
+        let read = self.reading.as_ref()?;
+        let span = self.speech_parts.get(part)?;
+        let local = read.start.max(span.start).saturating_sub(span.start)..read.end.min(span.end).saturating_sub(span.start);
+        (!local.is_empty()).then_some(local)
     }
 
     fn response(&self, q: &Question) -> Response {
@@ -105,9 +118,14 @@ const LETTERS: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 /// The card for a question; `number` counts quiz blocks on the page. Returns whether the
 /// pencil (edit the question's text) was clicked.
 #[allow(clippy::too_many_arguments)]
-pub fn show(ui: &mut Ui, id: &str, question: &Question, source: &str, number: usize, state: &mut QuizState, width: f32, editable: bool, p: &Palette) -> bool {
+pub fn show(ui: &mut Ui, id: &str, question: &Question, source: &str, number: usize, state: &mut QuizState, reading: Option<Range<usize>>, width: f32, editable: bool, p: &Palette) -> bool {
     if state.source != source || (state.choice_order.len() != question.choices.len()) {
         state.start(question, id, source);
+    }
+    state.reading = reading;
+    state.reading_rects.clear();
+    if state.reading.is_some() && state.speech_parts.is_empty() {
+        state.speech_parts = narration(question, id, source, Some(state)).1;
     }
     let mut edit = false;
     let card = if p.dark { p.sidebar } else { Color32::WHITE };
@@ -125,7 +143,7 @@ pub fn show(ui: &mut Ui, id: &str, question: &Question, source: &str, number: us
                 });
             }
         });
-        markdown(ui, &question.stem, inner, 15.5, p);
+        markdown_reading(ui, &question.stem, inner, 15.5, p, state.selection(0), &mut state.reading_rects);
         ui.add_space(4.0);
         answer_ui(ui, id, question, state, inner, p);
         ui.add_space(4.0);
@@ -199,7 +217,12 @@ fn answer_ui(ui: &mut Ui, id: &str, q: &Question, state: &mut QuizState, width: 
             for (k, &c) in state.choice_order.clone().iter().enumerate() {
                 let chosen = state.chosen.contains(&c);
                 let mark = done.then(|| (q.choices[c].correct, chosen));
-                if option_row(ui, (id, "choice", c), LETTERS.chars().nth(k), &q.choices[c].text, chosen, multi, mark, width, p) && !done {
+                let selection = state.selection(c + 1);
+                let letter_read = state.reading.as_ref().is_some_and(|r| {
+                    let start = state.speech_parts[c + 1].start;
+                    r.start < start && r.end > start.saturating_sub(3)
+                });
+                if option_row(ui, (id, "choice", c), LETTERS.chars().nth(k), &q.choices[c].text, chosen, multi, mark, width, p, selection, letter_read, &mut state.reading_rects) && !done {
                     if multi {
                         if chosen {
                             state.chosen.retain(|x| *x != c);
@@ -216,7 +239,7 @@ fn answer_ui(ui: &mut Ui, id: &str, q: &Question, state: &mut QuizState, width: 
             for (k, value) in [true, false].into_iter().enumerate() {
                 let chosen = state.truth == Some(value);
                 let mark = done.then(|| (q.truth == Some(value), chosen));
-                if option_row(ui, (id, "truth", k), None, if value { "True" } else { "False" }, chosen, false, mark, width, p) && !done {
+                if option_row(ui, (id, "truth", k), None, if value { "True" } else { "False" }, chosen, false, mark, width, p, None, false, &mut state.reading_rects) && !done {
                     state.truth = Some(value);
                 }
             }
@@ -296,7 +319,7 @@ fn answer_ui(ui: &mut Ui, id: &str, q: &Question, state: &mut QuizState, width: 
 /// A choice as a bordered row: radio or box, letter, text. `mark`, once checked: (this
 /// option is right, it was chosen). Returns whether it was clicked.
 #[allow(clippy::too_many_arguments)]
-fn option_row(ui: &mut Ui, key: impl std::hash::Hash + std::fmt::Debug, letter: Option<char>, text: &str, chosen: bool, multi: bool, mark: Option<(bool, bool)>, width: f32, p: &Palette) -> bool {
+fn option_row(ui: &mut Ui, key: impl std::hash::Hash + std::fmt::Debug, letter: Option<char>, text: &str, chosen: bool, multi: bool, mark: Option<(bool, bool)>, width: f32, p: &Palette, selection: Option<Range<usize>>, letter_read: bool, rects: &mut Vec<Rect>) -> bool {
     let (stroke, fill) = match mark {
         Some((true, _)) => (good(p), Some(good(p))),
         Some((false, true)) => (bad(p), Some(bad(p))),
@@ -328,9 +351,10 @@ fn option_row(ui: &mut Ui, key: impl std::hash::Hash + std::fmt::Debug, letter: 
                 }
             }
             if let Some(l) = letter {
-                ui.label(Label::new(l.to_string()).font(bold(13.5)).color(p.muted));
+                let resp = ui.label(Label::new(l.to_string()).font(bold(13.5)).color(p.muted));
+                if letter_read { rects.push(resp.rect); }
             }
-            markdown(ui, text, width - 90.0, 15.0, p);
+            markdown_reading(ui, text, width - 90.0, 15.0, p, selection, rects);
         });
     });
     let rect = resp.response.rect;
@@ -346,9 +370,99 @@ fn option_row(ui: &mut Ui, key: impl std::hash::Hash + std::fmt::Debug, letter: 
     click.clicked()
 }
 
+/// A stretch of text as read aloud: words, an inline equation (as shown, and its LaTeX), or a
+/// choice's letter, which takes the language of the words after it.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Piece {
+    Text(String),
+    Math(String, String),
+    Label(String),
+}
+
+impl Piece {
+    pub(crate) fn shown(&self) -> &str {
+        match self {
+            Piece::Text(text) | Piece::Math(text, _) | Piece::Label(text) => text,
+        }
+    }
+}
+
+/// Markdown as plain text in pieces, its equations shown as Unicode.
+fn plain_pieces(md: &str) -> Vec<Piece> {
+    let mut out = Vec::new();
+    for (k, b) in note_core::doc::parse::markdown_to_blocks(md).iter().enumerate() {
+        if k > 0 {
+            out.push(Piece::Text(" ".into()));
+        }
+        out.extend(b.text.segments().map(|s| if s.marks.math { Piece::Math(note_core::math::latex_to_unicode(s.text), s.text.to_owned()) } else { Piece::Text(s.text.to_owned()) }));
+    }
+    out
+}
+
 /// Markdown as plain text, for a dropdown.
 fn plain(md: &str) -> String {
-    note_core::doc::parse::markdown_to_blocks(md).iter().map(|b| shown(&b.text).as_str().to_owned()).collect::<Vec<_>>().join(" ")
+    plain_pieces(md).iter().map(Piece::shown).collect()
+}
+
+/// The question and labelled choices as spoken, with the displayed text's char ranges.
+pub(crate) fn narration(q: &Question, id: &str, source: &str, state: Option<&QuizState>) -> (String, Vec<Range<usize>>) {
+    let (pieces, parts) = narration_pieces(q, id, source, state);
+    (pieces.iter().map(Piece::shown).collect(), parts)
+}
+
+/// [`narration`] in pieces, so its equations can be read in words.
+pub(crate) fn narration_pieces(q: &Question, id: &str, source: &str, state: Option<&QuizState>) -> (Vec<Piece>, Vec<Range<usize>>) {
+    let count = |pieces: &[Piece]| pieces.iter().map(|p| p.shown().chars().count()).sum::<usize>();
+    let mut text = plain_pieces(&q.stem);
+    let mut end = count(&text);
+    let mut parts = vec![0..0; q.choices.len() + 1];
+    parts[0] = 0..end;
+    // A card below the viewport may not have been drawn yet. Its first shuffle is deterministic.
+    let first;
+    let order = if let Some(state) = state.filter(|s| s.source == source) { &state.choice_order } else {
+        first = Rng::new(id, 0).shuffled(q.choices.len());
+        &first
+    };
+    for (k, &c) in order.iter().enumerate() {
+        let choice = plain_pieces(&q.choices[c].text);
+        let start = end + 4; // newline, letter, colon, space
+        end = start + count(&choice);
+        parts[c + 1] = start..end;
+        text.push(Piece::Text("\n".into()));
+        text.push(Piece::Label(format!("{}: ", LETTERS.chars().nth(k).unwrap_or('?'))));
+        text.extend(choice);
+        text.push(Piece::Text(".".into()));
+        end += 1;
+    }
+    (text, parts)
+}
+
+/// When editing a card, highlight the same words in its Markdown source. Generated choice
+/// letters and speech spanning markup fall back to that choice or question.
+pub(super) fn source_range(id: &str, source: &str, state: Option<&QuizState>, read: Range<usize>) -> Option<Range<usize>> {
+    let q = quiz::parse(source).ok()?;
+    let (text, parts) = narration(&q, id, source, state);
+    let mut cursor = source.find(source.lines().find(|l| !l.trim().is_empty())?)?;
+    cursor += source[cursor..].find('\n')? + 1;
+    for (part, md) in parts.into_iter().zip(std::iter::once(&q.stem).chain(q.choices.iter().map(|c| &c.text))) {
+        let mut start = None;
+        for line in md.lines().map(str::trim).filter(|l| !l.is_empty()) {
+            let at = cursor + source[cursor..].find(line)?;
+            start.get_or_insert(at);
+            cursor = at + line.len();
+        }
+        if read.start >= part.end || read.end <= part.start.saturating_sub(3) { continue; }
+        let start = start?;
+        let raw = &source[start..cursor];
+        let begin = read.start.max(part.start);
+        let phrase: String = text.chars().skip(begin).take(read.end.min(part.end).saturating_sub(begin)).collect();
+        let before: String = text.chars().skip(part.start).take(begin - part.start).collect();
+        let span = if !phrase.is_empty() && let Some((at, _)) = raw.match_indices(&phrase).nth(before.matches(&phrase).count()) {
+            start + at..start + at + phrase.len()
+        } else { start..cursor };
+        return Some(source[..span.start].chars().count()..source[..span.end].chars().count());
+    }
+    None
 }
 
 /// Inline equations as Unicode text (`x^2` → `x²`), set like the words around them.
@@ -364,17 +478,30 @@ fn shown(rich: &RichText) -> RichText {
 
 /// Markdown read only: paragraphs, lists, code, equations and tables, in the editor's look.
 pub fn markdown(ui: &mut Ui, md: &str, width: f32, size: f32, p: &Palette) {
+    markdown_reading(ui, md, width, size, p, None, &mut Vec::new());
+}
+
+fn markdown_reading(ui: &mut Ui, md: &str, width: f32, size: f32, p: &Palette, selection: Option<Range<usize>>, rects: &mut Vec<Rect>) {
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 6.0;
         let blocks = note_core::doc::parse::markdown_to_blocks(md);
-        blocks_ui(ui, &blocks, width, size, p);
+        blocks_ui(ui, &blocks, width, size, p, selection.as_ref(), rects);
     });
 }
 
-fn blocks_ui(ui: &mut Ui, blocks: &[NewBlock], width: f32, size: f32, p: &Palette) {
+fn blocks_ui(ui: &mut Ui, blocks: &[NewBlock], width: f32, size: f32, p: &Palette, selection: Option<&Range<usize>>, rects: &mut Vec<Rect>) {
     let style = TextStyle { size, bold: false, mono: false, color: p.text, strike: false, line_height: 1.5 };
     let mut number = 0;
+    let mut offset = 0;
     for b in blocks {
+        let mut label = |ui: &mut Ui, g: std::sync::Arc<egui::Galley>| {
+            let resp = ui.label(g.clone());
+            if let Some(range) = selection {
+                let len = g.text().chars().count();
+                let local = range.start.saturating_sub(offset)..range.end.saturating_sub(offset).min(len);
+                if !local.is_empty() { rects.extend(super::view::range_rects(&g, resp.rect.min, local)); }
+            }
+        };
         number = if b.kind == BlockType::Numbered { number + 1 } else { 0 };
         match b.kind {
             BlockType::Code => {
@@ -382,11 +509,12 @@ fn blocks_ui(ui: &mut Ui, blocks: &[NewBlock], width: f32, size: f32, p: &Palett
                     ui.set_width(width - 24.0);
                     let code = TextStyle { size: 13.0, mono: true, ..style };
                     let g = layout::layout_code(ui, b.text.as_str(), &b.props.language, &code, width - 24.0);
-                    ui.label(g);
+                    label(ui, g);
                 });
             }
             BlockType::Equation => {
-                ui.vertical_centered(|ui| super::math::show(ui, b.text.as_str(), size + 2.0, p.text));
+                let resp = ui.vertical_centered(|ui| super::math::show(ui, b.text.as_str(), size + 2.0, p.text));
+                if selection.is_some_and(|r| r.start < offset + b.text.char_len() && r.end > offset) { rects.push(resp.response.rect); }
             }
             BlockType::Table => {
                 egui::Grid::new(ui.next_auto_id()).striped(true).spacing(vec2(14.0, 6.0)).show(ui, |ui| {
@@ -413,21 +541,21 @@ fn blocks_ui(ui: &mut Ui, blocks: &[NewBlock], width: f32, size: f32, p: &Palett
                     };
                     ui.allocate_ui_with_layout(vec2(18.0, 0.0), Layout::top_down(Align::Max), |ui| ui.label(Label::new(marker).size(size).color(p.muted)));
                     ui.vertical(|ui| {
-                        ui.label(layout::layout(ui, &shown(&b.text), &style, p, width - 26.0));
-                        blocks_ui(ui, &b.children, width - 26.0, size, p);
+                        label(ui, layout::layout(ui, &shown(&b.text), &style, p, width - 26.0));
+                        blocks_ui(ui, &b.children, width - 26.0, size, p, None, &mut Vec::new());
                     });
                 });
-                continue;
             }
             _ => {
                 let s = TextStyle { bold: b.kind == BlockType::Heading, ..style };
-                ui.label(layout::layout(ui, &shown(&b.text), &s, p, width));
+                label(ui, layout::layout(ui, &shown(&b.text), &s, p, width));
             }
         }
-        if !b.children.is_empty() {
+        if selection.is_some() { offset += shown(&b.text).char_len() + 1; }
+        if !b.children.is_empty() && !matches!(b.kind, BlockType::Bullet | BlockType::Numbered | BlockType::Todo | BlockType::Toggle) {
             ui.horizontal_top(|ui| {
                 ui.add_space(18.0);
-                ui.vertical(|ui| blocks_ui(ui, &b.children, width - 18.0, size, p));
+                ui.vertical(|ui| blocks_ui(ui, &b.children, width - 18.0, size, p, None, &mut Vec::new()));
             });
         }
     }

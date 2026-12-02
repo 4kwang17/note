@@ -1,16 +1,17 @@
 //! Typeset LaTeX for equation blocks. The source is parsed into a small tree of math atoms,
 //! laid out in two dimensions the way TeX does it (fractions stacked on the maths axis,
 //! raised and shrunk scripts, radicals, limits above and below big operators, delimiters
-//! grown to their contents, matrices and aligned rows) with the app's fonts, and painted
-//! with galleys and vector strokes. Broken input never panics: unknown commands show their
-//! name in a muted colour, missing arguments are empty.
+//! grown to their contents, matrices and aligned rows) in KaTeX's fonts (`theme::Tex`, the
+//! app's own when those aren't loaded), and painted with galleys and vector strokes. Broken
+//! input never panics: unknown commands show their name in a muted colour, missing arguments
+//! are empty. The same tree gives MathML ([`mathml`]), which reading aloud speaks.
 
 use std::sync::Arc;
 
 use egui::epaint::text::{FontsView, LayoutJob, TextFormat};
 use egui::{Color32, FontFamily, FontId, Galley, Pos2, Rect, Response, Sense, Shape, Stroke, Ui, Vec2, pos2, vec2};
 
-use crate::theme;
+use crate::theme::{self, Tex};
 
 /// Lays out and paints LaTeX `source` as typeset math (display style) at font `size`;
 /// returns the response of the space it took.
@@ -60,8 +61,12 @@ enum Font {
     Bold,
     BoldItalic,
     DoubleStruck,
+    /// `\mathcal`: KaTeX's calligraphic capitals.
+    Caligraphic,
+    /// `\mathscr`: its script capitals.
     Script,
     Fraktur,
+    Sans,
     Mono,
     /// `\text{…}`: upright, spaces kept.
     Text,
@@ -220,7 +225,7 @@ const EXTRA_SYMBOLS: &[(&str, &str)] = &[
     ("Diamond", "◇"), ("lozenge", "◊"), ("dagger", "†"), ("ddagger", "‡"), ("dag", "†"), ("ddag", "‡"), ("S", "§"), ("P", "¶"), ("checkmark", "✓"),
     ("flat", "♭"), ("sharp", "♯"), ("natural", "♮"), ("wp", "℘"), ("imath", "ı"), ("jmath", "ȷ"), ("complement", "∁"), ("mho", "℧"),
     ("smallsetminus", "∖"), ("uplus", "⊎"), ("sqcup", "⊔"), ("sqcap", "⊓"), ("amalg", "⨿"), ("odot", "⊙"), ("ominus", "⊖"), ("oslash", "⊘"),
-    ("bigcirc", "◯"), ("triangleleft", "◁"), ("triangleright", "▷"), ("lhd", "⊲"), ("rhd", "⊳"), ("unlhd", "⊴"), ("unrhd", "⊵"), ("nearrow", "↗"),
+    ("bigcirc", "◯"), ("triangleleft", "◁"), ("triangleright", "▷"), ("lhd", "⊲"), ("rhd", "⊳"), ("unlhd", "⊴"), ("unrhd", "⊵"), ("trianglelefteq", "⊴"), ("trianglerighteq", "⊵"), ("nearrow", "↗"),
     ("searrow", "↘"), ("swarrow", "↙"), ("nwarrow", "↖"), ("Uparrow", "⇑"), ("Downarrow", "⇓"), ("updownarrow", "↕"), ("Updownarrow", "⇕"),
     ("rightleftharpoons", "⇌"), ("leftrightarrows", "⇆"), ("rightleftarrows", "⇄"), ("hookrightarrow", "↪"), ("hookleftarrow", "↩"),
     ("longmapsto", "⟼"), ("Longrightarrow", "⟹"), ("Longleftarrow", "⟸"), ("Longleftrightarrow", "⟺"), ("longleftrightarrow", "⟷"),
@@ -481,13 +486,8 @@ impl Parser {
                         self.pos += 1;
                         n += 1;
                     }
-                    let primes = match n {
-                        1 => "′".to_owned(),
-                        2 => "″".to_owned(),
-                        3 => "‴".to_owned(),
-                        _ => "′".repeat(n),
-                    };
-                    items.push(Node::atom(primes, Class::Ord, Font::Roman));
+                    // `f'` is `f^{\prime}`: the prime is drawn large, to be raised and shrunk.
+                    attach(&mut items, true, Node::atom("′".repeat(n), Class::Ord, Font::Roman));
                 }
                 '{' => items.push(self.group(stops)),
                 '\\' => {
@@ -533,9 +533,10 @@ impl Parser {
                         "rm" | "bf" | "it" | "cal" | "tt" | "sf" | "mit" => {
                             self.take_name();
                             let font = match name.as_str() {
-                                "rm" | "sf" => Font::Roman,
+                                "rm" => Font::Roman,
+                                "sf" => Font::Sans,
                                 "bf" => Font::Bold,
-                                "cal" => Font::Script,
+                                "cal" => Font::Caligraphic,
                                 "tt" => Font::Mono,
                                 _ => Font::Math,
                             };
@@ -780,12 +781,14 @@ impl Parser {
                 let text = self.text_arg();
                 Some(Node::Op { text, limits: Limits::Display, big: false })
             }
-            "mathrm" | "mathup" | "mathsf" | "mathsfit" => self.font(Font::Roman, stops),
+            "mathrm" | "mathup" => self.font(Font::Roman, stops),
+            "mathsf" | "mathsfit" => self.font(Font::Sans, stops),
             "mathbf" | "bold" => self.font(Font::Bold, stops),
             "boldsymbol" | "bm" | "pmb" => self.font(Font::BoldItalic, stops),
             "mathit" | "mathnormal" => self.font(Font::Math, stops),
             "mathbb" | "Bbb" => self.font(Font::DoubleStruck, stops),
-            "mathcal" | "mathscr" => self.font(Font::Script, stops),
+            "mathcal" => self.font(Font::Caligraphic, stops),
+            "mathscr" => self.font(Font::Script, stops),
             "mathfrak" | "frak" => self.font(Font::Fraktur, stops),
             "mathtt" => self.font(Font::Mono, stops),
             "mathord" | "mathopen" | "mathclose" | "mathbin" | "mathrel" | "mathpunct" | "mathinner" => {
@@ -915,6 +918,8 @@ impl Parser {
                 None
             }
             "hline" | "hdashline" | "nonumber" | "notag" | "allowbreak" | "displaybreak" | "relax" | "protect" => None,
+            // KaTeX's names for the number sets: `\R` is `\mathbb{R}` (each name's first letter).
+            "N" | "natnums" | "Z" | "Q" | "R" | "Reals" | "reals" | "C" | "Complex" | "cnums" => Some(Node::atom(name[..1].to_uppercase(), Class::Ord, Font::DoubleStruck)),
             "bmod" => Some(Node::atom("mod", Class::Bin, Font::Text)),
             "mod" => Some(Node::group(vec![Node::Space(0.5), Node::atom("mod", Class::Ord, Font::Text), Node::Space(0.333)])),
             "pmod" => {
@@ -1025,6 +1030,1141 @@ fn attach(items: &mut Vec<Node>, sup: bool, arg: Node) {
     };
     let arg = Some(Box::new(arg));
     items.push(if sup { Node::Scripts { base: Box::new(base), sup: arg, sub: None } } else { Node::Scripts { base: Box::new(base), sup: None, sub: arg } });
+}
+
+// ---------------------------------------------------------------------------------------
+// MathML
+// ---------------------------------------------------------------------------------------
+
+/// LaTeX `source` as presentation MathML, from the same parse as the layout: what reading
+/// aloud hands MathCAT (`math_speech`). Numbers are `mn`, letters `mi`, the rest `mo`; limits
+/// go under and over, accents over, and aligned rows become lines of a table.
+pub fn mathml(source: &str) -> String {
+    let mut tree = parse(source);
+    trim_punctuation(&mut tree);
+    let mut out = String::from("<math>");
+    ml(&tree, &mut out);
+    out.push_str("</math>");
+    out
+}
+
+/// Takes off the full stop or comma that ends a sentence after an equation, which would be read
+/// out ("… squared, dot").
+fn trim_punctuation(node: &mut Node) {
+    match node {
+        Node::Group(items) => {
+            while let Some(last) = items.last_mut() {
+                match last {
+                    Node::Space(_) => {}
+                    Node::Atom { text, .. } if matches!(text.as_str(), "." | ",") => {}
+                    _ => return trim_punctuation(last),
+                }
+                items.pop();
+            }
+        }
+        Node::Lines(lines) => lines.last_mut().into_iter().for_each(trim_punctuation),
+        Node::Array { rows, .. } => rows.last_mut().and_then(|r| r.last_mut()).into_iter().for_each(trim_punctuation),
+        _ => {}
+    }
+}
+
+fn xml(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
+fn leaf(out: &mut String, tag: &str, attrs: &str, text: &str) {
+    out.push_str(&format!("<{tag}{attrs}>{}</{tag}>", xml(text)));
+}
+
+fn variant(font: Font) -> Option<&'static str> {
+    Some(match font {
+        Font::Roman => "normal",
+        Font::Bold | Font::TextBold => "bold",
+        Font::BoldItalic => "bold-italic",
+        Font::DoubleStruck => "double-struck",
+        Font::Caligraphic | Font::Script => "script",
+        Font::Fraktur => "fraktur",
+        Font::Sans => "sans-serif",
+        Font::Mono => "monospace",
+        Font::Math | Font::Text | Font::TextItalic => return None,
+    })
+}
+
+/// A number: digits, with a point between them.
+fn is_number(text: &str) -> bool {
+    text.chars().next().is_some_and(|c| c.is_ascii_digit()) && text.chars().all(|c| c.is_ascii_digit() || c == '.')
+}
+
+fn ml_atom(text: &str, class: Class, font: Font, out: &mut String) {
+    if matches!(font, Font::Text | Font::TextBold | Font::TextItalic) {
+        return leaf(out, "mtext", "", text);
+    }
+    let attrs = variant(font).map(|v| format!(" mathvariant=\"{v}\"")).unwrap_or_default();
+    // Ordinary letters and symbols that name things are identifiers; bars, primes, dots and
+    // punctuation are operators, so absolute values, derivatives and lists read as such.
+    let named = text.chars().all(|c| c.is_alphanumeric() || "∞∅∂∇ℏℓℵ℘△□∠°".contains(c));
+    if is_number(text) {
+        leaf(out, "mn", &attrs, text);
+    } else if class == Class::Ord && named {
+        leaf(out, "mi", &attrs, text);
+    } else if text == "∣" {
+        // `\mid` as a plain bar, which MathCAT reads by its place: "such that" in a set,
+        // "given" in a probability (`∣` itself is always "divides").
+        leaf(out, "mo", "", "|");
+    } else {
+        leaf(out, "mo", "", text);
+    }
+}
+
+/// A row, its digits (and points between them) joined into numbers.
+fn ml_row(items: &[Node], out: &mut String) {
+    out.push_str("<mrow>");
+    fn digit(n: &Node) -> Option<&str> {
+        match n {
+            Node::Atom { text, font, .. } if !matches!(font, Font::Text | Font::TextBold | Font::TextItalic) && (is_number(text) || text == ".") => Some(text.as_str()),
+            _ => None,
+        }
+    }
+    let mut i = 0;
+    while i < items.len() {
+        if let Some(first) = digit(&items[i]).filter(|t| *t != ".") {
+            let mut number = first.to_owned();
+            i += 1;
+            while let Some(t) = items.get(i).and_then(digit) {
+                // A point only between digits.
+                if t == "." && !items.get(i + 1).and_then(digit).is_some_and(|n| n != ".") {
+                    break;
+                }
+                number.push_str(t);
+                i += 1;
+            }
+            leaf(out, "mn", "", &number);
+            continue;
+        }
+        ml(&items[i], out);
+        i += 1;
+    }
+    out.push_str("</mrow>");
+}
+
+fn ml_fenced(left: &str, right: &str, out: &mut String, body: impl FnOnce(&mut String)) {
+    out.push_str("<mrow>");
+    if !left.is_empty() {
+        leaf(out, "mo", " fence=\"true\"", left);
+    }
+    body(out);
+    if !right.is_empty() {
+        leaf(out, "mo", " fence=\"true\"", right);
+    }
+    out.push_str("</mrow>");
+}
+
+fn ml(n: &Node, out: &mut String) {
+    match n {
+        Node::Atom { text, class, font } => ml_atom(text, *class, *font, out),
+        Node::Unknown(name) => leaf(out, "mtext", "", name.trim_start_matches('\\')),
+        Node::Space(em) if *em > 0.0 => out.push_str(&format!("<mspace width=\"{em:.3}em\"/>")),
+        Node::Space(_) | Node::SetStyle(_) | Node::Phantom(_) => {}
+        Node::Group(items) if items.len() == 1 => ml(&items[0], out),
+        Node::Group(items) => ml_row(items, out),
+        Node::Classed(_, n) => ml(n, out),
+        Node::Scripts { base, sup, sub } => {
+            let limits = matches!(**base, Node::Op { limits, .. } if limits != Limits::Never) || matches!(**base, Node::Accent { kind: Accent::OverBrace | Accent::UnderBrace, .. });
+            let (both, over, under) = if limits { ("munderover", "mover", "munder") } else { ("msubsup", "msup", "msub") };
+            let parts: Vec<&Node> = [Some(&**base), sub.as_deref(), sup.as_deref()].into_iter().flatten().collect();
+            let tag = match (sub, sup) {
+                (Some(_), Some(_)) => both,
+                (None, Some(_)) => over,
+                (Some(_), None) => under,
+                (None, None) => return ml(base, out),
+            };
+            out.push_str(&format!("<{tag}>"));
+            for p in parts {
+                ml(p, out);
+            }
+            out.push_str(&format!("</{tag}>"));
+        }
+        Node::Op { text, limits, big } => {
+            // Functions are identifiers (`sin x`); `lim`, `max` and the big operators operate.
+            if !big && *limits == Limits::Never {
+                leaf(out, "mi", "", text);
+            } else {
+                leaf(out, "mo", "", text);
+            }
+        }
+        Node::Frac { num, den, bar, delims, .. } => {
+            let frac = |out: &mut String| {
+                out.push_str(if *bar { "<mfrac>" } else { "<mfrac linethickness=\"0\">" });
+                ml(num, out);
+                ml(den, out);
+                out.push_str("</mfrac>");
+            };
+            match delims {
+                Some((l, r)) => ml_fenced(l, r, out, frac),
+                None => frac(out),
+            }
+        }
+        Node::Sqrt { index: Some(index), body } => {
+            out.push_str("<mroot>");
+            ml(body, out);
+            ml(index, out);
+            out.push_str("</mroot>");
+        }
+        Node::Sqrt { index: None, body } => {
+            out.push_str("<msqrt>");
+            ml(body, out);
+            out.push_str("</msqrt>");
+        }
+        Node::Delimited { left, right, body } => ml_fenced(left, right, out, |out| ml(body, out)),
+        Node::BigDelim { delim, .. } => leaf(out, "mo", "", delim),
+        Node::Accent { kind, body } => {
+            let (under, mark) = match kind {
+                Accent::Hat | Accent::WideHat => (false, "^"),
+                Accent::Check => (false, "ˇ"),
+                Accent::Bar | Accent::Overline => (false, "¯"),
+                Accent::Underline => (true, "_"),
+                Accent::Vec | Accent::OverArrow => (false, "→"),
+                Accent::OverLeftArrow => (false, "←"),
+                Accent::Tilde | Accent::WideTilde => (false, "~"),
+                Accent::Dot => (false, "˙"),
+                Accent::Ddot => (false, "¨"),
+                Accent::Breve => (false, "˘"),
+                Accent::Acute => (false, "´"),
+                Accent::Grave => (false, "`"),
+                Accent::Ring => (false, "˚"),
+                Accent::OverBrace => (false, "⏞"),
+                Accent::UnderBrace => (true, "⏟"),
+            };
+            let (tag, attr) = if under { ("munder", "accentunder") } else { ("mover", "accent") };
+            out.push_str(&format!("<{tag} {attr}=\"true\">"));
+            ml(body, out);
+            leaf(out, "mo", "", mark);
+            out.push_str(&format!("</{tag}>"));
+        }
+        Node::Stack { base, over, under } => {
+            let tag = match (under, over) {
+                (Some(_), Some(_)) => "munderover",
+                (None, Some(_)) => "mover",
+                (Some(_), None) => "munder",
+                (None, None) => return ml(base, out),
+            };
+            out.push_str(&format!("<{tag}>"));
+            for p in [Some(&**base), under.as_deref(), over.as_deref()].into_iter().flatten() {
+                ml(p, out);
+            }
+            out.push_str(&format!("</{tag}>"));
+        }
+        Node::Array { env, rows, left, right, .. } => {
+            // Aligned and gathered rows are lines, each one cell.
+            let lines = matches!(env, Env::Aligned | Env::Gathered);
+            ml_fenced(left, right, out, |out| {
+                out.push_str("<mtable>");
+                for row in rows {
+                    out.push_str("<mtr>");
+                    if lines {
+                        out.push_str("<mtd><mrow>");
+                        row.iter().for_each(|c| ml(c, out));
+                        out.push_str("</mrow></mtd>");
+                    } else {
+                        for cell in row {
+                            out.push_str("<mtd>");
+                            ml(cell, out);
+                            out.push_str("</mtd>");
+                        }
+                    }
+                    out.push_str("</mtr>");
+                }
+                out.push_str("</mtable>");
+            });
+        }
+        Node::Lines(lines) => {
+            out.push_str("<mtable>");
+            for line in lines {
+                out.push_str("<mtr><mtd>");
+                ml(line, out);
+                out.push_str("</mtd></mtr>");
+            }
+            out.push_str("</mtable>");
+        }
+        Node::Boxed(body) => {
+            out.push_str("<menclose notation=\"box\">");
+            ml(body, out);
+            out.push_str("</menclose>");
+        }
+        Node::Not(body) => {
+            // `\not=` is `≠`, and so on; anything else is "not" before it.
+            match negation_of(body) {
+                Some(n) => leaf(out, "mo", "", &n.to_string()),
+                None => {
+                    out.push_str("<mrow>");
+                    leaf(out, "mo", "", "¬");
+                    ml(body, out);
+                    out.push_str("</mrow>");
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Korean and Japanese words
+// ---------------------------------------------------------------------------------------
+
+/// A language the app reads equations aloud in itself: MathCAT has neither, and their voices can
+/// say neither English maths words nor the symbols. Letters stay letters, which the voices say
+/// their own way (엑스, エックス).
+#[derive(Clone, Copy, PartialEq)]
+enum Lang {
+    Ko,
+    Ja,
+}
+
+/// `source` read aloud the way Korean classes read it ("x는 S의 원소가 아니다", "이 a분의
+/// 마이너스 b", "시그마 i는 일부터 n까지"), numbers in Korean so the voice doesn't say them in
+/// English.
+pub fn korean(source: &str) -> String {
+    sino_korean(&read_aloud(source, Lang::Ko))
+}
+
+/// `source` read aloud the way Japanese classes read it ("x 小なり 2", "2a 分の マイナス b",
+/// "x は S に属する").
+pub fn japanese(source: &str) -> String {
+    read_aloud(source, Lang::Ja)
+}
+
+fn read_aloud(source: &str, l: Lang) -> String {
+    let mut tree = parse(source);
+    trim_punctuation(&mut tree);
+    let words = say(&tree, l).split_whitespace().collect::<Vec<_>>().join(" ").replace(" ,", ",").replace(" 、", "、");
+    words.trim_matches([',', ' ', '、']).to_owned()
+}
+
+/// The numbers in `words` said in Korean: "10" → "십", "2026" → "이천이십육", "3.14" → "삼 점
+/// 일사"; ones with leading zeros, or too long, a digit at a time.
+fn sino_korean(words: &str) -> String {
+    const DIGITS: [&str; 10] = ["영", "일", "이", "삼", "사", "오", "육", "칠", "팔", "구"];
+    let digits = |s: &str| s.chars().filter_map(|c| c.to_digit(10)).map(|d| DIGITS[d as usize]).collect::<String>();
+    let whole = |s: &str| -> String {
+        if s.len() > 1 && s.starts_with('0') || s.len() > 16 {
+            return digits(s);
+        }
+        let n: u64 = s.parse().unwrap_or(0);
+        if n == 0 {
+            return "영".into();
+        }
+        let mut groups = Vec::new();
+        let mut rest = n;
+        for big in ["", "만", "억", "조"] {
+            let group = rest % 10_000;
+            rest /= 10_000;
+            if group > 0 {
+                let mut said = String::new();
+                for (unit, size) in [("천", 1000), ("백", 100), ("십", 10), ("", 1)] {
+                    let d = (group / size % 10) as usize;
+                    // 십, 백, 천 and 만 alone, not 일십, 일만.
+                    if d > 0 {
+                        if d > 1 || unit.is_empty() && !(big == "만" && group == 1) {
+                            said.push_str(DIGITS[d]);
+                        }
+                        said.push_str(unit);
+                    }
+                }
+                groups.push(format!("{said}{big}"));
+            }
+        }
+        groups.reverse();
+        groups.join(" ")
+    };
+    let mut out = String::new();
+    let chars: Vec<char> = words.chars().collect();
+    let mut k = 0;
+    while k < chars.len() {
+        if !chars[k].is_ascii_digit() {
+            out.push(chars[k]);
+            k += 1;
+            continue;
+        }
+        let start = k;
+        while k < chars.len() && chars[k].is_ascii_digit() {
+            k += 1;
+        }
+        let int: String = chars[start..k].iter().collect();
+        out.push_str(&whole(&int));
+        if k + 1 < chars.len() && chars[k] == '.' && chars[k + 1].is_ascii_digit() {
+            let from = k + 1;
+            k = from;
+            while k < chars.len() && chars[k].is_ascii_digit() {
+                k += 1;
+            }
+            out.push_str(" 점 ");
+            out.push_str(&digits(&chars[from..k].iter().collect::<String>()));
+        }
+    }
+    out
+}
+
+/// Whether `words` end in a consonant (받침) when said in Korean, and whether it's ㄹ.
+fn final_consonant(words: &str) -> (bool, bool) {
+    match words.chars().rev().find(|c| c.is_alphanumeric()) {
+        Some(c @ '가'..='힣') => {
+            let jong = (c as u32 - 0xAC00) % 28;
+            (jong != 0, jong == 8)
+        }
+        Some('0' | '3' | '6' | 'm' | 'M' | 'n' | 'N') => (true, false), // 영, 삼, 육, 엠, 엔
+        Some('1' | '7' | '8' | 'l' | 'L' | 'r' | 'R') => (true, true),  // 일, 칠, 팔, 엘, 알
+        _ => (false, false),
+    }
+}
+
+/// `words` with the particle that fits them: `josa("x", "은", "는")` is "x는", and "10은".
+fn josa(words: &str, after_consonant: &str, after_vowel: &str) -> String {
+    if words.is_empty() {
+        return String::new();
+    }
+    let (consonant, rieul) = final_consonant(words);
+    // 으로 is 로 after ㄹ, as after a vowel.
+    let pick = if consonant && !(rieul && after_consonant == "으로") { after_consonant } else { after_vowel };
+    format!("{words}{pick}")
+}
+
+/// A clause ending in "-다" with another ending (`"고"`, `"며"`, `"므로"`, `"니"`, `"면"`,
+/// `"거나"`, `"ㅂ니다"`, `"ㄴ"`, `"ㄹ 때"`): "크다" → "크고", "작으면", "큽니다", "작은", "클 때";
+/// "포함한다" → "포함하고", "포함하는". `None` when it doesn't end in "-다".
+fn conjugate(clause: &str, ending: &str) -> Option<String> {
+    let mut stem: Vec<char> = clause.strip_suffix('다')?.chars().collect();
+    let last = stem.last_mut()?;
+    if !('가'..='힣').contains(last) {
+        return None;
+    }
+    let jong = (*last as u32 - 0xAC00) % 28;
+    // A verb's -ㄴ다 (한다, 가진다) ends on its open stem (하, 가지); an adjective's open stem
+    // (크, 아니) or closed one (작, 같) is as it is.
+    let verb = jong == 4;
+    if verb {
+        *last = char::from_u32(*last as u32 - 4)?;
+    }
+    let open = verb || jong == 0;
+    let with_final = |stem: &mut Vec<char>, add: u32| {
+        if let Some(last) = stem.last_mut() {
+            *last = char::from_u32(*last as u32 + add).unwrap_or(*last);
+        }
+    };
+    let tail = match (ending, open) {
+        ("고" | "거나" | "다", _) => ending.to_owned(),
+        ("ㅂ니다", true) => {
+            with_final(&mut stem, 17);
+            "니다".into()
+        }
+        ("ㅂ니다", false) => "습니다".into(),
+        ("ㄴ", true) if verb => "는".into(),
+        ("ㄴ", true) => {
+            with_final(&mut stem, 4);
+            String::new()
+        }
+        ("ㄴ", false) => "은".into(),
+        ("ㄹ 때", true) => {
+            with_final(&mut stem, 8);
+            " 때".into()
+        }
+        ("ㄹ 때", false) => "을 때".into(),
+        (_, true) => ending.to_owned(),
+        (_, false) => format!("으{ending}"),
+    };
+    Some(format!("{}{tail}", stem.into_iter().collect::<String>()))
+}
+
+/// A clause joined to the next one: "작다" → "작고,", "원소" → "원소,".
+fn ko_join(clause: &str) -> String {
+    conjugate(clause, "고").map_or_else(|| format!("{clause},"), |c| format!("{c},"))
+}
+
+/// A clause as a condition: "x는 S의 원소" → "x는 S의 원소이면", "작다" → "작으면".
+fn ko_if(clause: &str) -> String {
+    conjugate(clause, "면").unwrap_or_else(|| josa(clause, "이면", "면"))
+}
+
+/// A clause inside another, its subject taking 이/가: "x는 0보다 작다" → "x가 0보다 작다".
+fn ko_subordinate(clause: &str) -> String {
+    match (clause.find("는 "), clause.find("은 ")) {
+        (Some(k), other) if other.is_none_or(|o| k < o) => format!("{}가 {}", &clause[..k], &clause[k + "는 ".len()..]),
+        (_, Some(k)) => format!("{}이 {}", &clause[..k], &clause[k + "은 ".len()..]),
+        _ => clause.to_owned(),
+    }
+}
+
+/// A clause as a time: "x는 0보다 작다" → "x가 0보다 작을 때", "원소" → "원소일 때".
+fn ko_when(clause: &str) -> String {
+    let clause = ko_subordinate(clause);
+    conjugate(&clause, "ㄹ 때").unwrap_or_else(|| format!("{clause}일 때"))
+}
+
+/// A clause describing what follows it: "x는 0보다 크다" → "x가 0보다 큰", "원소" → "원소인".
+fn ko_adnominal(clause: &str) -> String {
+    let clause = ko_subordinate(clause);
+    conjugate(&clause, "ㄴ").unwrap_or_else(|| format!("{clause}인"))
+}
+
+/// Korean words for an equation joined to the Korean written right after it, which was written
+/// for the symbols: a particle is picked again for how the words end ("1, 2의 집합" + "가" →
+/// "집합이"), and a copula after a clause conjugates it ("크다" + "이고" → "크고"). Returns the
+/// joined words and how many chars of `next` they took in.
+pub fn korean_join(words: &str, next: &str) -> (String, usize) {
+    const COPULAS: [(&str, &str); 11] = [("이고", "고"), ("이며", "며"), ("이므로", "므로"), ("이니까", "니까"), ("이니", "니"), ("이면", "면"), ("이거나", "거나"), ("입니다", "ㅂ니다"), ("이다", "다"), ("일 때", "ㄹ 때"), ("인", "ㄴ")];
+    if words.ends_with('다') {
+        for (copula, ending) in COPULAS {
+            let Some(rest) = next.strip_prefix(copula) else { continue };
+            // `인` only as a word's end ("x > 0인 수"), not "인지".
+            if (copula != "인" || !rest.starts_with(|c: char| ('가'..='힣').contains(&c))) && let Some(joined) = conjugate(words, ending) {
+                return (joined, copula.chars().count());
+            }
+        }
+        return (words.to_owned(), 0);
+    }
+    for (after_consonant, after_vowel) in [("으로", "로"), ("은", "는"), ("이", "가"), ("을", "를"), ("과", "와")] {
+        for particle in [after_consonant, after_vowel] {
+            // A particle is the whole of what's attached: not the 이 of "이고".
+            if let Some(rest) = next.strip_prefix(particle) && !rest.starts_with(|c: char| ('가'..='힣').contains(&c)) {
+                return (josa(words, after_consonant, after_vowel), particle.chars().count());
+            }
+        }
+    }
+    (words.to_owned(), 0)
+}
+
+/// A Japanese clause inside another, its subject taking が: "x は S に属する" → "x が S に属する".
+fn ja_subordinate(clause: &str) -> String {
+    clause.replacen(" は ", " が ", 1)
+}
+
+/// A Japanese clause as a time: "x が S に属するとき", "x 小なり 0 のとき".
+fn ja_when(clause: &str) -> String {
+    let clause = ja_subordinate(clause);
+    // A verb or adjective takes とき; anything else のとき.
+    if clause.ends_with(['る', 'い', 'す', 'う', 'く', 'つ', 'む']) { format!("{clause}とき") } else { format!("{clause} のとき") }
+}
+
+/// Relations a Japanese class reads between their sides ("1 小なりイコール x 小なり 2"), so a
+/// chain needs no clauses.
+fn ja_infix(rel: &str) -> bool {
+    matches!(rel, "=" | "≔" | "≝" | "≠" | "<" | ">" | "≤" | "⩽" | "≦" | "≥" | "⩾" | "≧" | "≈" | "≡" | "∣" | "|" | ":")
+}
+
+/// The word in `l`, for strings that are only words.
+fn word(l: Lang, ko: &'static str, ja: &'static str) -> &'static str {
+    if l == Lang::Ko { ko } else { ja }
+}
+
+fn ko_letter(c: char) -> Option<&'static str> {
+    Some(match c {
+        'α' => "알파", 'β' => "베타", 'γ' | 'Γ' => "감마", 'δ' | 'Δ' => "델타", 'ε' | 'ϵ' => "엡실론", 'ζ' => "제타", 'η' => "에타",
+        'θ' | 'ϑ' | 'Θ' => "세타", 'ι' => "요타", 'κ' => "카파", 'λ' | 'Λ' => "람다", 'μ' => "뮤", 'ν' => "뉴", 'ξ' | 'Ξ' => "크사이",
+        'ο' => "오미크론", 'π' | 'ϖ' | 'Π' | 'φ' | 'ϕ' | 'Φ' => "파이", 'ρ' | 'ϱ' => "로", 'σ' | 'ς' | 'Σ' => "시그마", 'τ' => "타우",
+        'υ' | 'Υ' => "입실론", 'χ' => "카이", 'ψ' | 'Ψ' => "프사이", 'ω' | 'Ω' => "오메가",
+        'ℝ' => "실수 집합", 'ℕ' => "자연수 집합", 'ℤ' => "정수 집합", 'ℚ' => "유리수 집합", 'ℂ' => "복소수 집합",
+        '+' => "더하기", '−' => "빼기", '±' => "플러스 마이너스", '∓' => "마이너스 플러스", '×' | '·' | '⋅' => "곱하기", '∗' => "스타",
+        '÷' | '/' => "나누기", '∘' => "합성", '∪' => "합집합", '∩' => "교집합", '∖' => "빼기", '⊕' => "직합", '⊗' => "텐서",
+        '∧' => "그리고", '∨' => "또는", '¬' => "부정", '!' => "팩토리얼", '∞' => "무한대", '∅' => "공집합", '∂' => "라운드",
+        '∇' => "나블라", '…' | '⋯' => "점점점", '∀' => "모든", '∃' => "존재하는", '∄' => "존재하지 않는", '∴' => "따라서",
+        '∵' => "왜냐하면", '%' => "퍼센트", '°' => "도", '′' => "프라임", 'ℓ' => "엘", 'ℏ' => "에이치 바", 'ℵ' => "알레프",
+        '²' => "제곱", '³' => "세제곱", '\u{304}' | '\u{305}' => "바", '\u{302}' => "햇", '\u{303}' => "틸드", '\u{307}' => "닷",
+        '\u{300}'..='\u{36f}' => "", '∠' => "각", '△' => "삼각형", '∣' | '|' => "바", ',' | ';' => ",", ':' => "대",
+        '(' | ')' | '[' | ']' | '{' | '}' | '⟨' | '⟩' | '⌊' | '⌋' | '⌈' | '⌉' | '‖' | '.' | '⋮' | '⋱' => "",
+        _ => return None,
+    })
+}
+
+fn ja_letter(c: char) -> Option<&'static str> {
+    Some(match c {
+        'α' => "アルファ", 'β' => "ベータ", 'γ' | 'Γ' => "ガンマ", 'δ' | 'Δ' => "デルタ", 'ε' | 'ϵ' => "イプシロン", 'ζ' => "ゼータ", 'η' => "イータ",
+        'θ' | 'ϑ' | 'Θ' => "シータ", 'ι' => "イオタ", 'κ' => "カッパ", 'λ' | 'Λ' => "ラムダ", 'μ' => "ミュー", 'ν' => "ニュー", 'ξ' | 'Ξ' => "クシー",
+        'ο' => "オミクロン", 'π' | 'ϖ' | 'Π' => "パイ", 'φ' | 'ϕ' | 'Φ' => "ファイ", 'ρ' | 'ϱ' => "ロー", 'σ' | 'ς' | 'Σ' => "シグマ", 'τ' => "タウ",
+        'υ' | 'Υ' => "ウプシロン", 'χ' => "カイ", 'ψ' | 'Ψ' => "プサイ", 'ω' | 'Ω' => "オメガ",
+        'ℝ' => "実数の集合", 'ℕ' => "自然数の集合", 'ℤ' => "整数の集合", 'ℚ' => "有理数の集合", 'ℂ' => "複素数の集合",
+        '+' => "プラス", '−' => "マイナス", '±' => "プラスマイナス", '∓' => "マイナスプラス", '×' | '·' | '⋅' => "かける", '∗' => "スター",
+        '÷' | '/' => "わる", '∘' => "合成", '∪' => "カップ", '∩' => "キャップ", '∖' => "マイナス", '⊕' => "直和", '⊗' => "テンソル",
+        '∧' => "かつ", '∨' => "または", '¬' => "否定", '!' => "の階乗", '∞' => "無限大", '∅' => "空集合", '∂' => "ラウンド",
+        '∇' => "ナブラ", '…' | '⋯' => "てんてんてん", '∀' => "任意の", '∃' => "ある", '∄' => "存在しない", '∴' => "ゆえに",
+        '∵' => "なぜならば", '%' => "パーセント", '°' => "度", '′' => "プライム", 'ℓ' => "エル", 'ℏ' => "エイチバー", 'ℵ' => "アレフ",
+        '²' => "の二乗", '³' => "の三乗", '\u{304}' | '\u{305}' => "バー", '\u{302}' => "ハット", '\u{303}' => "チルダ", '\u{307}' => "ドット",
+        '\u{300}'..='\u{36f}' => "", '∠' => "角", '△' => "三角形", '∣' | '|' => "バー", ',' | ';' => ",", ':' => "対",
+        '(' | ')' | '[' | ']' | '{' | '}' | '⟨' | '⟩' | '⌊' | '⌋' | '⌈' | '⌉' | '‖' | '.' | '⋮' | '⋱' => "",
+        _ => return None,
+    })
+}
+
+fn say_atom(text: &str, font: Font, l: Lang) -> String {
+    if matches!(font, Font::Text | Font::TextBold | Font::TextItalic) || is_number(text) {
+        return text.to_owned();
+    }
+    let sets = if matches!(font, Font::DoubleStruck) { text.chars().map(|c| double_struck(c).unwrap_or(c)).collect() } else { text.to_owned() };
+    let letter = |c| if l == Lang::Ko { ko_letter(c) } else { ja_letter(c) };
+    sets.chars().map(|c| letter(c).map_or_else(|| c.to_string(), str::to_owned)).collect::<Vec<_>>().join(" ")
+}
+
+fn ko_op(text: &str) -> String {
+    let word = match text {
+        "∑" => "시그마", "∏" => "프로덕트", "∐" => "코프로덕트", "∫" => "인테그랄", "∬" => "이중 인테그랄", "∭" => "삼중 인테그랄",
+        "∮" | "∯" | "∰" => "선적분", "⋃" => "합집합", "⋂" => "교집합", "⨁" => "직합", "⨂" => "텐서곱", "⋁" => "또는", "⋀" => "그리고",
+        "sin" => "사인", "cos" => "코사인", "tan" | "tg" => "탄젠트", "cot" | "ctg" => "코탄젠트", "sec" => "시컨트", "csc" | "cosec" => "코시컨트",
+        "arcsin" => "아크사인", "arccos" => "아크코사인", "arctan" => "아크탄젠트", "sinh" | "sh" => "하이퍼볼릭 사인",
+        "cosh" | "ch" => "하이퍼볼릭 코사인", "tanh" | "th" => "하이퍼볼릭 탄젠트", "log" | "lg" => "로그", "ln" => "엘엔",
+        "exp" => "익스포넨셜", "lim" => "리미트", "lim sup" => "리미트 슈페리어", "lim inf" => "리미트 인페리어", "max" => "맥스",
+        "min" => "민", "sup" => "슈프리멈", "inf" => "인피멈", "arg max" => "아그맥스", "arg min" => "아그민", "det" => "디터미넌트",
+        "dim" => "디멘션", "ker" => "커널", "deg" => "디그리", "gcd" => "최대공약수", "arg" => "아규먼트", "Pr" => "확률",
+        "sgn" => "부호", "hom" => "홈",
+        _ => return text.chars().map(String::from).collect::<Vec<_>>().join(" "),
+    };
+    word.to_owned()
+}
+
+fn ja_op(text: &str) -> String {
+    let word = match text {
+        "∑" => "シグマ", "∏" => "プロダクト", "∐" => "コプロダクト", "∫" => "インテグラル", "∬" => "二重積分", "∭" => "三重積分",
+        "∮" | "∯" | "∰" => "線積分", "⋃" => "和集合", "⋂" => "共通部分", "⨁" => "直和", "⨂" => "テンソル積", "⋁" => "または", "⋀" => "かつ",
+        "sin" => "サイン", "cos" => "コサイン", "tan" | "tg" => "タンジェント", "cot" | "ctg" => "コタンジェント", "sec" => "セカント", "csc" | "cosec" => "コセカント",
+        "arcsin" => "アークサイン", "arccos" => "アークコサイン", "arctan" => "アークタンジェント", "sinh" | "sh" => "ハイパボリックサイン",
+        "cosh" | "ch" => "ハイパボリックコサイン", "tanh" | "th" => "ハイパボリックタンジェント", "log" | "lg" => "ログ", "ln" => "エルエヌ",
+        "exp" => "エクスポネンシャル", "lim" => "リミット", "lim sup" => "上極限", "lim inf" => "下極限", "max" => "マックス", "min" => "ミン",
+        "sup" => "スープ", "inf" => "インフ", "arg max" => "アーグマックス", "arg min" => "アーグミン", "det" => "デターミナント", "dim" => "次元",
+        "ker" => "カーネル", "deg" => "次数", "gcd" => "最大公約数", "arg" => "偏角", "Pr" => "確率", "sgn" => "符号", "hom" => "ホム",
+        _ => return text.chars().map(String::from).collect::<Vec<_>>().join(" "),
+    };
+    word.to_owned()
+}
+
+fn say_op(text: &str, l: Lang) -> String {
+    if l == Lang::Ko { ko_op(text) } else { ja_op(text) }
+}
+
+fn say(n: &Node, l: Lang) -> String {
+    let s = |n: &Node| say(n, l);
+    match n {
+        Node::Atom { text, font, .. } => say_atom(text, *font, l),
+        Node::Unknown(name) => name.trim_start_matches('\\').to_owned(),
+        Node::Space(_) | Node::SetStyle(_) | Node::Phantom(_) | Node::BigDelim { .. } => String::new(),
+        Node::Group(items) => say_row(items, l),
+        Node::Classed(_, n) | Node::Boxed(n) | Node::Not(n) | Node::Stack { base: n, .. } => s(n),
+        Node::Scripts { base, sup, sub } => say_scripts(base, sub.as_deref(), sup.as_deref(), l),
+        Node::Op { text, .. } => say_op(text, l),
+        Node::Frac { num, den, bar: true, .. } => format!("{}{} {}", s(den), word(l, "분의", " 分の"), s(num)),
+        Node::Frac { num, den, .. } => format!("{} {} {}", s(num), word(l, "씨", "C"), s(den)),
+        Node::Sqrt { index: None, body } => format!("{} {}", word(l, "루트", "ルート"), s(body)),
+        Node::Sqrt { index: Some(index), body } => format!("{}{} {}", s(index), word(l, "제곱근", " 乗根"), s(body)),
+        Node::Delimited { left, right, body } => {
+            let items = match &**body {
+                Node::Group(items) => items.as_slice(),
+                one => std::slice::from_ref(one),
+            };
+            say_bracketed(left, right, items, l)
+        }
+        Node::Accent { kind, body } => {
+            let b = s(body);
+            match kind {
+                Accent::Hat | Accent::WideHat => format!("{b} {}", word(l, "햇", "ハット")),
+                Accent::Check => format!("{b} {}", word(l, "체크", "チェック")),
+                Accent::Bar | Accent::Overline => format!("{b} {}", word(l, "바", "バー")),
+                Accent::Vec | Accent::OverArrow => format!("{} {b}", word(l, "벡터", "ベクトル")),
+                Accent::Tilde | Accent::WideTilde => format!("{b} {}", word(l, "틸드", "チルダ")),
+                Accent::Dot => format!("{b} {}", word(l, "닷", "ドット")),
+                Accent::Ddot => format!("{b} {}", word(l, "더블 닷", "ツードット")),
+                _ => b,
+            }
+        }
+        Node::Array { env: Env::Cases, rows, .. } => rows
+            .iter()
+            .map(|row| {
+                let value = row.first().map(s).unwrap_or_default();
+                let rule = row.get(1).map(s).unwrap_or_default();
+                let rule = rule.trim_start_matches("if ").trim_start_matches("if").trim();
+                match rule {
+                    "" => value,
+                    "otherwise" | "else" | "그 외" | "それ以外" => format!("{} {value}", word(l, "그 외에는", "それ以外のとき")),
+                    rule => format!("{} {value}", if l == Lang::Ko { ko_when(rule) } else { ja_when(rule) }),
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", "),
+        Node::Array { env, rows, .. } => {
+            let rows: Vec<String> = rows
+                .iter()
+                .map(|row| match env {
+                    // An aligned row is one line split at its `&`s.
+                    Env::Aligned | Env::Gathered => say_row(&row.iter().flat_map(|c| if let Node::Group(items) = c { items.clone() } else { vec![c.clone()] }).collect::<Vec<_>>(), l),
+                    _ => row.iter().map(s).collect::<Vec<_>>().join(", "),
+                })
+                .collect();
+            let rows = rows.join("; ");
+            if matches!(env, Env::Matrix | Env::Array(_)) { format!("{} {rows}", word(l, "행렬", "行列")) } else { rows }
+        }
+        Node::Lines(lines) => lines.iter().map(s).collect::<Vec<_>>().join("; "),
+    }
+}
+
+/// What a superscript says after its base: " 제곱", "의 n제곱", " 프라임", " 전치"; "の二乗"…
+fn say_sup(base: &str, compound: bool, sup: &Node, l: Lang) -> String {
+    let power = say(sup, l);
+    if let Node::Atom { text, .. } = sup && text.chars().all(|c| c == '′') {
+        let k = text.chars().count().clamp(1, 3) - 1;
+        return if l == Lang::Ko { [" 프라임", " 더블 프라임", " 트리플 프라임"][k] } else { [" プライム", " ダブルプライム", " トリプルプライム"][k] }.to_owned();
+    }
+    // `x^{(i)}` numbers, it doesn't raise.
+    if let Node::Group(items) = sup && matches!(items.first(), Some(Node::Atom { text, .. }) if text == "(") {
+        return format!(" {} {power}", word(l, "위첨자", "上付き"));
+    }
+    if l == Lang::Ja {
+        return match power.as_str() {
+            "2" => "の二乗".into(),
+            "3" => "の三乗".into(),
+            "マイナス 1" => " インバース".into(),
+            "T" | "⊤" => " 転置".into(),
+            "スター" => " スター".into(),
+            "合成" => "度".into(),
+            "c" if base.chars().all(|c| c.is_ascii_uppercase()) => " の補集合".into(),
+            p => format!("の {p} 乗"),
+        };
+    }
+    let of = if compound { "의" } else { "" };
+    match power.as_str() {
+        "2" => format!("{of} 제곱"),
+        "3" => format!("{of} 세제곱"),
+        "마이너스 1" => format!("{of} 인버스"),
+        "T" | "⊤" => " 전치".into(),
+        "스타" => " 스타".into(),
+        "합성" => "도".into(),
+        "c" if base.chars().all(|c| c.is_ascii_uppercase()) => " 여집합".into(),
+        p if p.strip_prefix("마이너스 ").unwrap_or(p).contains(' ') => format!("의 {p} 승"),
+        p => format!("의 {p}제곱"),
+    }
+}
+
+fn say_scripts(base: &Node, sub: Option<&Node>, sup: Option<&Node>, l: Lang) -> String {
+    // Sums, integrals and limits: "시그마 i는 1부터 n까지", "리미트 x가 0으로 갈 때".
+    if let Node::Op { text, limits, big } = base
+        && (*big || *limits != Limits::Never)
+    {
+        let op = say_op(text, l);
+        let (from, to) = (word(l, "부터", " から"), word(l, "까지", " まで"));
+        return match (sub.map(|n| say(n, l)), sup.map(|n| say(n, l))) {
+            (Some(start), Some(end)) => format!("{op} {start}{from} {end}{to}"),
+            (Some(under), None) => format!("{op} {under}"),
+            (None, Some(over)) => format!("{op} {over}{to}"),
+            (None, None) => op,
+        };
+    }
+    let b = say(base, l);
+    let mut out = b.clone();
+    if let Some(sub) = sub {
+        out = format!("{out} {}", say(sub, l));
+    }
+    if let Some(sup) = sup {
+        out.push_str(&say_sup(&b, b.contains(' ') || matches!(base, Node::Delimited { .. }), sup, l));
+    }
+    out
+}
+
+/// Inside a bracket, by its kind: `|x|` "x의 절댓값", `\{1, 2\}` "1, 2의 집합"; parentheses are
+/// silent.
+fn say_bracketed(left: &str, right: &str, items: &[Node], l: Lang) -> String {
+    let of = word(l, "의", " の");
+    match (left, right) {
+        ("|", "|") => format!("{}{of}{}", say_row(items, l), word(l, " 절댓값", "絶対値")),
+        ("‖", "‖") => format!("{}{of}{}", say_row(items, l), word(l, " 노름", "ノルム")),
+        ("{", "}") => {
+            let at_top = top_level(items);
+            let sep = |k: usize, b: &str| at_top[k] && matches!(&items[k], Node::Atom { text, .. } if text == b);
+            // A plain `|` only when it's the one bar: `{|a|, |b|}` holds absolute values.
+            let lone_bar = (0..items.len()).filter(|&k| sep(k, "|")).count() == 1;
+            let bar = ["∣", ":", "|"].iter().filter(|b| **b != "|" || lone_bar).find_map(|b| (0..items.len()).find(|&k| sep(k, b)));
+            let set = word(l, " 집합", "集合");
+            let Some(k) = bar else { return format!("{}{of}{set}", say_row(items, l)) };
+            // `{x ∣ x > 0}`: "x가 0보다 큰 x의 집합", "x 大なり 0 を満たす x の集合".
+            let rule = say_row(&items[k + 1..], l);
+            let rule = if l == Lang::Ko { ko_adnominal(&rule) } else { format!("{rule} を満たす") };
+            let what = &items[..k];
+            match what.iter().position(|n| rel_of(n).as_deref() == Some("∈")) {
+                // `{x ∈ ℝ ∣ P}`: "… 실수 집합의 원소 x의 집합".
+                Some(e) => format!("{rule} {}{of}{} {}{of}{set}", say_expr(&what[e + 1..], l), word(l, " 원소", "元"), say_expr(&what[..e], l)),
+                None => format!("{rule} {}{of}{set}", say_row(what, l)),
+            }
+        }
+        _ => say_row_in(items, false, l),
+    }
+}
+
+/// The bracket an item closes, if any (a script's base included).
+fn closes(n: &Node) -> Option<&str> {
+    match n {
+        Node::Atom { text, class: Class::Close, .. } => Some(text),
+        Node::Atom { text, .. } if text == "|" || text == "‖" => Some(text),
+        Node::Scripts { base, .. } => closes(base),
+        _ => None,
+    }
+}
+
+/// Per item, whether it's outside any bracket.
+fn top_level(items: &[Node]) -> Vec<bool> {
+    let mut depth = 0usize;
+    items
+        .iter()
+        .map(|n| {
+            let top = depth == 0;
+            match n {
+                Node::Atom { class: Class::Open, .. } => depth += 1,
+                n if matches!(n, Node::Atom { class: Class::Close, .. } | Node::Scripts { .. }) && closes(n).is_some_and(|c| c != "|" && c != "‖") => {
+                    depth = depth.saturating_sub(1);
+                    return depth == 0 && top;
+                }
+                _ => {}
+            }
+            top
+        })
+        .collect()
+}
+
+/// A row: its relations as clauses ("x는 S의 원소가 아니다", "1은 x보다 작고, x는 2보다 작다"),
+/// statements apart at commas and `\quad`s (`2k ↦ k, \quad 2k+1 ↦ −(k+1)`).
+fn say_row(items: &[Node], l: Lang) -> String {
+    say_row_in(items, true, l)
+}
+
+/// [`say_row`], `colon` when a colon may name a map's subject (not in `[G:H]`).
+fn say_row_in(items: &[Node], colon: bool, l: Lang) -> String {
+    let at_top = top_level(items);
+    // `A ⇒ B` and `A ⇔ B` join statements: "A이면 B", "A ならば B".
+    if let Some(k) = (0..items.len()).rev().find(|&k| at_top[k] && rel_of(&items[k]).is_some_and(|r| matches!(r.as_str(), "⇒" | "⟹" | "⇔" | "⟺" | "⇐" | "⟸"))) {
+        let (a, b) = (say_row_in(&items[..k], colon, l), say_row_in(&items[k + 1..], colon, l));
+        let then = |c: &str| if l == Lang::Ko { ko_if(c) } else { format!("{c} ならば") };
+        return match rel_of(&items[k]).as_deref() {
+            Some("⇒" | "⟹") => format!("{} {b}", then(&a)),
+            Some("⇐" | "⟸") => format!("{} {a}", then(&b)),
+            _ => format!("{} {b}{}", then(&a), word(l, ", 그 역도 성립한다", "、その逆も成り立つ")),
+        };
+    }
+    let mut statements = Vec::new();
+    let mut start = 0;
+    for (k, n) in items.iter().enumerate() {
+        if matches!(n, Node::Atom { text, .. } if at_top[k] && (text == "," || text == ";")) || matches!(n, Node::Space(em) if *em >= 1.0) {
+            statements.push(&items[start..k]);
+            start = k + 1;
+        }
+    }
+    if start == 0 {
+        return say_statement(items, colon, l);
+    }
+    statements.push(&items[start..]);
+    statements.into_iter().map(|s| say_statement(s, colon, l)).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", ")
+}
+
+fn say_statement(items: &[Node], colon: bool, l: Lang) -> String {
+    let at_top = top_level(items);
+    // `f: X → Y`: what's before the colon is the subject of the rest, "f는 X에서 Y로".
+    let arrow = |k: usize| (k..items.len()).any(|j| at_top[j] && rel_of(&items[j]).is_some_and(|r| matches!(r.as_str(), "→" | "⟶" | "↦" | "⟼")));
+    if let Some(colon) = (1..items.len()).find(|&k| colon && at_top[k] && matches!(&items[k], Node::Atom { text, .. } if text == ":") && arrow(k)) {
+        let subject = say_expr(&items[..colon], l);
+        let subject = if l == Lang::Ko { josa(&subject, "은", "는") } else { format!("{subject} は") };
+        return format!("{subject} {}", say_relations(&items[colon + 1..], true, l));
+    }
+    say_relations(items, false, l)
+}
+
+fn say_relations(items: &[Node], mapping: bool, l: Lang) -> String {
+    let at_top = top_level(items);
+    let (mut sides, mut rels, mut start) = (Vec::new(), Vec::new(), 0);
+    for (k, n) in items.iter().enumerate() {
+        if let Some(rel) = at_top[k].then(|| rel_of(n)).flatten() {
+            // `:=` is `=`.
+            let end = if k > start && matches!(&items[k - 1], Node::Atom { text, .. } if text == ":") && rel == "=" { k - 1 } else { k };
+            sides.push(say_expr(&items[start..end], l));
+            rels.push(rel);
+            start = k + 1;
+        }
+    }
+    sides.push(say_expr(&items[start..], l));
+    let mut clauses = Vec::new();
+    for (k, rel) in rels.iter().enumerate() {
+        // A later relation's left side: Korean "a = b = c" is "a는 b, 즉 c"; Japanese reads a
+        // chain of infix ones as it's written; others say it again when it's short ("x는 2보다
+        // 작다"), else "이는", "これ は".
+        let short = sides[k].split(' ').count() <= 2;
+        let left = match l {
+            _ if k == 0 => sides[0].as_str(),
+            Lang::Ko if rel == "=" => "",
+            Lang::Ja if ja_infix(rel) => "",
+            _ if short => sides[k].as_str(),
+            Lang::Ko => "이",
+            Lang::Ja => "これ",
+        };
+        let clause = if l == Lang::Ko { ko_relation(left, rel, &sides[k + 1], mapping) } else { ja_relation(left, rel, &sides[k + 1], mapping) };
+        clauses.push(match rels.get(k + 1) {
+            None => clause,
+            Some(_) if l == Lang::Ko => ko_join(&clause),
+            Some(next) if ja_infix(next) => clause,
+            Some(_) => format!("{clause}、"),
+        });
+    }
+    if clauses.is_empty() { sides.remove(0) } else { clauses.join(" ") }
+}
+
+/// The relation an item is, `\not`s applied (a colon is a ratio: "2 대 3"; `⊴`, drawn as an
+/// operator, is "is a normal subgroup of").
+fn rel_of(n: &Node) -> Option<String> {
+    match n {
+        Node::Atom { text, class: Class::Rel, .. } => (text != ":").then(|| text.clone()),
+        Node::Atom { text, .. } if matches!(text.as_str(), "⊴" | "⊵" | "⊲" | "⊳") => Some(text.clone()),
+        Node::Not(body) => negation_of(body).map(String::from),
+        Node::Classed(Class::Rel, n) | Node::Stack { base: n, .. } => rel_of(n),
+        _ => None,
+    }
+}
+
+fn ko_relation(left: &str, rel: &str, right: &str, mapping: bool) -> String {
+    let subject = josa(left, "은", "는");
+    let with = |consonant, vowel| josa(right, consonant, vowel);
+    let clause = match rel {
+        "=" | "≔" | "≝" if left.is_empty() => format!("즉 {right}"),
+        "=" | "≔" | "≝" => format!("{subject} {right}"),
+        "≠" => format!("{subject} {} 아니다", with("이", "가")),
+        "<" => format!("{subject} {right}보다 작다"),
+        ">" => format!("{subject} {right}보다 크다"),
+        "≤" | "⩽" | "≦" => format!("{subject} {right}보다 작거나 같다"),
+        "≥" | "⩾" | "≧" => format!("{subject} {right}보다 크거나 같다"),
+        "≪" => format!("{subject} {right}보다 매우 작다"),
+        "≫" => format!("{subject} {right}보다 매우 크다"),
+        "≈" => format!("{subject} 약 {right}"),
+        "≡" => format!("{subject} {} 합동이다", with("과", "와")),
+        "∼" | "≃" | "⇔" | "⟺" => format!("{subject} {} 동치이다", with("과", "와")),
+        "≅" => format!("{subject} {} 동형이다", with("과", "와")),
+        "∝" => format!("{subject} {right}에 비례한다"),
+        "∈" => format!("{subject} {right}의 원소"),
+        "∉" => format!("{subject} {right}의 원소가 아니다"),
+        "∋" => format!("{subject} {} 원소로 가진다", with("을", "를")),
+        "⊂" | "⊆" | "⊊" => format!("{subject} {right}의 부분집합"),
+        "⊄" | "⊈" => format!("{subject} {right}의 부분집합이 아니다"),
+        "⊃" | "⊇" | "⊋" => format!("{subject} {} 포함한다", with("을", "를")),
+        "⊅" | "⊉" => format!("{subject} {} 포함하지 않는다", with("을", "를")),
+        // `f: X → Y` and `X → Y` map; `x → 0` and `a_n → 1` approach.
+        "→" | "⟶" if mapping || !(right.chars().all(|c| c.is_ascii_digit() || c == '.' || c == ' ') || right.ends_with("무한대") || right.ends_with("無限大") || left.starts_with(|c: char| c.is_ascii_lowercase())) => {
+            format!("{left}에서 {}", with("으로", "로"))
+        }
+        "→" | "⟶" => format!("{} {} 갈 때", josa(left, "이", "가"), with("으로", "로")),
+        "↦" | "⟼" => format!("{} {} 보낸다", josa(left, "을", "를"), with("으로", "로")),
+        "⇒" | "⟹" => format!("{} {right}", josa(left, "이면", "면")),
+        "⊥" => format!("{subject} {} 수직이다", with("과", "와")),
+        "∥" => format!("{subject} {} 평행하다", with("과", "와")),
+        "∣" | "|" => format!("{left} 바 {right}"),
+        ":" => format!("{left} 대 {right}"),
+        "⊴" | "⊲" => format!("{subject} {right}의 정규부분군"),
+        "⊵" | "⊳" => format!("{subject} {} 정규부분군으로 가진다", with("을", "를")),
+        "≢" => format!("{subject} {} 합동이 아니다", with("과", "와")),
+        "≉" => format!("{subject} {} 거의 같지 않다", with("과", "와")),
+        "≮" => format!("{subject} {right}보다 작지 않다"),
+        "≯" => format!("{subject} {right}보다 크지 않다"),
+        "≰" => format!("{subject} {right}보다 작거나 같지 않다"),
+        "≱" => format!("{subject} {right}보다 크거나 같지 않다"),
+        "≇" => format!("{subject} {} 동형이 아니다", with("과", "와")),
+        "∤" => format!("{subject} {} 나누지 않는다", with("을", "를")),
+        "∦" => format!("{subject} {} 평행하지 않다", with("과", "와")),
+        _ => format!("{left} {rel} {right}"),
+    };
+    clause.trim().to_owned()
+}
+
+fn ja_relation(left: &str, rel: &str, right: &str, mapping: bool) -> String {
+    let subject = if left.is_empty() { String::new() } else { format!("{left} は") };
+    let clause = match rel {
+        "=" | "≔" | "≝" => format!("{left} イコール {right}"),
+        "≠" => format!("{left} ノットイコール {right}"),
+        "<" => format!("{left} 小なり {right}"),
+        ">" => format!("{left} 大なり {right}"),
+        "≤" | "⩽" | "≦" => format!("{left} 小なりイコール {right}"),
+        "≥" | "⩾" | "≧" => format!("{left} 大なりイコール {right}"),
+        "≪" => format!("{subject} {right} より十分小さい"),
+        "≫" => format!("{subject} {right} より十分大きい"),
+        "≈" => format!("{left} ニアリーイコール {right}"),
+        "≡" => format!("{left} 合同 {right}"),
+        "∼" | "≃" | "⇔" | "⟺" => format!("{left} と {right} は同値"),
+        "≅" => format!("{left} と {right} は同型"),
+        "∝" => format!("{subject} {right} に比例する"),
+        "∈" => format!("{subject} {right} に属する"),
+        "∉" => format!("{subject} {right} に属さない"),
+        "∋" => format!("{subject} {right} を元に持つ"),
+        "⊂" | "⊆" | "⊊" => format!("{subject} {right} の部分集合"),
+        "⊄" | "⊈" => format!("{subject} {right} の部分集合でない"),
+        "⊃" | "⊇" | "⊋" => format!("{subject} {right} を含む"),
+        "⊅" | "⊉" => format!("{subject} {right} を含まない"),
+        "→" | "⟶" if mapping => format!("{left} から {right} への写像"),
+        // `X → Y` maps; `x → 0` and `a_n → 1` approach.
+        "→" | "⟶" if !(right.chars().all(|c| c.is_ascii_digit() || c == '.' || c == ' ') || right.ends_with("無限大") || left.starts_with(|c: char| c.is_ascii_lowercase())) => format!("{left} から {right} へ"),
+        "→" | "⟶" => format!("{left} が {right} に近づくとき"),
+        "↦" | "⟼" => format!("{left} を {right} に移す"),
+        "⇒" | "⟹" => format!("{left} ならば {right}"),
+        "⊥" => format!("{left} と {right} は垂直"),
+        "∥" => format!("{left} と {right} は平行"),
+        "∣" | "|" => format!("{left} バー {right}"),
+        ":" => format!("{left} 対 {right}"),
+        "⊴" | "⊲" => format!("{subject} {right} の正規部分群"),
+        "⊵" | "⊳" => format!("{subject} {right} を正規部分群に持つ"),
+        "≢" => format!("{left} と {right} は合同でない"),
+        "≉" => format!("{left} と {right} はほぼ等しくない"),
+        "≮" => format!("{subject} {right} より小さくない"),
+        "≯" => format!("{subject} {right} より大きくない"),
+        "≰" => format!("{subject} {right} 以下でない"),
+        "≱" => format!("{subject} {right} 以上でない"),
+        "≇" => format!("{left} と {right} は同型でない"),
+        "∤" => format!("{subject} {right} を割り切らない"),
+        "∦" => format!("{left} と {right} は平行でない"),
+        _ => format!("{left} {rel} {right}"),
+    };
+    clause.trim().to_owned()
+}
+
+/// Whether `n` is a digit, raised or not (the `5` of `19.5^\circ`).
+fn digit_ahead(n: Option<&Node>) -> bool {
+    match n {
+        Some(Node::Atom { text, .. }) => is_number(text),
+        Some(Node::Scripts { base, sub: None, .. }) => digit_ahead(Some(base)),
+        _ => false,
+    }
+}
+
+/// Whether `items` hold a binary operator outside brackets (`u + v`, not `−2` or `A ∣ B`).
+fn has_binary(items: &[Node]) -> bool {
+    let at_top = top_level(items);
+    (1..items.len()).any(|k| at_top[k] && matches!(items[k], Node::Atom { class: Class::Bin, .. }) && !matches!(items[k - 1], Node::Atom { class: Class::Bin | Class::Rel | Class::Open | Class::Punct, .. }))
+}
+
+/// How many things a bracket's insides multiply (`(AB)`: 2, `(2\,3)`: 2), or 0 when they aren't
+/// a product (`(x, y)`, `(a + b)`, `(x)`).
+fn factors(items: &[Node]) -> usize {
+    let at_top = top_level(items);
+    let mut count = 0;
+    let mut number = false;
+    for (k, n) in items.iter().enumerate() {
+        match n {
+            Node::Space(_) => number = false,
+            Node::Atom { class: Class::Bin | Class::Rel | Class::Punct, .. } if at_top[k] => return 0,
+            Node::Atom { text, .. } if is_number(text) || text == "." => {
+                count += usize::from(!number);
+                number = true;
+            }
+            _ if at_top[k] => {
+                count += 1;
+                number = false;
+            }
+            _ => {}
+        }
+    }
+    count
+}
+
+/// A row without relations at its top: numbers whole, a leading minus "마이너스", brackets by kind.
+fn say_expr(items: &[Node], l: Lang) -> String {
+    let mut words: Vec<String> = Vec::new();
+    // Whether the last word was something to add to, so a minus is "빼기" rather than "마이너스".
+    let mut operand = false;
+    // `(u + v) + w`, `(AB)C`: the brackets matter, unless they hold the whole side or a function's
+    // argument; one that ends the side needn't be closed ("마이너스 괄호 k 더하기 1").
+    let bracket = |said: String, last: bool| match (l, last) {
+        (Lang::Ko, true) => format!("괄호 {said}"),
+        (Lang::Ko, false) => format!("괄호 {said} 괄호 닫고"),
+        (Lang::Ja, true) => format!("かっこ {said}"),
+        (Lang::Ja, false) => format!("かっこ {said} かっこ閉じ"),
+    };
+    let mut i = 0;
+    while i < items.len() {
+        let n = &items[i];
+        i += 1;
+        let after_function = i >= 2 && matches!(items[i - 2], Node::Op { .. });
+        match n {
+            Node::Atom { text, .. } if is_number(text) => {
+                let mut number = text.clone();
+                loop {
+                    match items.get(i) {
+                        Some(Node::Atom { text, .. }) if is_number(text) || (text == "." && digit_ahead(items.get(i + 1))) => number.push_str(text),
+                        // `10^3` raises the whole number.
+                        Some(Node::Scripts { base, sub: None, sup: Some(sup) }) if matches!(&**base, Node::Atom { text, .. } if is_number(text)) => {
+                            number.push_str(&say(base, l));
+                            let raised = say_sup(&number, false, sup, l);
+                            number.push_str(&raised);
+                            i += 1;
+                            break;
+                        }
+                        _ => break,
+                    }
+                    i += 1;
+                }
+                words.push(number);
+                operand = true;
+            }
+            Node::Atom { text, .. } if !operand && matches!(text.as_str(), "−" | "+" | "±" | "∓") => {
+                let sign = match text.as_str() {
+                    "−" => word(l, "마이너스", "マイナス"),
+                    "+" => word(l, "플러스", "プラス"),
+                    "±" => word(l, "플러스 마이너스", "プラスマイナス"),
+                    _ => word(l, "마이너스 플러스", "マイナスプラス"),
+                };
+                words.push(sign.into());
+            }
+            Node::Atom { text: open, class, .. } if *class == Class::Open || open == "|" || open == "‖" => {
+                // The matching close, and the brackets between.
+                let mut depth = 0usize;
+                let close = (i..items.len()).find(|&k| match &items[k] {
+                    Node::Atom { class: Class::Open, .. } if open != "|" && open != "‖" => {
+                        depth += 1;
+                        false
+                    }
+                    other => match closes(other) {
+                        Some(c) if (c == "|" || c == "‖") != (open == "|" || open == "‖") => false,
+                        Some(_) if depth > 0 => {
+                            depth -= 1;
+                            false
+                        }
+                        Some(_) => true,
+                        None => false,
+                    },
+                });
+                let Some(close) = close else {
+                    words.push(say(n, l));
+                    operand = false;
+                    continue;
+                };
+                let right = closes(&items[close]).unwrap_or_default();
+                let inner = &items[i..close];
+                let mut said = say_bracketed(open, right, inner, l);
+                if let Node::Scripts { sub, sup, .. } = &items[close] {
+                    if let Some(sub) = sub {
+                        said = format!("{said} {}", say(sub, l));
+                    }
+                    if let Some(sup) = sup {
+                        let raised = say_sup(&said, true, sup, l);
+                        said.push_str(&raised);
+                    }
+                } else if matches!(open.as_str(), "(" | "[") && (has_binary(inner) || factors(inner) >= 2) && !after_function && !(i == 1 && close + 1 == items.len()) {
+                    said = bracket(said, items[close + 1..].iter().all(|n| matches!(n, Node::Space(_))));
+                }
+                words.push(said);
+                operand = true;
+                i = close + 1;
+            }
+            Node::Space(_) | Node::SetStyle(_) | Node::Phantom(_) => {}
+            // `P_1\text{의 가능도}`: Korean (Japanese) written in goes on the word before.
+            Node::Atom { text, font: Font::Text | Font::TextBold | Font::TextItalic, .. } if text.starts_with(|c: char| matches!(unicode_script::UnicodeScript::script(&c), unicode_script::Script::Hangul | unicode_script::Script::Hiragana | unicode_script::Script::Katakana | unicode_script::Script::Han)) && !words.is_empty() => {
+                if let Some(last) = words.last_mut() {
+                    last.push_str(text);
+                }
+            }
+            Node::Delimited { left, body, .. } if matches!(left.as_str(), "(" | "[") && items.len() > 1 && !after_function && matches!(&**body, Node::Group(inner) if has_binary(inner) || factors(inner) >= 2) => {
+                words.push(bracket(say(n, l), items[i..].iter().all(|n| matches!(n, Node::Space(_)))));
+                operand = true;
+            }
+            _ => {
+                words.push(say(n, l));
+                operand = !matches!(n, Node::Atom { class: Class::Bin | Class::Rel | Class::Open | Class::Punct, .. } | Node::Op { .. });
+            }
+        }
+    }
+    words.retain(|w| !w.is_empty());
+    words.join(" ")
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1205,7 +2345,44 @@ struct Lay<'f, 'a> {
     fonts: &'f mut FontsView<'a>,
     size: f32,
     has_bold: bool,
+    /// KaTeX's faces are loaded (`theme::Tex`).
+    tex: bool,
     metrics: Vec<(f32, Metrics)>,
+}
+
+/// KaTeX sets maths 1.21 times the size of the text around it: Computer Modern runs small.
+const TEX_SCALE: f32 = 1.21;
+/// What KaTeX's Size1 and Size2 faces hold of the big operators.
+const SIZE_OPS: &str = "∏∐∑∫∬∭∮⋀⋁⋂⋃⨀⨁⨂⨄⨆";
+/// Delimiters the Size faces grow, and the bars Size1 has as well.
+const SIZE_DELIMS: &str = "()[]{}⟨⟩⌈⌉⌊⌋/\\";
+const SIZE1_BARS: &str = "∣∥";
+/// Negated relations KaTeX's faces lack, struck through as its `\not` does.
+const TEX_STRUCK: &str = "≠∉∌≢≉≇⊄⊅";
+
+/// The KaTeX face for `c` in `font`, as KaTeX picks it, and the character to draw there: maths
+/// letters in Math Italic; Greek capitals, digits and symbols upright in Main; the alphabets in
+/// their own faces (capitals only for calligraphic and script, lowercase in Math Italic).
+fn tex_face(font: Font, c: char) -> (Tex, char) {
+    let letter = is_math_letter(c) && !('Α'..='Ω').contains(&c);
+    // Main has the norm bars as `∥`.
+    let main = |c: char| if c == '‖' { '∥' } else { c };
+    match font {
+        Font::Math => (if letter { Tex::MathItalic } else { Tex::Main }, main(c)),
+        Font::Roman | Font::Text => (Tex::Main, main(c)),
+        Font::TextItalic => (Tex::MainItalic, c),
+        Font::Bold | Font::TextBold => (Tex::MainBold, main(c)),
+        Font::BoldItalic => (if letter { Tex::MathBoldItalic } else { Tex::MainBold }, main(c)),
+        Font::Sans => (Tex::SansSerif, c),
+        Font::Mono => (Tex::Typewriter, c),
+        Font::DoubleStruck if c.is_ascii_uppercase() => (Tex::Ams, c),
+        Font::DoubleStruck => (Tex::Main, double_struck(c).unwrap_or(c)),
+        Font::Caligraphic if c.is_ascii_uppercase() => (Tex::Caligraphic, c),
+        Font::Script if c.is_ascii_uppercase() => (Tex::Script, c),
+        Font::Caligraphic | Font::Script => (Tex::MathItalic, c),
+        Font::Fraktur if c.is_ascii_alphanumeric() => (Tex::Fraktur, c),
+        Font::Fraktur => (Tex::Main, c),
+    }
 }
 
 fn is_math_letter(c: char) -> bool {
@@ -1295,9 +2472,19 @@ fn substitute(c: char) -> Option<&'static str> {
 }
 
 /// The relation a negated one strikes through.
+/// The negated relation `\not` makes of `body` (`\not=` is `≠`), if there's one.
+fn negation_of(body: &Node) -> Option<char> {
+    match body {
+        Node::Atom { text, .. } => text.chars().next().and_then(|c| "≠∉∌∄≢≉⊄⊅⊈⊉≰≱≮≯≇≁∤∦".chars().find(|n| negated(*n) == Some(c))),
+        _ => None,
+    }
+}
+
 fn negated(c: char) -> Option<char> {
     Some(match c {
+        '≠' => '=',
         '∉' => '∈',
+        '∌' => '∋',
         '∄' => '∃',
         '≢' => '≡',
         '≉' => '≈',
@@ -1361,7 +2548,14 @@ fn brace_path(len: f32, depth: f32) -> Vec<(f32, f32)> {
 impl<'f, 'a> Lay<'f, 'a> {
     fn new(fonts: &'f mut FontsView<'a>, size: f32) -> Self {
         let has_bold = fonts.definitions().families.contains_key(&theme::bold_family());
-        Lay { fonts, size: size.max(1.0), has_bold, metrics: Vec::new() }
+        let tex = fonts.definitions().families.contains_key(&Tex::Main.family());
+        let size = if tex { size * TEX_SCALE } else { size };
+        Lay { fonts, size: size.max(1.0), has_bold, tex, metrics: Vec::new() }
+    }
+
+    /// The upright face: KaTeX's Main, else the text font.
+    fn base(&self, size: f32) -> FontId {
+        if self.tex { FontId::new(size, Tex::Main.family()) } else { theme::font(size) }
     }
 
     fn em(&self, st: St) -> f32 {
@@ -1373,8 +2567,8 @@ impl<'f, 'a> Lay<'f, 'a> {
         if let Some((_, m)) = self.metrics.iter().find(|(s, _)| *s == em) {
             return *m;
         }
-        let x = self.glyphs("x", theme::font(em), false, false);
-        let plus = self.glyphs("+", theme::font(em), false, false);
+        let x = self.glyphs("x", self.base(em), false, false);
+        let plus = self.glyphs("+", self.base(em), false, false);
         let x_height = if x.ascent > 0.0 { x.ascent } else { 0.43 * em };
         let axis = if plus.ascent > 0.0 { (plus.ascent - plus.descent) / 2.0 } else { 0.25 * em };
         let bar = self.ink_width("|", em);
@@ -1385,12 +2579,19 @@ impl<'f, 'a> Lay<'f, 'a> {
     }
 
     fn ink_width(&mut self, text: &str, size: f32) -> f32 {
-        let galley = self.fonts.layout_no_wrap(text.to_owned(), theme::font(size), Color32::PLACEHOLDER);
+        let galley = self.fonts.layout_no_wrap(text.to_owned(), self.base(size), Color32::PLACEHOLDER);
         galley.rows.iter().flat_map(|r| r.row.glyphs.iter()).filter(|g| !g.uv_rect.is_nothing()).map(|g| g.uv_rect.size.x).fold(0.0, f32::max)
     }
 
-    /// A galley as a box, measured by its ink.
+    /// A galley as a box, measured by its ink; `italic` slants it (egui's fake italic).
     fn glyphs(&mut self, text: &str, font: FontId, italic: bool, muted: bool) -> MBox {
+        self.glyphs_with(text, font, italic, italic, muted)
+    }
+
+    /// [`Self::glyphs`], with the ink past the advance counted as italic correction when
+    /// `overhang` (a slanted face's, or a fake slant's).
+    fn glyphs_with(&mut self, text: &str, font: FontId, slant: bool, overhang: bool, muted: bool) -> MBox {
+        let italic = slant;
         let job = LayoutJob::single_section(text.to_owned(), TextFormat { font_id: font.clone(), color: Color32::PLACEHOLDER, italics: italic, ..Default::default() });
         let galley = self.fonts.layout_job(job);
         let (mut baseline, mut top, mut bottom, mut right) = (None, f32::MAX, f32::MIN, 0.0f32);
@@ -1413,7 +2614,7 @@ impl<'f, 'a> Lay<'f, 'a> {
         let baseline = baseline.unwrap_or(galley.size().y * 0.8);
         let width = galley.size().x;
         let (ascent, descent) = if top <= bottom { ((baseline - top).max(0.0), (bottom - baseline).max(0.0)) } else { (0.0, 0.0) };
-        let italic = if italic { (right - width).max(0.0) } else { 0.0 };
+        let italic = if overhang { (right - width).max(0.0) } else { 0.0 };
         MBox { width: width + italic, ascent, descent, italic, char_box: text.chars().count() == 1, items: vec![Item::Text { pos: pos2(0.0, -baseline), galley, muted }] }
     }
 
@@ -1424,6 +2625,9 @@ impl<'f, 'a> Lay<'f, 'a> {
     fn atom(&mut self, text: &str, font: Font, st: St) -> MBox {
         if !matches!(font, Font::Text | Font::TextBold | Font::TextItalic | Font::Mono) && text.chars().count() == 1 && let Some(b) = self.missing(text, st) {
             return b;
+        }
+        if self.tex {
+            return self.tex_atom(text, font, st);
         }
         let size = self.em(st);
         let regular = FontId::new(size, FontFamily::Proportional);
@@ -1439,11 +2643,12 @@ impl<'f, 'a> Lay<'f, 'a> {
             Font::Bold | Font::TextBold => self.glyphs(text, FontId::new(size, self.family(true)), false, false),
             Font::BoldItalic => self.glyphs(text, FontId::new(size, self.family(true)), letters, false),
             Font::Mono => self.glyphs(text, FontId::new(size, FontFamily::Monospace), false, false),
+            Font::Sans => self.glyphs(text, regular.clone(), false, false),
             Font::DoubleStruck => match mapped(double_struck, self.fonts) {
                 Some(s) => self.glyphs(&s, regular.clone(), false, false),
                 None => self.glyphs(text, FontId::new(size, self.family(true)), false, false),
             },
-            Font::Script => match mapped(script_letter, self.fonts) {
+            Font::Caligraphic | Font::Script => match mapped(script_letter, self.fonts) {
                 Some(s) => self.glyphs(&s, regular.clone(), false, false),
                 None => self.glyphs(text, regular.clone(), letters, false),
             },
@@ -1454,11 +2659,45 @@ impl<'f, 'a> Lay<'f, 'a> {
         }
     }
 
+    /// An atom in KaTeX's faces ([`tex_face`]), a run of glyphs per face. Real italics, so no
+    /// fake slant: their overhang is the italic correction.
+    fn tex_atom(&mut self, text: &str, font: Font, st: St) -> MBox {
+        let size = self.em(st);
+        let mut runs: Vec<(Tex, String)> = Vec::new();
+        for c in text.chars() {
+            let (mut face, mut shown) = tex_face(font, c);
+            // A letter none of the fonts draw (`\mathbb{a}` without 𝕒) stays as written, bold.
+            if shown != c && !self.fonts.has_glyph(&FontId::new(size, face.family()), shown) {
+                (face, shown) = (Tex::MainBold, c);
+            }
+            match runs.last_mut() {
+                Some((f, s)) if *f == face => s.push(shown),
+                _ => runs.push((face, shown.to_string())),
+            }
+        }
+        let mut boxes: Vec<MBox> = runs.iter().map(|(face, s)| self.glyphs_with(s, FontId::new(size, face.family()), false, face.italic(), false)).collect();
+        if boxes.len() == 1 {
+            return boxes.pop().unwrap_or_default();
+        }
+        let italic = boxes.last().map_or(0.0, |b| b.italic);
+        let mut b = MBox::hstack(boxes);
+        b.italic = italic;
+        b
+    }
+
     /// A stand-in for a symbol the fonts lack: a drawing, a similar character, or the
     /// relation a negated one strikes through. `None` when the fonts have it.
     fn missing(&mut self, text: &str, st: St) -> Option<MBox> {
-        let font = theme::font(self.em(st));
+        let font = self.base(self.em(st));
         let c = text.chars().next()?;
+        if self.tex
+            && TEX_STRUCK.contains(c)
+            && let Some(base) = negated(c)
+        {
+            let mut b = self.atom(&base.to_string(), Font::Roman, st);
+            strike(&mut b, self.metrics(st));
+            return Some(b);
+        }
         if c != '\\' && self.fonts.has_glyph(&font, c) {
             return None;
         }
@@ -1707,10 +2946,21 @@ impl<'f, 'a> Lay<'f, 'a> {
     fn op(&mut self, text: &str, big: bool, st: St) -> MBox {
         let m = self.metrics(st);
         if !big {
-            return self.glyphs(text, theme::font(m.em), false, false);
+            return self.glyphs(text, self.base(m.em), false, false);
         }
         let integral = text.chars().any(|c| matches!(c, '∫' | '∬' | '∭' | '∮' | '∯' | '∰'));
         let display = st.style == Style::Display;
+        // KaTeX's own: the operator in Size2 (display) or Size1, at the font's size.
+        if self.tex && !text.is_empty() && text.chars().all(|c| SIZE_OPS.contains(c)) {
+            let face = if display { Tex::Size2 } else { Tex::Size1 };
+            let mut b = self.glyphs_with(text, FontId::new(m.em, face.family()), false, integral, false);
+            let shift = (b.ascent - b.descent) / 2.0 - m.axis;
+            b.items = b.items.into_iter().map(|i| i.translate(vec2(0.0, shift))).collect();
+            b.ascent -= shift;
+            b.descent += shift;
+            b.char_box = false;
+            return b;
+        }
         let target = m.em * match (display, integral) {
             (true, true) => 2.2,
             (true, false) => 1.45,
@@ -1718,14 +2968,15 @@ impl<'f, 'a> Lay<'f, 'a> {
             (false, false) => 1.0,
         };
         let mut text = text;
-        if !self.fonts.has_glyphs(&theme::font(m.em), text)
+        let base = self.base(m.em);
+        if !self.fonts.has_glyphs(&base, text)
             && let Some(sub) = text.chars().next().and_then(substitute)
         {
             text = sub;
         }
-        let natural = self.glyphs(text, theme::font(m.em), false, false);
+        let natural = self.glyphs(text, base, false, false);
         let h = natural.ascent + natural.descent;
-        let mut b = if h > 0.0 && (target / h - 1.0).abs() > 0.03 { self.glyphs(text, theme::font(m.em * target / h), integral, false) } else { natural };
+        let mut b = if h > 0.0 && (target / h - 1.0).abs() > 0.03 { self.glyphs(text, self.base(m.em * target / h), integral, false) } else { natural };
         // Centred on the axis.
         let shift = (b.ascent - b.descent) / 2.0 - m.axis;
         b.items = b.items.into_iter().map(|i| i.translate(vec2(0.0, shift))).collect();
@@ -1749,7 +3000,8 @@ impl<'f, 'a> Lay<'f, 'a> {
         }
         let m = self.metrics(st);
         let sm = self.metrics(st.sup());
-        let integral = matches!(base, Node::Op { big: true, text, .. } if text.contains(['∫', '∬', '∭', '∮']));
+        // KaTeX's integrals carry their italic correction; a scaled text-font one is guessed.
+        let integral = !self.tex && matches!(base, Node::Op { big: true, text, .. } if text.contains(['∫', '∬', '∭', '∮']));
         let (mut u, mut v) = if b.char_box { (0.0, 0.0) } else { (b.ascent - SUP_DROP * sm.em, b.descent + SUB_DROP * sm.em) };
         if let Some(p) = &sup {
             let min = if st.style == Style::Display && !st.cramped { SUP1 } else if st.cramped { SUP3 } else { SUP2 };
@@ -1909,12 +3161,31 @@ impl<'f, 'a> Lay<'f, 'a> {
         if d.is_empty() {
             return MBox::space(NULL_DELIM * m.em);
         }
-        let glyph = self.glyphs(d, theme::font(m.em), false, false);
+        let base = self.base(m.em);
+        let glyph = self.glyphs(d, base.clone(), false, false);
         let gh = glyph.ascent + glyph.descent;
         // Fonts without the glyph (and the Korean ones, whose `\` is `₩`) get it drawn.
-        let drawn = d == "\\" || !self.fonts.has_glyphs(&theme::font(m.em), d);
+        let drawn = (d == "\\" && !self.tex) || !self.fonts.has_glyphs(&base, d);
         if height <= gh * 1.02 && !drawn {
             return glyph;
+        }
+        // KaTeX's larger sizes, centred on the axis, up to 3 em; drawn past that.
+        if self.tex {
+            let bars = d.replace('|', "∣").replace('‖', "∥");
+            for face in &Tex::SIZES[1..] {
+                let fits = bars.chars().all(|c| SIZE_DELIMS.contains(c) || (*face == Tex::Size1 && SIZE1_BARS.contains(c)));
+                if !fits {
+                    continue;
+                }
+                let mut b = self.glyphs(&bars, FontId::new(m.em, face.family()), false, false);
+                if height <= (b.ascent + b.descent) * 1.02 {
+                    let shift = (b.ascent - b.descent) / 2.0 - m.axis;
+                    b.items = b.items.into_iter().map(|i| i.translate(vec2(0.0, shift))).collect();
+                    b.ascent -= shift;
+                    b.descent += shift;
+                    return b;
+                }
+            }
         }
         let em = m.em;
         let h = if drawn { height.max(em) } else { height };
@@ -2242,6 +3513,9 @@ fn paint(painter: &egui::Painter, origin: Pos2, formula: &MBox, color: Color32) 
 mod tests {
     use super::*;
 
+    /// The em the tests' 20 points are drawn at, in KaTeX's fonts.
+    const EM: f32 = 20.0 * TEX_SCALE;
+
     fn with_lay<R>(f: impl FnOnce(&mut Lay<'_, '_>) -> R) -> R {
         let ctx = egui::Context::default();
         ctx.set_fonts(theme::fonts());
@@ -2312,9 +3586,9 @@ mod tests {
         let t = texts(&f);
         assert!(t[0].2 < t[1].2, "numerator above the denominator");
         // Display fractions keep full size; nested ones shrink.
-        assert_eq!(t[0].1, 20.0);
+        assert_eq!(t[0].1, EM);
         let nested = texts(&lay("\\frac{\\frac{a}{b}}{c}"));
-        assert!(nested.iter().any(|(s, size, _)| s == "a" && *size < 20.0));
+        assert!(nested.iter().any(|(s, size, _)| s == "a" && *size < EM));
         // `\tfrac` is smaller than `\dfrac`.
         assert!(lay("\\tfrac{1}{2}").ascent < lay("\\dfrac{1}{2}").ascent);
     }
@@ -2344,8 +3618,9 @@ mod tests {
         let n = t.iter().find(|(s, _, _)| s == "n").unwrap();
         let i = t.iter().find(|(s, _, _)| s == "i").unwrap();
         assert!(n.2 < sum.2 && i.2 > sum.2);
-        // The sum sign is drawn larger than the text.
-        assert!(sum.1 > 20.0);
+        // The sum sign is KaTeX's display one, taller than the text.
+        let sign = lay("\\sum");
+        assert!(sign.ascent + sign.descent > 1.25 * EM, "{}", sign.ascent + sign.descent);
         // Integrals keep their limits at the side: wider, not taller than the sign with limits.
         let int = lay("\\int_0^1");
         let int_limits = lay("\\int\\limits_0^1");
@@ -2361,7 +3636,13 @@ mod tests {
         let small = lay("\\left( x \\right)");
         let tall = lay("\\left( \\frac{a}{b} \\right)");
         assert!(tall.ascent + tall.descent > small.ascent + small.descent);
-        assert!(tall.items.iter().any(|i| matches!(i, Item::Line { .. })), "tall parentheses are drawn");
+        let face = |b: &MBox, text: &str| b.items.iter().find_map(|i| match i {
+            Item::Text { galley, .. } if galley.job.text == text => Some(galley.job.sections[0].format.font_id.family.clone()),
+            _ => None,
+        });
+        assert!(face(&tall, "(").is_some_and(|f| f != Tex::Main.family()), "taller parentheses come from KaTeX's larger faces");
+        let towering = lay("\\left( \\begin{matrix} a \\\\ b \\\\ c \\\\ d \\end{matrix} \\right)");
+        assert!(towering.items.iter().any(|i| matches!(i, Item::Line { .. })), "past 3 em they're drawn");
     }
 
     #[test]
@@ -2390,6 +3671,110 @@ mod tests {
         for s in ["{".repeat(5000), "\\frac{".repeat(2000), "\\sqrt".repeat(3000), "x^".repeat(3000), "\\left(".repeat(2000), "\\begin{matrix}".repeat(1000)] {
             let _ = lay(&s);
         }
+    }
+
+    #[test]
+    fn mathml_follows_the_parse() {
+        let m = |s: &str| mathml(s);
+        assert_eq!(m("x^2"), "<math><msup><mi>x</mi><mn>2</mn></msup></math>");
+        assert!(m("3.14 r").contains("<mn>3.14</mn>"), "digits make one number: {}", m("3.14 r"));
+        assert!(m("\\sum_{i=1}^n i").starts_with("<math><mrow><munderover><mo>∑</mo>"), "{}", m("\\sum_{i=1}^n i"));
+        assert!(m("\\int_0^1 f").contains("<msubsup><mo>∫</mo><mn>0</mn><mn>1</mn></msubsup>"));
+        assert!(m("\\frac{a}{b}").contains("<mfrac><mi>a</mi><mi>b</mi></mfrac>"));
+        assert!(m("\\binom{n}{k}").contains("<mfrac linethickness=\"0\">"));
+        assert!(m("\\sqrt[3]{x}").contains("<mroot><mi>x</mi><mn>3</mn></mroot>"));
+        assert!(m("\\text{if } x").contains("<mtext>if </mtext>"));
+        assert!(m("\\mathbb{R}").contains("<mi mathvariant=\"double-struck\">R</mi>"));
+        assert_eq!(m("\\R"), m("\\mathbb{R}"), "KaTeX's \\R, \\N, \\Z…");
+        assert_eq!(m("\\natnums"), m("\\mathbb{N}"));
+        assert_eq!(m("x^2."), m("x^2"), "a sentence's full stop isn't read");
+        assert_eq!(m("\\begin{aligned} a &= b, \\\\ &= c. \\end{aligned}"), m("\\begin{aligned} a &= b, \\\\ &= c \\end{aligned}"));
+        assert!(m("1, 2, 3").ends_with("<mn>3</mn></mrow></math>") && m("(a, b)").contains("<mo>,</mo>"), "only at the end");
+        assert!(m("a \\not= b").contains("<mo>≠</mo>"));
+        assert!(m("a < b").contains("<mo>&lt;</mo>"), "escaped: {}", m("a < b"));
+        assert!(m("\\hat{y}").contains("<mover accent=\"true\"><mi>y</mi><mo>^</mo></mover>"));
+        assert!(m("\\begin{aligned} a &= b \\\\ &= c \\end{aligned}").matches("<mtr>").count() == 2);
+        assert!(m("|x|").contains("<mo>|</mo>"), "bars are fences, so absolute values read as such");
+        for broken in ["\\frac{", "x^", "\\left(", "}}"] {
+            assert!(m(broken).starts_with("<math>") && m(broken).ends_with("</math>"));
+        }
+    }
+
+    #[test]
+    fn korean_reads_as_korean_classes_do() {
+        let k = |s: &str| korean(s);
+        assert_eq!(k("x \\notin S"), "x는 S의 원소가 아니다");
+        assert_eq!(k("E = mc^2."), "E는 m c 제곱", "the full stop isn't read");
+        assert_eq!(k("x = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}"), "x는 이 a분의 마이너스 b 플러스 마이너스 루트 b 제곱 빼기 사 a c");
+        assert_eq!(k("\\sum_{i=1}^{n} i = \\frac{n(n+1)}{2}"), "시그마 i는 일부터 n까지 i는 이분의 n 괄호 n 더하기 일");
+        assert_eq!(k("\\lim_{x \\to 0} \\frac{\\sin x}{x} = 1"), "리미트 x가 영으로 갈 때 x분의 사인 x는 일");
+        assert_eq!(k("\\int_0^1 x^2\\, dx"), "인테그랄 영부터 일까지 x 제곱 d x");
+        assert_eq!(k("1 \\le x < 2"), "일은 x보다 작거나 같고, x는 이보다 작다");
+        assert_eq!(k("|x - 3| < 5"), "x 빼기 삼의 절댓값은 오보다 작다");
+        assert_eq!(k("(u+v)+w = u+(v+w)"), "괄호 u 더하기 v 괄호 닫고 더하기 w는 u 더하기 괄호 v 더하기 w");
+        assert_eq!(k("(x+1)^2"), "x 더하기 일의 제곱");
+        assert_eq!(k("2^n"), "이의 n제곱");
+        assert_eq!(k("g^{-1} h g"), "g 인버스 h g");
+        assert_eq!(k("f: X \\to Y"), "f는 X에서 Y로");
+        assert_eq!(k("2k \\mapsto k, \\qquad 2k+1 \\mapsto -(k+1)"), "이 k를 k로 보낸다, 이 k 더하기 일을 마이너스 괄호 k 더하기 일로 보낸다");
+        assert_eq!(k("\\left\\{ x \\mid x > 0 \\right\\}"), "x가 영보다 큰 x의 집합");
+        assert_eq!(k("\\{ x \\in \\mathbb{R} \\mid x^2 < 2 \\}"), "x 제곱이 이보다 작은 실수 집합의 원소 x의 집합");
+        assert_eq!(k("\\{1, 2, 3\\}"), "일, 이, 삼의 집합");
+        assert_eq!(k("M = \\max\\{|a_1|, |a_2|\\}"), "M은 맥스 a 일의 절댓값, a 이의 절댓값의 집합");
+        assert_eq!(k("N \\trianglelefteq G"), "N은 G의 정규부분군");
+        assert_eq!(k("x \\in \\R"), "x는 실수 집합의 원소");
+        assert_eq!(k("a < b \\Rightarrow a + c < b + c"), "a는 b보다 작으면 a 더하기 c는 b 더하기 c보다 작다");
+        assert_eq!(k("f(x) = \\begin{cases} x^2 & x \\ge 0 \\\\ -x & \\text{otherwise} \\end{cases}"), "f x는 x가 영보다 크거나 같을 때 x 제곱, 그 외에는 마이너스 x");
+        assert_eq!(k("2 : 3 = 4 : 6"), "이 대 삼은 사 대 육");
+        assert_eq!(k("19.5^\\circ"), "십구 점 오도");
+        assert_eq!(k("P_1\\text{의 확률}"), "P 일의 확률");
+        // Brackets around a product matter too; a function's argument and a pair don't.
+        assert_eq!(k("(AB)C = A(BC)"), "괄호 A B 괄호 닫고 C는 A 괄호 B C");
+        assert_eq!(k("\\sin(2x) + f(x, y)"), "사인 이 x 더하기 f x, y");
+        // Numbers are said in Korean ("루트 이", not "루트 투"), large ones by 만.
+        assert_eq!((k("\\sqrt{2}"), k("2026"), k("12345"), k("10000"), k("0.05"), k("007")), ("루트 이".into(), "이천이십육".into(), "만 이천삼백사십오".into(), "만".into(), "영 점 영오".into(), "영영칠".into()));
+        // Particles follow how the last word sounds: 10 (십) and L (엘) end in consonants.
+        assert_eq!((k("10 = a"), k("L = a"), k("x = a")), ("십은 a".into(), "L은 a".into(), "x는 a".into()));
+        for broken in ["\\frac{", "x^", "\\left(", "}}", "=", "\\to", "|"] {
+            let _ = k(broken);
+        }
+    }
+
+    #[test]
+    fn japanese_reads_as_japanese_classes_do() {
+        let j = |s: &str| japanese(s);
+        assert_eq!(j("x \\notin S"), "x は S に属さない");
+        assert_eq!(j("E = mc^2"), "E イコール m cの二乗");
+        assert_eq!(j("x = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}"), "x イコール 2 a 分の マイナス b プラスマイナス ルート bの二乗 マイナス 4 a c");
+        assert_eq!(j("1 \\le x < 2"), "1 小なりイコール x 小なり 2");
+        assert_eq!(j("\\sum_{i=1}^{n} i"), "シグマ i イコール 1 から n まで i");
+        assert_eq!(j("\\lim_{x \\to 0} \\frac{\\sin x}{x} = 1"), "リミット x が 0 に近づくとき x 分の サイン x イコール 1");
+        assert_eq!(j("|x - 3|"), "x マイナス 3 の絶対値");
+        assert_eq!(j("f: X \\to Y"), "f は X から Y への写像");
+        assert_eq!(j("\\left\\{ x \\mid x > 0 \\right\\}"), "x 大なり 0 を満たす x の集合");
+        assert_eq!(j("f(x) = \\begin{cases} x^2 & x \\ge 0 \\\\ -x & x < 0 \\end{cases}"), "f x イコール x 大なりイコール 0 のとき xの二乗, x 小なり 0 のとき マイナス x");
+        assert_eq!(j("x \\in A \\Rightarrow f(x) \\in B"), "x は A に属する ならば f x は B に属する");
+        assert_eq!(j("(u+v)+w"), "かっこ u プラス v かっこ閉じ プラス w");
+        assert_eq!(j("\\alpha + \\varphi + \\pi"), "アルファ プラス ファイ プラス パイ");
+    }
+
+    #[test]
+    fn korean_words_fit_the_korean_written_after_them() {
+        let join = |words: &str, next: &str| korean_join(words, next);
+        // The particle was written for the symbols: "{1, 2}가" is "1, 2의 집합이".
+        assert_eq!(join("1, 2의 집합", "가 있다"), ("1, 2의 집합이".into(), 1));
+        assert_eq!(join("n분의 1이 0으로 갈 때", "을 정의"), ("n분의 1이 0으로 갈 때를".into(), 1));
+        assert_eq!(join("x", "는 짝수"), ("x는".into(), 1));
+        assert_eq!(join("x 제곱", "이고"), ("x 제곱".into(), 0), "a copula after a noun is fine as written");
+        // A copula after a clause conjugates it.
+        assert_eq!(join("q는 p보다 크다", "이고 q 제곱은"), ("q는 p보다 크고".into(), 2));
+        assert_eq!(join("q 제곱은 2보다 작다", "입니다."), ("q 제곱은 2보다 작습니다".into(), 3));
+        assert_eq!(join("x는 A의 원소가 아니다", "이므로"), ("x는 A의 원소가 아니므로".into(), 3));
+        assert_eq!(join("m은 x보다 작거나 같다", "이거나"), ("m은 x보다 작거나 같거나".into(), 3));
+        assert_eq!(join("x는 0보다 크다", "인 수"), ("x는 0보다 큰".into(), 1));
+        assert_eq!(join("A는 B를 포함한다", "이면"), ("A는 B를 포함하면".into(), 2));
+        assert_eq!(join("x는 0보다 크다", "인지"), ("x는 0보다 크다".into(), 0));
+        assert_eq!(join("x는 0보다 크다", "라고"), ("x는 0보다 크다".into(), 0), "a quote stays as written");
     }
 
     #[test]

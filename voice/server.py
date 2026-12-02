@@ -8,10 +8,13 @@ opened. Run alone, it answers over HTTP (also under /voice/*).
 
 English (the default): Kokoro speaks the text with native pronunciation and Seed-VC v2 converts it to the character's
 voice, copied from a reference clip that the character's own (Japanese-only) model records once into voice/refs/.
-lang=ja skips that and has the character's model read Japanese directly. Models load on first use and stay loaded.
+Japanese (ja), Korean (ko) and Chinese (zh) use Qwen3-TTS with the same
+reference clip. English and Qwen share the GPU by taking turns: a request waits for the other engine's current sentence,
+then stops that process and waits for it to exit before loading its own. Each stays loaded across consecutive requests.
+VITS supplies reference clips and the English fallback when Seed-VC is missing. Whisper runs independently. Accent applies only to English.
 
     GET /voices                                       -> [{"id": "arona", "label": "Arona", "group": "Blue Archive"}, ...]
-    GET /tts?voice=arona&text=...&speed=1[&accent=0.3][&lang=ja]   -> audio/wav  (accent: 0 American .. 1 Japanese)
+    GET /tts?voice=arona&text=...&speed=1[&lang=en|ko|ja|zh][&accent=0.3]   -> audio/wav  (accent: 0 American .. 1 Japanese)
     POST /stt[?lang=en]  body: a WAV recording         -> {"text": "..."}  (dictation: Whisper in stt.py, loaded on first use)
     GET /stt                                          -> {"ready": true} once Whisper is loaded (call it as recording starts)
 
@@ -19,8 +22,8 @@ With --pipe, one JSON request per line on stdin and one reply per line on stdout
 can come out of order); it exits when stdin closes:
 
     {"id": 1, "op": "voices"}                                          -> {"id": 1, "voices": [...], "ready": false}
-                                                (ready: the English voices are loaded, ~45 s after start; ask again)
-    {"id": 2, "op": "tts", "voice": "arona", "text": "...", "speed": 1[, "accent": 0.3][, "lang": "ja"]}
+                                                (ready: the initial English warm-up has finished; stays true across swaps)
+    {"id": 2, "op": "tts", "voice": "arona", "text": "...", "speed": 1[, "lang": "en"|"ko"|"ja"|"zh"][, "accent": 0.3]}
                                                                        -> {"id": 2, "audio": <base64 WAV>}
     {"id": 3, "op": "stt", "audio": <base64 WAV>[, "lang": "en"]}      -> {"id": 3, "text": "..."}
     {"id": 4, "op": "stt"}                                             -> {"id": 4, "ready": true} once Whisper is loaded
@@ -74,7 +77,7 @@ READY = threading.Event()
 
 
 class Engine:
-    """A model process (engine.py or english.py), started on first use; one request at a time."""
+    """A model process, started on first use; one request at a time."""
 
     def __init__(self, script: str, *args: str):
         self.cmd = [sys.executable, str(HERE / script), *args]
@@ -84,6 +87,18 @@ class Engine:
     def request(self, req: dict) -> tuple[int, np.ndarray]:
         reply = self.call(req)
         return reply["rate"], np.frombuffer(base64.b64decode(reply["audio"]), dtype=np.float32)
+
+    def stop(self) -> None:
+        with self.lock:
+            if self.proc is not None:
+                with self.proc as proc:  # closes the pipes and waits, including after kill
+                    if proc.poll() is None:
+                        proc.terminate()
+                        try:
+                            proc.wait(timeout=5)
+                        except subprocess.TimeoutExpired:
+                            proc.kill()
+                self.proc = None
 
     def call(self, req: dict) -> dict:
         line = ""
@@ -112,8 +127,10 @@ class Engine:
 
 ENGINES = {k: Engine("engine.py", k) for k in {v[0] for v in VOICES.values()}}
 ENGLISH_ENGINE = Engine("english.py")
+QWEN_ENGINE = Engine("qwen.py")
 STT_ENGINE = Engine("stt.py")
 _ref_lock = threading.Lock()
+_swap_lock = threading.Lock()
 
 
 def reference_clip(voice: str) -> Path:
@@ -130,12 +147,18 @@ def reference_clip(voice: str) -> Path:
 
 def synth(voice: str, text: str, speed: float, lang: str = "en", accent: float | None = None) -> tuple[int, np.ndarray]:
     kind, speaker, *_ = VOICES[voice]
-    if lang == "ja" or not ENGLISH:
+    qwen = lang in ("ja", "ko", "zh")
+    if not ENGLISH and not qwen:
         return ENGINES[kind].request({"text": text, "speaker": speaker, "speed": speed, "lang": lang})
     req = {"text": text, "ref": str(reference_clip(voice)), "speed": speed}
-    if accent is not None:  # 0 = American .. 1 = Japanese; english.py has the default
-        req["accent"] = max(0.0, min(1.0, accent))
-    return ENGLISH_ENGINE.request(req)
+    with _swap_lock:
+        if qwen:
+            ENGLISH_ENGINE.stop()
+            return QWEN_ENGINE.request({**req, "ref_text": REFERENCE_LINE, "lang": lang})
+        QWEN_ENGINE.stop()
+        if accent is not None:  # 0 = American .. 1 = Japanese; english.py has the default
+            req["accent"] = max(0.0, min(1.0, accent))
+        return ENGLISH_ENGINE.request(req)
 
 
 def warm_up() -> None:
@@ -299,12 +322,12 @@ def main() -> None:
     if not VOICES:
         sys.exit("No models found: run download.py first.")
     if a.pipe:
-        mode = "English via Kokoro + Seed-VC v2" if ENGLISH else "Japanese only (Seed-VC not downloaded)"
+        mode = "English via Kokoro + Seed-VC v2" if ENGLISH else "English via VITS (Seed-VC not downloaded)"
         print(f"Voices over stdin/stdout ({len(VOICES)} voices, {mode})", file=sys.stderr, flush=True)
         return pipe()
     if a.exit_with_parent:  # the model processes exit in turn when their stdin pipes close
         threading.Thread(target=lambda: (sys.stdin.read(), os._exit(0)), daemon=True).start()
-    mode = "English via Kokoro + Seed-VC v2" if ENGLISH else "Japanese only (Seed-VC not downloaded)"
+    mode = "English via Kokoro + Seed-VC v2" if ENGLISH else "English via VITS (Seed-VC not downloaded)"
     print(f"Study Hub voices on http://{a.host}:{a.port}/ ({len(VOICES)} voices, {mode})", flush=True)
     if ENGLISH:  # load Kokoro + Seed-VC now (~30 s) rather than on the first "Listen"
         threading.Thread(target=warm_up, daemon=True).start()

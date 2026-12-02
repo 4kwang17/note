@@ -33,6 +33,11 @@ fn row_top_left(h: &Harness<'_, NotesApp>, id: &str) -> Pos2 {
 
 /// The red picture as drawn, a few points below the top of its row: its left and right edges.
 fn drawn(h: &mut Harness<'_, NotesApp>, id: &str) -> (f32, f32) {
+    red_span(h, id).expect("the picture is drawn")
+}
+
+/// Where the red picture is drawn across its row, if it is yet (it's decoded in the background).
+fn red_span(h: &mut Harness<'_, NotesApp>, id: &str) -> Option<(f32, f32)> {
     let top = row_top_left(h, id);
     let ppp = h.ctx.pixels_per_point();
     let shot = h.render().expect("render");
@@ -41,8 +46,8 @@ fn drawn(h: &mut Harness<'_, NotesApp>, id: &str) -> (f32, f32) {
         let [r, g, b, _] = shot.get_pixel(x, y).0;
         r > 150 && g < 110 && b < 110
     }).collect();
-    let (first, last) = (*red.first().expect("the picture is drawn"), *red.last().unwrap());
-    (first as f32 / ppp, (last + 1) as f32 / ppp)
+    let (first, last) = (*red.first()?, *red.last()?);
+    Some((first as f32 / ppp, (last + 1) as f32 / ppp))
 }
 
 fn pointer(h: &mut Harness<'_, NotesApp>, pos: Pos2, pressed: Option<bool>) {
@@ -79,7 +84,10 @@ fn resizing_an_image_block() {
     let home = tempfile::tempdir().unwrap();
     let vault = tempfile::tempdir().unwrap();
     // SAFETY: the only test in this binary.
-    unsafe { std::env::set_var("NOTES_HOME", home.path()) };
+    unsafe {
+        std::env::set_var("NOTES_HOME", home.path());
+        std::env::set_var("NOTES_FILES_HOME", home.path().join("Home"));
+    }
     // Frames a 60th of a second apart (not kittest's quarter of a second), so two clicks make a double-click.
     let mut h = Harness::builder().with_size([1100.0, 720.0]).with_step_dt(1.0 / 60.0).with_theme(egui::Theme::Dark).build_eframe(|cc| NotesApp::new(cc));
     h.state_mut().state.open_vault(vault.path().join("Notes")).expect("vault");
@@ -101,6 +109,13 @@ fn resizing_an_image_block() {
     h.ctx.memory_mut(|m| m.stop_text_input());
     let drawn_id = image.clone();
     wait(&mut h, "the picture drawn", move |st| st.editor.as_ref().unwrap().row_rects.iter().any(|(id, r)| *id == drawn_id && r.height() > 80.0));
+    // Its pixels too: the picture is decoded off the UI thread, later when the computer is busy.
+    let start = std::time::Instant::now();
+    while red_span(&mut h, &image).is_none() {
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        assert!(start.elapsed() < std::time::Duration::from_secs(30), "the picture is never painted");
+    }
     h.run_steps(10);
 
     // Its own size to begin with.

@@ -3,10 +3,14 @@
 pub mod ai;
 pub mod app;
 pub mod editor;
+pub mod file_types;
+pub mod instance;
 pub mod icon;
+pub mod math_speech;
 pub mod net;
 pub mod open_with;
 pub mod prefs;
+pub mod reader;
 pub mod theme;
 pub mod ui;
 pub mod voice;

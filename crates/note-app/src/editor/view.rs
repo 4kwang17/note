@@ -61,7 +61,7 @@ pub enum EditorEvent {
     /// Files dropped on the page.
     UploadFiles { after: Option<String>, files: Vec<(String, Vec<u8>)> },
     SaveAsset { asset: String, name: String },
-    /// Open a file in the program for it (PdfCraft…).
+    /// Open a file in the computer's app for it.
     OpenAsset { asset: String, name: String, editable: bool },
     OpenUrl(String),
     /// Fetch AI suggestion `id` (see [`PageEditor::suggestion_answered`]).
@@ -240,7 +240,7 @@ impl CalloutBox {
 }
 
 /// Rectangles covering chars `range` of a galley laid out at `pos`, one per line.
-fn range_rects(g: &egui::Galley, pos: Pos2, range: std::ops::Range<usize>) -> Vec<Rect> {
+pub(super) fn range_rects(g: &egui::Galley, pos: Pos2, range: std::ops::Range<usize>) -> Vec<Rect> {
     let mut out = Vec::new();
     let mut start = 0;
     for row in &g.rows {
@@ -752,17 +752,18 @@ impl PageEditor {
                 let resp = ui
                     .horizontal(|ui| {
                         ui.set_min_height(row_h + 4.0);
-                        let r = ui.add(egui::Button::new(icon_rt).frame(false));
+                        ui.add(egui::Label::new(icon_rt).selectable(false));
                         let mut t = egui::RichText::new(text).font(bold(15.5)).color(color).underline();
                         if strike {
                             t = t.strikethrough();
                         }
-                        r | ui.add(egui::Label::new(t).sense(Sense::click()))
+                        ui.add(egui::Label::new(t).selectable(false));
                     })
-                    .inner
-                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    .response;
+                // The whole row is one click, not just its icon and title.
+                let row = Rect::from_min_size(resp.rect.min - vec2(4.0, 0.0), vec2(content_width + 4.0, resp.rect.height()));
+                let resp = ui.interact(row, EguiId::unique(("subpage-row", &id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
                 if resp.hovered() {
-                    let row = Rect::from_min_size(resp.rect.min - vec2(4.0, 0.0), vec2(content_width + 4.0, resp.rect.height()));
                     ui.painter().set(bg, egui::Shape::rect_filled(row, CornerRadius::same(4), p.hover));
                 }
                 if resp.clicked()
@@ -1759,7 +1760,7 @@ impl PageEditor {
             egui::Area::new(EguiId::unique(("link-edit", self.page_id))).order(egui::Order::Foreground).fixed_pos(anchor + vec2(0.0, 6.0)).show(ui.ctx(), |ui| {
                 Frame::popup(ui.style()).show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        let r = ui.add(TextEdit::singleline(&mut url).hint_text("Paste a link…").desired_width(260.0));
+                        let r = ui.add(TextEdit::singleline(&mut url).hint_text("Paste a link…").desired_width(260.0).margin(crate::ui::widgets::FIELD_MARGIN));
                         let entered = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                         // Take focus from the text once, when the popup opens.
                         let opened = EguiId::unique(("link-edit-focused", self.page_id));
@@ -1884,7 +1885,7 @@ impl PageEditor {
                     ui.separator();
                     ui.horizontal(|ui| {
                         let hint = format!("{}  Edit with AI…", ICON_AUTO_AWESOME.codepoint);
-                        let field = ui.add(TextEdit::singleline(&mut self.ui_ai_edit).id(ai_field).hint_text(hint).desired_width(ui.available_width() - 32.0));
+                        let field = ui.add(TextEdit::singleline(&mut self.ui_ai_edit).id(ai_field).hint_text(hint).desired_width(ui.available_width() - 32.0).margin(crate::ui::widgets::FIELD_MARGIN));
                         if field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && !self.ui_ai_edit.trim().is_empty() {
                             instruction = Some(std::mem::take(&mut self.ui_ai_edit).trim().to_owned());
                         }
@@ -2048,7 +2049,7 @@ impl PageEditor {
         }
         // ↑/↓ and Esc stay with the field: egui would move the focus with them.
         let keep = EventFilter { tab: false, horizontal_arrows: true, vertical_arrows: true, escape: true };
-        let field = ui.add(TextEdit::singleline(&mut query).id(search_id).hint_text("Search actions…").event_filter(keep).desired_width(f32::INFINITY));
+        let field = ui.add(TextEdit::singleline(&mut query).id(search_id).hint_text("Search actions…").event_filter(keep).desired_width(f32::INFINITY).margin(crate::ui::widgets::FIELD_MARGIN));
         // Take the focus once, when the menu opens.
         if !ui.ctx().data(|d| d.get_temp::<bool>(search_id).unwrap_or(false)) {
             field.request_focus();
@@ -2460,7 +2461,13 @@ impl PageEditor {
             return;
         };
         let rects = match (&range, self.galleys.get(&TextTarget::block(&block))) {
-            (Some(r), Some((g, pos))) => range_rects(g, *pos, r.clone()),
+            (Some(r), Some((g, pos))) => {
+                let range = if let Some(row) = self.rows.iter().find(|row| row.block.id == block) && row.block.kind == BlockType::Quiz {
+                    super::quiz::source_range(&block, row.block.text.as_str(), self.quizzes.get(&block), r.clone()).unwrap_or(0..row.block.text.char_len())
+                } else { r.clone() };
+                range_rects(g, *pos, range)
+            }
+            (_, None) if let Some(q) = self.quizzes.get(&block) && !q.reading_rects.is_empty() => q.reading_rects.clone(),
             _ => self.row_rects.iter().find(|(id, _)| *id == block).map(|(_, r)| vec![*r]).unwrap_or_default(),
         };
         for r in &rects {
@@ -2704,7 +2711,8 @@ impl PageEditor {
             Ok(q) if !editing => {
                 let number = self.rows[..=i].iter().filter(|r| r.block.kind == BlockType::Quiz).count();
                 let state = self.quizzes.entry(id.clone()).or_default();
-                if super::quiz::show(ui, &id, &q, &source, number, state, width, editable, p) {
+                let reading = self.reading.as_ref().filter(|(block, _)| *block == id).and_then(|(_, range)| range.clone());
+                if super::quiz::show(ui, &id, &q, &source, number, state, reading, width, editable, p) {
                     self.pending_focus = Some((target, CursorReq::End));
                 }
             }
@@ -2833,14 +2841,10 @@ impl PageEditor {
     fn file_ui(&mut self, ui: &mut Ui, i: usize, width: f32, editable: bool, p: &Palette, events: &mut Vec<EditorEvent>) {
         let id = self.rows[i].block.id.clone();
         let props = self.rows[i].block.props.clone();
-        // PDFs, spreadsheets and decks open in their program (saving there updates the file).
-        let program = (!props.asset.is_empty()).then(|| crate::open_with::Program::for_file(&props.name)).flatten();
-        let glyph = match program {
-            Some(crate::open_with::Program::Pdf) => ICON_PICTURE_AS_PDF,
-            Some(crate::open_with::Program::Sheet) => ICON_TABLE_CHART,
-            Some(crate::open_with::Program::Deck) => ICON_SLIDESHOW,
-            None => ICON_ATTACH_FILE,
-        };
+        // Files open in the computer's app for them (saving there updates the file); programs
+        // and scripts are only downloaded.
+        let opens = !props.asset.is_empty() && !crate::reader::is_runnable(std::path::Path::new(&props.name));
+        let glyph = if props.asset.is_empty() { ICON_ATTACH_FILE } else { crate::ui::files::kind_icon(crate::reader::Kind::of(&props.name)) };
         let mut download = None;
         let resp = Frame::new().fill(p.code_bg).corner_radius(CornerRadius::same(6)).inner_margin(Margin::symmetric(12, 9)).show(ui, |ui| {
             ui.set_width(width - 24.0);
@@ -2851,12 +2855,9 @@ impl PageEditor {
                 } else {
                     let name = if props.name.is_empty() { "File".to_owned() } else { props.name.clone() };
                     ui.label(egui::RichText::new(name).color(p.text));
-                    let hint = match program {
-                        Some(program) => format!("· click to open in {}", program.name()),
-                        None => "· click to download".to_owned(),
-                    };
+                    let hint = if opens { "· click to open" } else { "· click to download" };
                     ui.label(egui::RichText::new(hint).size(12.0).color(p.faint));
-                    if program.is_some() {
+                    if opens {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             download = Some(ui.add(egui::Button::new(icon(ICON_DOWNLOAD, 17.0).color(p.muted)).frame(false)).on_hover_text("Download"));
                         });
@@ -2874,15 +2875,15 @@ impl PageEditor {
         }
     }
 
-    /// A click on a file block (or its download button): opens it in its program, downloads
-    /// it, opens its link, or asks for a file for an empty one.
+    /// A click on a file block (or its download button): opens it in the computer's app for
+    /// it, downloads it (a program), opens its link, or asks for a file for an empty one.
     fn file_clicked(&self, i: usize, download: bool, editable: bool, events: &mut Vec<EditorEvent>) {
         let block = &self.rows[i].block;
         let props = &block.props;
-        let program = (!props.asset.is_empty()).then(|| crate::open_with::Program::for_file(&props.name)).flatten();
+        let opens = !props.asset.is_empty() && !crate::reader::is_runnable(std::path::Path::new(&props.name));
         if download {
             events.push(EditorEvent::SaveAsset { asset: props.asset.clone(), name: props.name.clone() });
-        } else if program.is_some() {
+        } else if opens {
             events.push(EditorEvent::OpenAsset { asset: props.asset.clone(), name: props.name.clone(), editable });
         } else if !props.asset.is_empty() {
             events.push(EditorEvent::SaveAsset { asset: props.asset.clone(), name: props.name.clone() });

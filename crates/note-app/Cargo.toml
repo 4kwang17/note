@@ -25,11 +25,17 @@ egui = { version = "0.37", features = ["monochrome_emoji_fonts"] }
 egui_extras = { version = "0.37", features = ["image", "gif", "webp", "syntect"] }
 egui_material_icons = "0.9"
 futures-util = "0.3"
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico"] }
 # Drawing the study site's inline SVG diagrams as pictures when importing it (ui/import.rs).
 resvg = "0.48"
 # Reading pages aloud and recording dictation (voice.rs); its cpal records the microphone.
 rodio = { version = "0.23", default-features = false, features = ["playback", "recording", "wav"] }
+# Equations as words when reading aloud (math_speech.rs): MathCAT's English (ClearSpeak) and
+# Taiwanese Mandarin (SimpleSpeak) rules, built in.
+mathcat = { version = "0.7.8", default-features = false, features = ["lang-en", "lang-zh", "include-zip"] }
+unicode-script = "0.5"
+# Colouring code in the file editor a line at a time (ui/highlight.rs); egui_extras' own, for code blocks.
+syntect = { version = "5.3", default-features = false, features = ["default-fancy"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "multipart", "stream"] }
 rfd = "0.17"
 serde.workspace = true
@@ -43,10 +49,14 @@ uuid.workspace = true
 webbrowser = "1"
 yrs.workspace = true
 iana-time-zone = "0.1"
-# Unpacking the programs that open attached files (open_with.rs).
+# The file reader (reader/): PDFs drawn in pure Rust, spreadsheets, and the XML inside Word,
+# PowerPoint and OpenDocument files (which are zips).
+hayro = "0.9"
+calamine = { version = "0.38", default-features = false, features = ["dates"] }
+roxmltree = "0.21"
+csv = "1"
+encoding_rs = "0.8"
 zip = { version = "9.0", default-features = false, features = ["deflate"] }
-flate2 = "1"
-tar = "0.4"
 
 # Files dropped on the window under Wayland, which winit doesn't report (wayland_drop.rs).
 [target.'cfg(target_os = "linux")'.dependencies]

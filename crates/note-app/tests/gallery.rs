@@ -63,7 +63,10 @@ fn the_gallery_shows_the_vaults_gallery_folder() {
     let home = tempfile::tempdir().unwrap();
     let vaults = tempfile::tempdir().unwrap();
     // SAFETY: the only test in this binary.
-    unsafe { std::env::set_var("NOTES_HOME", home.path()) };
+    unsafe {
+        std::env::set_var("NOTES_HOME", home.path());
+        std::env::set_var("NOTES_FILES_HOME", home.path().join("Home"));
+    }
     let vault = vaults.path().join("Notes");
     let gallery = vault.join(GALLERY_DIR);
     put(&vault, "Trips.md", b"# Trips\n\nKyoto in spring.\n", 400);
@@ -80,7 +83,10 @@ fn the_gallery_shows_the_vaults_gallery_folder() {
     let titles: Vec<String> = h.state().state.pages.values().map(|p| p.title.clone()).collect();
     assert!(!titles.iter().any(|t| [".gallery", "gallery", "Garden", "About"].contains(&t.as_str())), "{titles:?}");
 
-    // Gallery is in the sidebar after Health.
+    // Gallery is in the sidebar's Utility (closed until opened), after Health.
+    assert!(h.query_by_label("Gallery").is_none(), "Utility starts closed");
+    h.get_by_label("Utility").click();
+    h.run_steps(2);
     let (health, entry, settings) = (h.get_by_label("Health").rect(), h.get_by_label("Gallery").rect(), h.get_by_label("Settings").rect());
     assert!(health.top() < entry.top() && entry.top() < settings.top(), "after Health");
     h.get_by_label("Gallery").click();
@@ -202,6 +208,7 @@ fn the_gallery_shows_the_vaults_gallery_folder() {
         st.signed_in(me);
     }
     wait(&mut h, "the server's tree", |st| st.tree_loaded && !st.is_vault());
+    assert!(h.state().state.prefs.utility_open, "Utility stays open once opened");
     h.get_by_label("Health");
     assert!(h.query_by_label("Gallery").is_none(), "no Gallery in the sidebar");
     h.state_mut().state.shutdown();

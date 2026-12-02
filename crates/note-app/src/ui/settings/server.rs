@@ -88,8 +88,9 @@ fn vault(ui: &mut Ui, st: &mut State, path: &std::path::Path) {
     let folder = crate::ui::welcome::short_path(path);
     server_card(ui, &p, ICON_FOLDER, path.file_name().and_then(|n| n.to_str()).unwrap_or("Vault"), "Pages, files, the calendar and health logs are kept in:", Some(&folder));
     let (mut reveal, mut other, mut close) = (false, false, false);
-    parts::row(ui, &p, "Show the folder", "Open it in Finder. Put it in iCloud Drive, Dropbox or a git repository to keep it on other computers too.", |ui| {
-        reveal = parts::button(ui, format!("{}  Show in Finder", ICON_FOLDER_OPEN.codepoint), true).clicked();
+    let manager = crate::ui::sidebar::file_manager();
+    parts::row(ui, &p, "Show the folder", format!("Open it in {manager}. Put it in iCloud Drive, Dropbox or a git repository to keep it on other computers too."), |ui| {
+        reveal = parts::button(ui, format!("{}  Show in {manager}", ICON_FOLDER_OPEN.codepoint), true).clicked();
     });
     parts::row(ui, &p, "Open another vault", "Closes this one, then opens another folder of notes.", |ui| {
         other = parts::button(ui, format!("{}  Open…", ICON_SWAP_HORIZ.codepoint), true).clicked();

@@ -268,6 +268,11 @@ async fn opening_a_folder_of_notes() {
         assert_eq!(std::fs::read(&path).unwrap(), data, "{} is left as it was", path.display());
     }
     assert!(!v.exists("Projects.md"), "a folder's page has no file until it has text");
+    // Which page a file is (the app's file tree opens a vault's Markdown files as their pages).
+    for (path, page) in [("Home.md", Some(home.id)), ("Projects/Website/Website.md", Some(website.id)), ("Projects/Website/Copy.md", Some(copy.id)), ("Projects.md", None), ("attachments/photo.png", None)] {
+        let found: Option<Id> = v.user.api.get(&format!("/api/vault/page?path={path}")).await.unwrap();
+        assert_eq!(found, page, "{path}");
+    }
     // Saved in another program through Notes: the vault's file itself changes, and the page
     // still shows it.
     let edited = [PNG, b"edited"].concat();

@@ -61,7 +61,10 @@ fn caret(h: &Harness<'_, NotesApp>) -> Option<(String, usize)> {
 fn tab_indents_the_block_being_typed_in() {
     let home = tempfile::tempdir().unwrap();
     // SAFETY: the only test in this binary.
-    unsafe { std::env::set_var("NOTES_HOME", home.path()) };
+    unsafe {
+        std::env::set_var("NOTES_HOME", home.path());
+        std::env::set_var("NOTES_FILES_HOME", home.path().join("Home"));
+    }
     let mut h = Harness::builder().with_size([1000.0, 640.0]).with_theme(egui::Theme::Light).build_eframe(|cc| NotesApp::new(cc));
     {
         let st = &mut h.state_mut().state;

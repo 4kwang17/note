@@ -26,7 +26,10 @@ fn wait(h: &mut Harness<'_, NotesApp>, what: &str, cond: impl Fn(&State) -> bool
 fn a_breadcrumb_opens_the_parent() {
     let home = tempfile::tempdir().unwrap();
     // SAFETY: the only test in this binary.
-    unsafe { std::env::set_var("NOTES_HOME", home.path()) };
+    unsafe {
+        std::env::set_var("NOTES_HOME", home.path());
+        std::env::set_var("NOTES_FILES_HOME", home.path().join("Home"));
+    }
     let mut h = Harness::builder().with_size([1100.0, 800.0]).build_eframe(|cc| NotesApp::new(cc));
     {
         let st = &mut h.state_mut().state;
@@ -50,6 +53,7 @@ fn a_breadcrumb_opens_the_parent() {
     let child = h.state().state.editor.as_ref().unwrap().page_id;
     h.state_mut().state.set_title(child, "Child page".into());
     h.state_mut().state.ui.focus_title = None;
+    // The crumbs show the parent's new title even when its details came before it was saved.
     wait(&mut h, "the breadcrumbs", |st| st.detail.as_ref().is_some_and(|d| d.page.id == child && !d.ancestors.is_empty()));
 
     for round in 0..2 {

@@ -116,7 +116,10 @@ fn title_caret(h: &mut Harness<'_, NotesApp>, left: usize) {
 fn enter_in_the_title_and_the_space_between_blocks() {
     let home = tempfile::tempdir().unwrap();
     // SAFETY: the only test in this binary.
-    unsafe { std::env::set_var("NOTES_HOME", home.path()) };
+    unsafe {
+        std::env::set_var("NOTES_HOME", home.path());
+        std::env::set_var("NOTES_FILES_HOME", home.path().join("Home"));
+    }
     let mut h = Harness::builder().with_size([1100.0, 800.0]).build_eframe(|cc| NotesApp::new(cc));
     {
         let st = &mut h.state_mut().state;

@@ -32,6 +32,7 @@ pub fn top_buttons(ui: &mut Ui, st: &mut State, id: Id, editable: bool) {
     }
     // ▾ then 🔊 (right to left): the voice and speed to read with.
     let (rect, more) = ui.allocate_exact_size(vec2(14.0, 28.0), Sense::click());
+    more.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Read aloud options"));
     if more.hovered() {
         ui.painter().rect_filled(rect, CornerRadius::same(4), p.hover);
     }
@@ -93,10 +94,6 @@ pub fn voice_menu(ui: &mut Ui, st: &mut State, speeds: bool) {
         }
     }
     if let Some(v) = picked {
-        // The voice wants its program running.
-        if st.voice.server.state != Server::Up {
-            Voice::check(st, true);
-        }
         st.prefs.voice.voice = v;
         st.prefs.save();
     }
@@ -109,6 +106,10 @@ pub fn voice_menu(ui: &mut Ui, st: &mut State, speeds: bool) {
         ui.separator();
         if ui.button(format!("{}  Play a sample", ICON_VOLUME_UP.codepoint)).clicked() {
             voice::sample(st);
+            ui.close();
+        }
+        if ui.button(format!("{}  Prepare audio", ICON_QUEUE_MUSIC.codepoint)).on_hover_text("Generate speech for the whole page now so reading can play through language changes without waiting.").clicked() {
+            voice::prepare_page(st);
             ui.close();
         }
     }
@@ -183,8 +184,9 @@ fn voice_name(st: &State, id: &str) -> String {
     st.voice.voices.iter().find(|v| v.id == id).map_or_else(|| id.to_owned(), |v| v.label.clone())
 }
 
-/// The bar while reading or dictating, floating over the bottom of the window.
-pub fn bar(ui: &mut Ui, st: &mut State) {
+/// The bar while reading or dictating, floating over the bottom of the main view (`main`, right of
+/// the sidebar and left of Ask AI).
+pub fn bar(ui: &mut Ui, st: &mut State, main: egui::Rect) {
     let reading = st.voice.reading.is_some();
     let dictating = st.voice.dictation.is_some();
     if !reading && !dictating {
@@ -192,7 +194,7 @@ pub fn bar(ui: &mut Ui, st: &mut State) {
     }
     let p = st.palette;
     let card = if p.dark { p.sidebar } else { Color32::WHITE };
-    egui::Area::new(egui::Id::unique("voice-bar")).anchor(Align2::CENTER_BOTTOM, vec2(0.0, -24.0)).order(egui::Order::Foreground).show(ui.ctx(), |ui| {
+    egui::Area::new(egui::Id::unique("voice-bar")).pivot(Align2::CENTER_BOTTOM).fixed_pos(egui::pos2(main.center().x, main.bottom() - 24.0)).order(egui::Order::Foreground).show(ui.ctx(), |ui| {
         Frame::new()
             .fill(card)
             .stroke(Stroke::new(1.0, p.border))
@@ -204,7 +206,17 @@ pub fn bar(ui: &mut Ui, st: &mut State) {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     if dictating {
                         dictation_bar(ui, st);
-                    } else {
+                    }
+                    if let Some((done, total)) = st.voice.preparing() {
+                        if dictating {
+                            ui.separator();
+                        }
+                        ui.spinner();
+                        ui.label(RichText::new(format!("Preparing audio · {done} of {total}")).font(font(13.0)).color(p.text));
+                        if ui.button("Cancel").clicked() {
+                            st.voice.stop_reading();
+                        }
+                    } else if !dictating {
                         reading_bar(ui, st);
                     }
                 });
@@ -219,8 +231,9 @@ fn reading_bar(ui: &mut Ui, st: &mut State) {
     let sentence = r.items.get(at).map(|u| u.text.clone()).unwrap_or_default();
     let voice = st.prefs.voice.voice.clone();
     let using = voice_name(st, &voice);
-    let starting = matches!(st.voice.server.state, Server::Starting(_));
     let waiting = st.voice.waiting();
+    let starting = waiting && matches!(st.voice.server.state, Server::Starting(_));
+    let progress = st.voice.grouped_progress();
 
     // Play or pause: a round button in the accent colour.
     let (rect, resp) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::click());
@@ -244,7 +257,9 @@ fn reading_bar(ui: &mut Ui, st: &mut State) {
     ui.vertical(|ui| {
         ui.set_width(300.0);
         ui.spacing_mut().item_spacing.y = 3.0;
-        let line = if starting {
+        let line = if let Some((done, total)) = progress {
+            format!("Preparing audio · {done} of {total}")
+        } else if starting {
             format!("{using} is starting (about 45 seconds the first time)…")
         } else if waiting {
             format!("Preparing {using}…")

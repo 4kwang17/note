@@ -42,7 +42,10 @@ fn shift_enter_stays_in_a_code_block_and_enter_leaves_it() {
     let home = tempfile::tempdir().unwrap();
     let vault = tempfile::tempdir().unwrap();
     // SAFETY: the only test in this binary.
-    unsafe { std::env::set_var("NOTES_HOME", home.path()) };
+    unsafe {
+        std::env::set_var("NOTES_HOME", home.path());
+        std::env::set_var("NOTES_FILES_HOME", home.path().join("Home"));
+    }
     let mut h = Harness::builder().with_size([1000.0, 640.0]).with_theme(egui::Theme::Light).build_eframe(|cc| NotesApp::new(cc));
     h.state_mut().state.open_vault(vault.path().join("Notes")).expect("vault");
     wait(&mut h, "the page", |st| st.editor.as_ref().is_some_and(|e| e.synced));

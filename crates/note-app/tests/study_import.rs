@@ -87,7 +87,10 @@ fn imports_the_study_site_in_its_look() {
     let docs = tempfile::tempdir().unwrap();
     let files = tempfile::tempdir().unwrap();
     // SAFETY: the only test in this binary.
-    unsafe { std::env::set_var("NOTES_HOME", home.path()) };
+    unsafe {
+        std::env::set_var("NOTES_HOME", home.path());
+        std::env::set_var("NOTES_FILES_HOME", home.path().join("Home"));
+    }
     let site = make_site(files.path());
 
     // What's read: the lessons, the slide they show, the diagram drawn; nothing else.

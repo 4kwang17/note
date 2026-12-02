@@ -1,6 +1,6 @@
 //! Backspace deletes blocks, pasted sub-page blocks show copies that outlive the original, a
-//! page opened again shows at once, a selected page block still opens its page, and a picture
-//! shows at its size:
+//! page opened again shows at once, a page block opens its page from anywhere on its row
+//! (selected or not), and a picture shows at its size:
 //! `cargo test -p note-app --test blocks`.
 
 use std::time::{Duration, Instant};
@@ -46,7 +46,10 @@ fn focus(h: &mut Harness<'_, NotesApp>, block: &str) {
 fn backspace_copy_paste_and_reopening() {
     let home = tempfile::tempdir().unwrap();
     // SAFETY: the only test in this binary.
-    unsafe { std::env::set_var("NOTES_HOME", home.path()) };
+    unsafe {
+        std::env::set_var("NOTES_HOME", home.path());
+        std::env::set_var("NOTES_FILES_HOME", home.path().join("Home"));
+    }
     let mut h = Harness::builder().with_size([1100.0, 800.0]).build_eframe(|cc| NotesApp::new(cc));
     {
         let st = &mut h.state_mut().state;
@@ -154,6 +157,25 @@ fn backspace_copy_paste_and_reopening() {
     wait(&mut h, "the copy opened by its selected block", |st| st.editor.as_ref().is_some_and(|e| e.page_id == copy));
     h.state_mut().state.open_page(parent);
     wait(&mut h, "the parent again", |st| st.editor.as_ref().is_some_and(|e| e.page_id == parent && e.synced && !e.preview));
+
+    // Not selected: anywhere on its row opens it, far right of its title too.
+    let rect = {
+        let ed = h.state_mut().state.editor.as_mut().unwrap();
+        ed.selected.clear();
+        let id = ed.rows.iter().find(|r| r.block.kind == BlockType::Subpage).unwrap().block.id.clone();
+        ed.row_rects.iter().find(|(i, _)| *i == id).unwrap().1
+    };
+    h.run_steps(2);
+    let spot = egui::pos2(rect.right() - 30.0, rect.center().y);
+    h.event(egui::Event::PointerMoved(spot));
+    h.run_steps(2);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: spot, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() });
+        h.run_steps(2);
+    }
+    wait(&mut h, "the copy opened from the end of its row", |st| st.editor.as_ref().is_some_and(|e| e.page_id == copy));
+    h.state_mut().state.open_page(parent);
+    wait(&mut h, "the parent once more", |st| st.editor.as_ref().is_some_and(|e| e.page_id == parent && e.synced && !e.preview));
 
     // A picture 400 × 240 pixels: as big as it is (a row is only a line high, and the
     // picture used to be fitted into that).

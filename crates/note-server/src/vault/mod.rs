@@ -156,6 +156,28 @@ pub(crate) async fn page_blocks(st: &AppState, page: Id) -> Vec<note_core::doc::
     note_core::doc::BlockDoc::new(&doc).read(&doc.transact()).blocks
 }
 
+/// `GET /api/vault/page?path=Trips/Japan.md`: the page whose file that is, or `null` (not a page's
+/// file, or not read yet). For the app's file tree, which opens a vault's Markdown files as their
+/// pages.
+pub fn routes() -> axum::Router<AppState> {
+    axum::Router::new().route("/api/vault/page", axum::routing::get(page_at))
+}
+
+#[derive(serde::Deserialize)]
+struct PathQuery {
+    path: String,
+}
+
+async fn page_at(axum::extract::State(st): axum::extract::State<AppState>, user: crate::auth::AuthUser, axum::extract::Query(q): axum::extract::Query<PathQuery>) -> ApiResult<axum::Json<Option<Id>>> {
+    let Some(vault) = st.vault.clone() else { return Err(crate::error::AppError::not_found("This server keeps no vault.")) };
+    if vault.ids.get().map(|(owner, _)| *owner) != Some(user.id) {
+        return Err(crate::error::AppError::forbidden("Only the vault's owner can ask."));
+    }
+    let (base, inside) = note_core::vault::base_of_file(&q.path);
+    let synced = vault.synced.lock().await;
+    Ok(axum::Json(synced.pages.values().find(|m| m.has_file && !m.trashed && m.inside == inside && m.base == base).map(|m| m.id)))
+}
+
 /// Writes a sidecar or other file of `.notes/` as JSON.
 pub(crate) fn save_json<T: serde::Serialize>(root: &std::path::Path, rel: &str, value: &T) -> anyhow::Result<Seen> {
     let mut data = serde_json::to_vec_pretty(value)?;

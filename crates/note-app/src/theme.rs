@@ -25,6 +25,102 @@ pub fn mono(size: f32) -> FontId {
     FontId::new(size, FontFamily::Monospace)
 }
 
+/// KaTeX's faces, for typeset equations (`editor/math.rs`): Computer Modern's maths italic,
+/// roman, AMS symbols, calligraphic, script and fraktur letters, and the big operators. Bundled,
+/// so equations look as KaTeX draws them everywhere. SIL Open Font License, see
+/// `assets/fonts/KaTeX-OFL.txt`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tex {
+    Main,
+    MainBold,
+    MainItalic,
+    MathItalic,
+    MathBoldItalic,
+    Ams,
+    Caligraphic,
+    Fraktur,
+    Script,
+    SansSerif,
+    Typewriter,
+    /// Big operators in text style (and the first size of delimiters), in display style, and
+    /// delimiters up to 3 em.
+    Size1,
+    Size2,
+    Size3,
+    Size4,
+}
+
+impl Tex {
+    const ALL: [Tex; 15] = [Tex::Main, Tex::MainBold, Tex::MainItalic, Tex::MathItalic, Tex::MathBoldItalic, Tex::Ams, Tex::Caligraphic, Tex::Fraktur, Tex::Script, Tex::SansSerif, Tex::Typewriter, Tex::Size1, Tex::Size2, Tex::Size3, Tex::Size4];
+
+    /// The sizes delimiters grow through, smallest first.
+    pub const SIZES: [Tex; 5] = [Tex::Main, Tex::Size1, Tex::Size2, Tex::Size3, Tex::Size4];
+
+    fn name(self) -> &'static str {
+        match self {
+            Tex::Main => "tex-main",
+            Tex::MainBold => "tex-main-bold",
+            Tex::MainItalic => "tex-main-italic",
+            Tex::MathItalic => "tex-math-italic",
+            Tex::MathBoldItalic => "tex-math-bold-italic",
+            Tex::Ams => "tex-ams",
+            Tex::Caligraphic => "tex-caligraphic",
+            Tex::Fraktur => "tex-fraktur",
+            Tex::Script => "tex-script",
+            Tex::SansSerif => "tex-sans-serif",
+            Tex::Typewriter => "tex-typewriter",
+            Tex::Size1 => "tex-size1",
+            Tex::Size2 => "tex-size2",
+            Tex::Size3 => "tex-size3",
+            Tex::Size4 => "tex-size4",
+        }
+    }
+
+    fn data(self) -> &'static [u8] {
+        match self {
+            Tex::Main => include_bytes!("../assets/fonts/KaTeX_Main-Regular.ttf"),
+            Tex::MainBold => include_bytes!("../assets/fonts/KaTeX_Main-Bold.ttf"),
+            Tex::MainItalic => include_bytes!("../assets/fonts/KaTeX_Main-Italic.ttf"),
+            Tex::MathItalic => include_bytes!("../assets/fonts/KaTeX_Math-Italic.ttf"),
+            Tex::MathBoldItalic => include_bytes!("../assets/fonts/KaTeX_Math-BoldItalic.ttf"),
+            Tex::Ams => include_bytes!("../assets/fonts/KaTeX_AMS-Regular.ttf"),
+            Tex::Caligraphic => include_bytes!("../assets/fonts/KaTeX_Caligraphic-Regular.ttf"),
+            Tex::Fraktur => include_bytes!("../assets/fonts/KaTeX_Fraktur-Regular.ttf"),
+            Tex::Script => include_bytes!("../assets/fonts/KaTeX_Script-Regular.ttf"),
+            Tex::SansSerif => include_bytes!("../assets/fonts/KaTeX_SansSerif-Regular.ttf"),
+            Tex::Typewriter => include_bytes!("../assets/fonts/KaTeX_Typewriter-Regular.ttf"),
+            Tex::Size1 => include_bytes!("../assets/fonts/KaTeX_Size1-Regular.ttf"),
+            Tex::Size2 => include_bytes!("../assets/fonts/KaTeX_Size2-Regular.ttf"),
+            Tex::Size3 => include_bytes!("../assets/fonts/KaTeX_Size3-Regular.ttf"),
+            Tex::Size4 => include_bytes!("../assets/fonts/KaTeX_Size4-Regular.ttf"),
+        }
+    }
+
+    pub fn family(self) -> FontFamily {
+        FontFamily::Name(self.name().into())
+    }
+
+    /// Whether its letters slant (their ink reaching past their advance is TeX's italic
+    /// correction).
+    pub fn italic(self) -> bool {
+        matches!(self, Tex::MainItalic | Tex::MathItalic | Tex::MathBoldItalic)
+    }
+
+    /// The faces, each a family falling back on Main, then the AMS symbols, then the text fonts
+    /// (Hangul in `\text{…}`).
+    fn add(defs: &mut FontDefinitions, text: &[String]) {
+        for t in Tex::ALL {
+            defs.font_data.insert(t.name().into(), Arc::new(FontData::from_static(t.data())));
+        }
+        for t in Tex::ALL {
+            let mut list = vec![t.name().to_owned()];
+            list.extend([Tex::Main, Tex::Ams].into_iter().filter(|f| *f != t).map(|f| f.name().to_owned()));
+            list.extend(text.iter().cloned());
+            defs.families.insert(t.family(), list);
+        }
+    }
+}
+
 /// A font face on disk: path and index inside a collection.
 struct Face {
     path: &'static str,
@@ -76,6 +172,12 @@ fn load(faces: &[Face]) -> Option<FontData> {
     })
 }
 
+/// The system's face with Hangul (bold or not), and its index in its collection: for PDFs that
+/// name a Korean, Japanese or Chinese font without including it (`reader/pdf.rs`).
+pub fn cjk_face(bold: bool) -> Option<(Vec<u8>, u32)> {
+    (if bold { BOLD_FACES } else { REGULAR_FACES }).iter().find_map(|f| Some((std::fs::read(f.path).ok()?, f.index)))
+}
+
 /// Emoji, in one colour (egui draws no colour fonts): Google's Noto Emoji, newer than
 /// egui's own, with joined sequences (🧑‍💻) and flags. SIL Open Font License, see
 /// `assets/fonts/NotoEmoji-OFL.txt`.
@@ -121,6 +223,7 @@ pub fn fonts_for(style: Style) -> FontDefinitions {
         prop.insert(at, "ui-math".into());
     }
     defs.families.insert(FontFamily::Proportional, prop.clone());
+    Tex::add(&mut defs, &prop);
 
     let mut bold_list: Vec<String> = Vec::new();
     if style == Style::Study {

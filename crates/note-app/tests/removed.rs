@@ -30,7 +30,10 @@ fn sign_up(st: &State, api: &Api, email: &str, name: &str) -> Me {
 fn removed_from_the_only_workspace() {
     let home = tempfile::tempdir().unwrap();
     // SAFETY: the only test in this binary.
-    unsafe { std::env::set_var("NOTES_HOME", home.path()) };
+    unsafe {
+        std::env::set_var("NOTES_HOME", home.path());
+        std::env::set_var("NOTES_FILES_HOME", home.path().join("Home"));
+    }
     let mut h = Harness::builder().with_size([1000.0, 700.0]).build_eframe(|cc| NotesApp::new(cc));
     h.state_mut().state.prefs.local_port = 0;
     h.state_mut().state.start_local().unwrap();

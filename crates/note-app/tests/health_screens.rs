@@ -233,7 +233,10 @@ fn own_id(st: &State) -> Id {
 fn health_walkthrough() {
     let home = tempfile::tempdir().unwrap();
     // SAFETY: the only test in this binary; nothing else reads the environment concurrently.
-    unsafe { std::env::set_var("NOTES_HOME", home.path()) };
+    unsafe {
+        std::env::set_var("NOTES_HOME", home.path());
+        std::env::set_var("NOTES_FILES_HOME", home.path().join("Home"));
+    }
     let mut h = Harness::builder().with_size([1280.0, 820.0]).with_theme(egui::Theme::Light).build_eframe(|cc| NotesApp::new(cc));
     let today = Local::now().date_naive();
 

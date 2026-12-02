@@ -105,7 +105,12 @@ pub fn show(ui: &mut Ui, st: &mut State) {
             ui.add_space(6.0);
             ui.label(RichText::new("Notes").font(bold(28.0)));
             ui.add_space(4.0);
-            ui.label(RichText::new("Pages, a calendar, a graph and a health log, kept as Markdown files in a folder you choose.").color(p.muted));
+            // A server keeps its notes in its database, not in files.
+            let tagline = match welcome(st).step {
+                Step::Server | Step::Account => "Pages, a calendar, a graph and a health log, written together live on a server.",
+                Step::Choose | Step::NewVault => "Pages, a calendar, a graph and a health log, kept as Markdown files in a folder you choose.",
+            };
+            ui.label(RichText::new(tagline).color(p.muted));
             ui.add_space(24.0);
             match welcome(st).step {
                 Step::Choose => choose(ui, st),

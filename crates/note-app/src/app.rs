@@ -25,6 +25,8 @@ pub enum Route {
     Health,
     Gallery,
     Settings,
+    /// A file of the computer, shown by the reader (`ui::files`).
+    File(std::path::PathBuf),
 }
 
 pub enum Phase {
@@ -104,8 +106,15 @@ pub struct State {
     pub ai_keys: crate::ai::Keys,
     /// Files open in another program whose saves go back to their page.
     pub watched_files: HashSet<Id>,
-    /// Programs being downloaded into the Notes folder.
-    pub installing: HashMap<crate::open_with::Program, crate::open_with::Progress>,
+    /// Held while a vault is open, so another Notes can't open it too (`vault_lock`).
+    vault_lock: Option<std::fs::File>,
+    /// A vault's Markdown file asked for before the vault's pages were known: it opens as its
+    /// page once they are (shown by the reader meanwhile).
+    pending_file: Option<std::path::PathBuf>,
+    /// Files of the computer to add at the end of a page once it has opened (`copy_to_page`).
+    copies: Vec<(Id, std::path::PathBuf)>,
+    /// The computer's files: the sidebar's tree, and the file shown with `Route::File`.
+    pub files: ui::files::Browser,
     /// The style whose fonts are set (`theme::install` sets the Notes ones).
     fonts: theme::Style,
     /// Reading aloud and dictation.
@@ -120,6 +129,7 @@ impl State {
     pub fn new(ctx: egui::Context, prefs: Prefs) -> State {
         let dark = Self::dark_for(&ctx, prefs.theme);
         let palette = Palette::new(dark, prefs.accent, prefs.style);
+        let files = ui::files::Browser::new(&prefs.files_expanded, prefs.files_hidden);
         State {
             net: Net::new(ctx),
             prefs,
@@ -153,7 +163,10 @@ impl State {
             pong_at: None,
             ai_keys: crate::ai::Keys::load(),
             watched_files: HashSet::new(),
-            installing: HashMap::new(),
+            vault_lock: None,
+            files,
+            pending_file: None,
+            copies: Vec::new(),
             fonts: theme::Style::Notes,
             voice: crate::voice::Voice::default(),
             // Answers that think for a while take time; the default would cut them off.
@@ -238,7 +251,10 @@ impl State {
             ServerChoice::Vault { path } => {
                 let opened = if std::path::Path::new(&path).is_dir() { self.open_vault(path.clone().into()) } else { Err(anyhow::anyhow!("The folder {path} was moved or deleted.")) };
                 if let Err(e) = opened {
-                    self.prefs.server = ServerChoice::Unset;
+                    // Open in another window, it's still the one to open next time.
+                    if !e.is::<VaultInUse>() {
+                        self.prefs.server = ServerChoice::Unset;
+                    }
                     self.phase = Phase::Welcome(Box::new(ui::welcome::Welcome::start()));
                     self.error(format!("Couldn't open the vault: {e}"));
                 }
@@ -255,6 +271,150 @@ impl State {
         if let Err(e) = self.open_vault(crate::open_with::vault_dir()) {
             self.error(format!("Couldn't open the vault: {e}"));
         }
+    }
+
+    /// Opens a file or folder of this computer (from the command line, "Open a file…" or a file
+    /// manager): a file in the main view, a folder unfolded in the sidebar's Files, a vault's
+    /// folder as the vault. A file that isn't there unfolds its folder, when that is there.
+    pub fn open_path(&mut self, path: std::path::PathBuf) {
+        let path = std::path::absolute(&path).unwrap_or(path);
+        if path.is_dir() && path.join(note_core::vault::META_DIR).is_dir() {
+            if self.vault_path().as_deref() == Some(path.as_path()) {
+                return;
+            }
+            if let Err(e) = self.open_vault(path) {
+                self.error(format!("Couldn't open the vault: {e}"));
+            }
+            return;
+        }
+        if !path.exists() {
+            if let Some(dir) = path.parent().filter(|d| d.is_dir()) {
+                self.show_in_files(dir);
+            }
+            self.error(format!("Couldn't open {}: it isn't there.", path.display()));
+            return;
+        }
+        self.show_in_files(&path);
+        if !path.is_dir() {
+            self.open_file(path);
+        }
+    }
+
+    /// Unfolds the sidebar's Files down to `path` and scrolls to it, the sidebar shown in full.
+    fn show_in_files(&mut self, path: &std::path::Path) {
+        self.files.reveal(path);
+        self.prefs.files_expanded = self.files.expanded.clone();
+        self.prefs.collapsed_sections.remove("Files");
+        self.prefs.sidebar_open = true;
+        self.prefs.sidebar_icons = false;
+        self.prefs.save();
+    }
+
+    /// Shows a file of the computer: a vault's Markdown file as its page, any other in the
+    /// reader.
+    pub fn open_file(&mut self, path: std::path::PathBuf) {
+        let rel = self.vault_path().and_then(|vault| path.strip_prefix(&vault).ok().map(|r| r.to_string_lossy().replace('\\', "/")));
+        let Some(rel) = rel.filter(|r| crate::reader::Kind::of(r) == crate::reader::Kind::Markdown) else {
+            self.navigate(Route::File(path));
+            return;
+        };
+        if self.embedded.is_none() || !self.tree_loaded {
+            self.navigate(Route::File(path.clone()));
+            self.pending_file = Some(path);
+            return;
+        }
+        let api = self.net.api.clone();
+        let url = format!("/api/vault/page?path={}", ui::search::encode_query(&rel));
+        self.net.spawn(async move { api.get::<Option<Id>>(&url).await }, move |st, res| match res {
+            Ok(Some(id)) if st.pages.contains_key(&id) => st.open_page(id),
+            // Not a page's file (or not read yet): read as it is.
+            _ => st.navigate(Route::File(path)),
+        });
+    }
+
+    /// Copies files of the computer into `page`, after the block `after` or at its end: notes,
+    /// tables, calendars and folders through the Import dialog (as when dropped from a file
+    /// manager), the others as picture and file blocks. A page that isn't open opens first.
+    pub fn copy_to_page(&mut self, page: Id, paths: Vec<std::path::PathBuf>, after: Option<String>) {
+        if !self.access(page).is_some_and(|a| a.can_edit()) {
+            self.toast("You can't add files to that page");
+            return;
+        }
+        let (import, files): (Vec<_>, Vec<_>) = paths.into_iter().partition(|p| ui::import::importable(p));
+        if !import.is_empty() {
+            ui::import::open_with(self, Some(page), import);
+        }
+        if files.is_empty() {
+            return;
+        }
+        let open = self.route == Route::Page(page) && self.editor.as_ref().is_some_and(|e| e.page_id == page && e.synced);
+        if open {
+            let after = after.or_else(|| self.editor.as_ref().and_then(|e| e.rows.last().map(|r| r.block.id.clone())));
+            let files = self.read_files(files);
+            ui::page::add_files(self, page, after, files);
+        } else {
+            self.open_page(page);
+            self.copies.extend(files.into_iter().map(|f| (page, f)));
+        }
+    }
+
+    /// Copies a file of the computer into a new top-level page named after it (a note, table,
+    /// calendar or folder through the Import dialog instead).
+    pub fn copy_to_new_page(&mut self, path: std::path::PathBuf) {
+        if ui::import::importable(&path) {
+            ui::import::open_with(self, None, vec![path]);
+            return;
+        }
+        let Some(ws) = self.workspace.filter(|_| self.can_edit_workspace()) else { return };
+        let id = Id::new_v4();
+        let title = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let req = CreatePage { id: Some(id), workspace_id: ws, parent_id: None, title, add_block: false, ..Default::default() };
+        let api = self.net.api.clone();
+        self.net.spawn_in_order(async move { api.post::<_, Page>("/api/pages", &req).await }, move |st, res| match res {
+            Ok(page) => {
+                st.pages.insert(page.id, page);
+                st.regroup();
+                st.open_page(id);
+                st.copies.push((id, path));
+            }
+            Err(e) => st.fail(e),
+        });
+    }
+
+    /// The contents of `paths`, named: those over the upload limit are left out with a word.
+    fn read_files(&mut self, paths: Vec<std::path::PathBuf>) -> Vec<(String, Vec<u8>)> {
+        let mut out = Vec::new();
+        for path in paths {
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
+            if std::fs::metadata(&path).is_ok_and(|m| m.len() > note_core::api::MAX_UPLOAD_BYTES) {
+                self.error(format!("{name} is larger than 10 MB"));
+                continue;
+            }
+            match std::fs::read(&path) {
+                Ok(data) if !data.is_empty() => out.push((name, data)),
+                Ok(_) => self.error(format!("{name} is empty")),
+                Err(e) => self.error(format!("Couldn't read {name}: {}", crate::reader::io_message(&e))),
+            }
+        }
+        out
+    }
+
+    /// Adds files waiting for their page once it has opened; forgets them when another page
+    /// opened instead.
+    fn add_copies(&mut self) {
+        let open = match self.route {
+            Route::Page(id) => Some(id),
+            _ => None,
+        };
+        self.copies.retain(|(page, _)| Some(*page) == open);
+        let Some(ed) = self.editor.as_ref().filter(|e| e.synced && Some(e.page_id) == open) else { return };
+        if self.copies.is_empty() {
+            return;
+        }
+        let (page, after) = (ed.page_id, ed.rows.last().map(|r| r.block.id.clone()));
+        let files: Vec<std::path::PathBuf> = std::mem::take(&mut self.copies).into_iter().map(|(_, f)| f).collect();
+        let files = self.read_files(files);
+        ui::page::add_files(self, page, after, files);
     }
 
     /// Whether the notes are a vault (a folder of Markdown files) on this computer.
@@ -292,6 +452,7 @@ impl State {
         }
         self.stop_local();
         std::fs::create_dir_all(&path)?;
+        self.vault_lock = Some(vault_lock(&crate::prefs::vault_cache_dir(&path))?);
         let mut config = note_server::Config::for_vault(&path, crate::prefs::vault_cache_dir(&path));
         config.user_name = owner_name();
         config.time_zone = iana_time_zone::get_timezone().ok();
@@ -397,6 +558,7 @@ impl State {
             self.net.disconnect_live();
             self.net.rt.block_on(server.stop());
         }
+        self.vault_lock = None;
     }
 
     /// With a saved token, signs straight in; otherwise shows the sign-in form.
@@ -543,7 +705,10 @@ impl State {
         self.groups = PageGroups::default();
         self.members.clear();
         self.tree_loaded = false;
-        self.route = Route::Home;
+        // A file of the computer isn't the workspace's: it stays shown.
+        if !matches!(self.route, Route::File(_)) {
+            self.route = Route::Home;
+        }
         self.back.clear();
         self.forward.clear();
         self.ui.on_workspace_change();
@@ -608,7 +773,9 @@ impl State {
                 Ok(tree) => {
                     let open_first = std::mem::take(&mut st.tree_request.1);
                     st.set_tree(tree);
-                    if open_first {
+                    if let Some(path) = st.pending_file.take() {
+                        st.open_file(path);
+                    } else if open_first {
                         st.open_start_page();
                     } else if let Route::Page(id) = st.route
                         && !st.pages.contains_key(&id)
@@ -747,9 +914,13 @@ impl State {
     }
 
     fn enter(&mut self, route: Route) {
-        match route {
-            Route::Page(id) => self.load_page(id),
+        match &route {
+            Route::Page(id) => self.load_page(*id),
             _ => self.close_editor(),
+        }
+        match &route {
+            Route::File(path) => self.files.show(path.clone(), &self.net.ctx, self.net.poster()),
+            _ => self.files.close(),
         }
         self.ui.on_route_change(&route);
     }
@@ -1260,6 +1431,7 @@ impl State {
 
     /// Per-frame housekeeping (debounced saves and refetches, toasts).
     pub fn tick(&mut self) {
+        self.add_copies();
         let now = Instant::now();
         let due: Vec<Topic> = self.refetch.iter().filter(|(_, at)| **at <= now).map(|(t, _)| t.clone()).collect();
         for topic in due {
@@ -1288,6 +1460,7 @@ impl State {
     /// Saves everything before the app quits: titles, the open page's last changes (the
     /// server answers a ping only after applying what came before it), then the server.
     pub fn shutdown(&mut self) {
+        crate::instance::forget();
         self.settle();
         self.prefs.save();
         self.voice.stop_reading();
@@ -1325,6 +1498,34 @@ fn owner_name() -> String {
     chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_else(|| "Me".into())
 }
 
+/// A vault another Notes (another window, or another copy of the app) has open.
+#[derive(Debug)]
+pub struct VaultInUse;
+
+impl std::fmt::Display for VaultInUse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("it's open in another Notes window. Use that one, or close it first.")
+    }
+}
+
+impl std::error::Error for VaultInUse {}
+
+/// Locks a vault's cache folder for this Notes while the vault is open: two servers on one
+/// vault would each write its files over the other's changes. The system lets the lock go
+/// when Notes ends, however it ends. Where files can't be locked, no lock is kept.
+fn vault_lock(cache: &std::path::Path) -> anyhow::Result<std::fs::File> {
+    std::fs::create_dir_all(cache)?;
+    let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(cache.join("open.lock"))?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(std::fs::TryLockError::WouldBlock) => Err(VaultInUse.into()),
+        Err(std::fs::TryLockError::Error(e)) => {
+            tracing::warn!("couldn't lock the vault's cache: {e}");
+            Ok(file)
+        }
+    }
+}
+
 /// The eframe application.
 pub struct NotesApp {
     pub state: State,
@@ -1334,9 +1535,18 @@ pub struct NotesApp {
 
 impl NotesApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        Self::open(cc, None)
+    }
+
+    /// Starts the notes, and on a file or folder of this computer when given one (from the
+    /// command line, as a file manager's "Open with" does; see [`State::open_path`]).
+    pub fn open(cc: &eframe::CreationContext<'_>, path: Option<std::path::PathBuf>) -> Self {
         theme::install(&cc.egui_ctx);
         let mut state = State::new(cc.egui_ctx.clone(), Prefs::load());
         state.boot();
+        if let Some(path) = path {
+            state.open_path(path);
+        }
         NotesApp {
             state,
             #[cfg(target_os = "linux")]

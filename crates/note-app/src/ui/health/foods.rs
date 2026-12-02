@@ -431,7 +431,7 @@ pub(super) fn show(ui: &mut Ui, st: &mut State) {
     let loaded = st.ui.health.foods_loaded;
     let error = st.ui.health.foods_error.as_deref();
     let mut outcome = Outcome::None;
-    let modal = egui::Modal::new(egui::Id::unique("health-foods")).frame(fields::dialog_frame(ui)).show(ui.ctx(), |ui| {
+    let modal = egui::Modal::new(egui::Id::unique("health-foods")).frame(crate::ui::widgets::dialog_frame(ui)).show(ui.ctx(), |ui| {
         fields::dialog_width(ui, 520.0);
         outcome = match &mut d.form {
             Some(form) => match food_form(ui, form, &p) {

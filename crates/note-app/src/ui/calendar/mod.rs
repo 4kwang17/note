@@ -35,6 +35,16 @@ const LINE: f32 = 20.0;
 const PANEL: f32 = 320.0;
 const WIDE: f32 = 860.0;
 
+/// Room either side of the grid, for a main area `width` wide.
+fn side(width: f32) -> f32 {
+    if width < 720.0 { 16.0 } else { 28.0 }
+}
+
+/// Room right of what's at the window's right edge: the grid's, or inside the day panel.
+fn right_edge(width: f32, panel: bool) -> f32 {
+    if panel && width >= WIDE { 16.0 } else { side(width) }
+}
+
 /// The calendar's state: what is shown, the loaded data, the open dialog and any drag.
 #[derive(Default)]
 pub struct CalendarState {
@@ -666,7 +676,7 @@ fn default_day(selected: Option<NaiveDate>, today: NaiveDate, view: CalendarView
 fn body(ui: &mut Ui, m: &Model, out: &mut Out) {
     let full = ui.available_rect_before_wrap();
     let wide = full.width() >= WIDE;
-    let side = if full.width() < 720.0 { 16.0 } else { 28.0 };
+    let side = side(full.width());
     let panel = if wide && m.selected.is_some() { PANEL } else { 0.0 };
     let grid = Rect::from_min_max(pos2(full.left() + side, full.top() + 6.0), pos2(full.right() - panel - side, full.bottom() - 20.0));
     let mut child = ui.new_child(UiBuilder::new().max_rect(grid).layout(Layout::top_down(Align::Min)));
@@ -678,7 +688,7 @@ fn body(ui: &mut Ui, m: &Model, out: &mut Out) {
         if wide {
             let rect = Rect::from_min_max(pos2(full.right() - PANEL, full.top()), full.max);
             ui.painter().vline(rect.left(), rect.y_range(), Stroke::new(1.0, m.p.border));
-            let inner = Rect::from_min_max(rect.min + vec2(20.0, 10.0), rect.max - vec2(16.0, 0.0));
+            let inner = Rect::from_min_max(rect.min + vec2(20.0, 10.0), rect.max - vec2(right_edge(full.width(), true), 0.0));
             let mut child = ui.new_child(UiBuilder::new().max_rect(inner).layout(Layout::top_down(Align::Min)));
             egui::ScrollArea::vertical().id_salt("cal-panel").auto_shrink([false, false]).show(&mut child, |ui| panel::show(ui, m, day, out));
         } else {

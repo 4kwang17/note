@@ -39,7 +39,10 @@ fn wait(h: &mut Harness<'_, NotesApp>, what: &str, cond: impl Fn(&State) -> bool
 fn walkthrough() {
     let home = tempfile::tempdir().unwrap();
     // SAFETY: the only test in this binary; nothing else reads the environment concurrently.
-    unsafe { std::env::set_var("NOTES_HOME", home.path()) };
+    unsafe {
+        std::env::set_var("NOTES_HOME", home.path());
+        std::env::set_var("NOTES_FILES_HOME", home.path().join("Home"));
+    }
     let mut h = Harness::builder().with_size([1280.0, 820.0]).with_theme(egui::Theme::Light).build_eframe(|cc| NotesApp::new(cc));
     shot(&mut h, "01-welcome");
 
@@ -128,6 +131,9 @@ fn walkthrough() {
     std::thread::sleep(Duration::from_millis(300));
     h.run_steps(20);
     shot(&mut h, "05-search");
+    // Recent pages show the title just typed, though it's saved a moment later.
+    let titles: Vec<String> = h.state().state.ui.search.as_ref().unwrap().titles().into_iter().map(str::to_owned).collect();
+    assert_eq!(titles.first().map(String::as_str), Some("Weekly plan"), "recent pages: {titles:?}");
     h.state_mut().state.ui.search = None;
 
     // Dark theme.

@@ -214,7 +214,7 @@ pub(super) fn show(ui: &mut Ui, st: &mut State) {
     let can_create_food = st.can_edit_workspace();
     let foods = &st.ui.health.foods;
     let mut outcome = Outcome::None;
-    let modal = egui::Modal::new(egui::Id::unique("health-log")).frame(fields::dialog_frame(ui)).show(ui.ctx(), |ui| {
+    let modal = egui::Modal::new(egui::Id::unique("health-log")).frame(crate::ui::widgets::dialog_frame(ui)).show(ui.ctx(), |ui| {
         fields::dialog_width(ui, 460.0);
         outcome = match &mut d.new_food {
             Some(form) => match foods::food_form(ui, form, &p) {

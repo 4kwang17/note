@@ -236,7 +236,8 @@ fn header(ui: &mut Ui, st: &mut State, id: Id) {
         // Breadcrumbs: visible ancestors, then the page.
         // Until the page's details arrive, its ancestors in the tree (no flicker on opening).
         let mut crumbs: Vec<Crumb> = match st.detail.as_ref().filter(|d| d.page.id == id) {
-            Some(d) => d.ancestors.clone(),
+            // Titles and icons as they are now (an ancestor renamed since the details came).
+            Some(d) => d.ancestors.iter().map(|c| st.page(c.id).map_or_else(|| c.clone(), |p| Crumb { id: c.id, title: p.title.clone(), icon: p.icon.clone() })).collect(),
             None => st.ancestors(id),
         };
         if let Some(page) = st.page(id) {
@@ -499,6 +500,28 @@ fn upload(st: &mut State, page: Id, name: String, data: Vec<u8>, then: impl FnOn
     });
 }
 
+/// Uploads `files` (name, contents) to the open `page` and adds them as picture or file blocks
+/// after the block `after` (none: at the top).
+pub(crate) fn add_files(st: &mut State, page: Id, after: Option<String>, files: Vec<(String, Vec<u8>)>) {
+    for (name, data) in files {
+        let after = after.clone();
+        upload(st, page, name, data, move |st, asset, bytes| {
+            let image = is_image(&asset.file_name) && asset.mime.starts_with("image/");
+            if image {
+                st.ui.images.set(&asset.id.to_string(), ImageState::Ready(bytes));
+            }
+            if let Some(ed) = &mut st.editor
+                && ed.page_id == page
+            {
+                let props = BlockProps { asset: asset.id.to_string(), name: asset.file_name.clone(), ..Default::default() };
+                let block = NewBlock::new(if image { BlockType::Image } else { BlockType::File }).with_props(props);
+                ed.cmds.push(Cmd::InsertAfter { after, blocks: vec![block], focus: false });
+                ed.apply_cmds();
+            }
+        });
+    }
+}
+
 fn handle_event(st: &mut State, page: Id, e: EditorEvent) {
     match e {
         EditorEvent::OpenPage(id) => st.open_page(id),
@@ -545,25 +568,7 @@ fn handle_event(st: &mut State, page: Id, e: EditorEvent) {
                 }
             });
         }
-        EditorEvent::UploadFiles { after, files } => {
-            for (name, data) in files {
-                let after = after.clone();
-                upload(st, page, name, data, move |st, asset, bytes| {
-                    let image = is_image(&asset.file_name) && asset.mime.starts_with("image/");
-                    if image {
-                        st.ui.images.set(&asset.id.to_string(), ImageState::Ready(bytes));
-                    }
-                    if let Some(ed) = &mut st.editor
-                        && ed.page_id == page
-                    {
-                        let props = BlockProps { asset: asset.id.to_string(), name: asset.file_name.clone(), ..Default::default() };
-                        let block = NewBlock::new(if image { BlockType::Image } else { BlockType::File }).with_props(props);
-                        ed.cmds.push(Cmd::InsertAfter { after, blocks: vec![block], focus: false });
-                        ed.apply_cmds();
-                    }
-                });
-            }
-        }
+        EditorEvent::UploadFiles { after, files } => add_files(st, page, after, files),
         EditorEvent::SaveAsset { asset, name } => {
             let suggested = if name.is_empty() { "file".to_owned() } else { name };
             let Some(path) = rfd::FileDialog::new().set_file_name(&suggested).save_file() else { return };
@@ -579,7 +584,7 @@ fn handle_event(st: &mut State, page: Id, e: EditorEvent) {
         EditorEvent::DropPage { page: moved, to } => drop_page(st, page, moved, to),
         EditorEvent::OpenAsset { asset, name, editable } => {
             if let Ok(id) = asset.parse() {
-                st.open_in_program(id, name, editable);
+                st.open_attached(id, name, editable);
             }
         }
         EditorEvent::OpenUrl(url) => {

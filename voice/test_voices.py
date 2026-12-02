@@ -1,7 +1,7 @@
 """Smoke test: synthesise one sentence with a few voices and write test-<voice>-<lang>.wav next to this file.
 
     .venv/Scripts/python test_voices.py          # English (Kokoro + Seed-VC v2)
-    .venv/Scripts/python test_voices.py ja       # the character models reading Japanese
+    .venv/Scripts/python test_voices.py ja       # Japanese (Qwen3-TTS with the character reference)
 """
 from __future__ import annotations
 

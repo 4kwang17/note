@@ -34,8 +34,9 @@ use yrs::{Doc, ReadTxn, StateVector, Transact, TransactionMut, Update};
 
 pub const PASSWORD: &str = "correct horse battery";
 /// Longest wait for something the server does in the background (bodies are saved every
-/// second) or for a live message.
-pub const WAIT: Duration = Duration::from_secs(5);
+/// second) or for a live message. Generous, as passing waits end as soon as it happens: 5 s timed
+/// out with the full suite running beside the app and its voices.
+pub const WAIT: Duration = Duration::from_secs(15);
 /// How long "nothing arrives" is watched for.
 pub const QUIET: Duration = Duration::from_millis(400);
 

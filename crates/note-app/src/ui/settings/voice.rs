@@ -10,6 +10,7 @@ use crate::theme::font;
 use crate::voice::{self, SPEEDS, Server, Voice};
 
 const LANGUAGES: [(&str, &str); 6] = [("", "Work it out"), ("en", "English"), ("ko", "Korean (한국어)"), ("ja", "Japanese (日本語)"), ("zh", "Chinese (中文)"), ("es", "Spanish")];
+const READING_LANGUAGES: [(&str, &str); 5] = [("", "Automatic"), ("en", "English"), ("ko", "Korean"), ("ja", "Japanese"), ("zh", "Chinese")];
 
 pub fn show(ui: &mut Ui, st: &mut State) {
     let p = st.palette;
@@ -39,7 +40,7 @@ pub fn show(ui: &mut Ui, st: &mut State) {
 
     parts::group(ui, &p, "Reading aloud");
     let mut picked: Option<String> = None;
-    parts::row(ui, &p, "Voice", "The voices take about 45 seconds to start the first time; reading waits for them.", |ui| {
+    parts::row(ui, &p, "Voice", "New speech may take about 45 seconds while the voices start.", |ui| {
         let current = st.prefs.voice.voice.clone();
         let label = st.voice.voices.iter().find(|v| v.id == current).map_or_else(|| current.clone(), |v| format!("{} · {}", v.label, v.group));
         ComboBox::from_id_salt("read-voice").selected_text(label).width(230.0).height(360.0).show_ui(ui, |ui| {
@@ -59,6 +60,22 @@ pub fn show(ui: &mut Ui, st: &mut State) {
         st.prefs.voice.voice = v;
         st.prefs.save();
     }
+    let mut language = None;
+    parts::row(ui, &p, "Reading language", "Automatic reads each word in its language, even on mixed-language lines.", |ui| {
+        let current = st.prefs.voice.reading_language.as_str();
+        let label = READING_LANGUAGES.iter().find(|(code, _)| *code == current).map_or("Automatic", |(_, name)| *name);
+        ComboBox::from_id_salt("read-lang").selected_text(label).width(160.0).show_ui(ui, |ui| {
+            for (code, name) in READING_LANGUAGES {
+                if ui.selectable_label(current == code, name).clicked() {
+                    language = Some(code.to_owned());
+                }
+            }
+        });
+    });
+    if let Some(l) = language {
+        st.prefs.voice.reading_language = l;
+        st.prefs.save();
+    }
     let mut speed = None;
     parts::row(ui, &p, "Speed", "", |ui| {
         let current = st.prefs.voice.speed;
@@ -74,9 +91,21 @@ pub fn show(ui: &mut Ui, st: &mut State) {
         st.prefs.voice.speed = s;
         st.prefs.save();
     }
-    parts::row(ui, &p, "Accent", "How the voices sound reading English, from American to strong Japanese. Play a sample to hear it.", |ui| crate::ui::voice::accent_slider(ui, st, 150.0, true));
+    parts::row(ui, &p, "Accent", "How the voices sound reading English, from American to strong Japanese.", |ui| crate::ui::voice::accent_slider(ui, st, 150.0, true));
+    voice::saved_audio(st, false);
+    let size = st.voice.saved_size.map_or_else(|| "…".into(), crate::reader::size_label);
+    parts::row(ui, &p, "Saved audio", "Speech kept on this computer for replay, up to 1 GB.", |ui| {
+        if let Some(e) = &st.voice.size_error {
+            ui.label("Size unavailable").on_hover_text(e);
+        } else {
+            ui.label(&size).widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, format!("Saved audio · {size}")));
+        }
+        if parts::button(ui, "Clear", st.voice.saved_size.is_some_and(|n| n > 0) || st.voice.size_error.is_some()).clicked() {
+            voice::saved_audio(st, true);
+        }
+    });
     let mut try_it = false;
-    parts::row(ui, &p, "Try it", "Plays a line in the voice above.", |ui| try_it = parts::button(ui, format!("{}  Play a sample", ICON_VOLUME_UP.codepoint), true).clicked());
+    parts::row(ui, &p, "Try it", "Plays a line in the selected voice and reading language.", |ui| try_it = parts::button(ui, format!("{}  Play a sample", ICON_VOLUME_UP.codepoint), true).clicked());
     if try_it {
         voice::sample(st);
     }

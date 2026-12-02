@@ -10,7 +10,7 @@ use note_core::calendar::CalendarView;
 use note_core::health;
 
 use super::paint::{on_accent, paint_icon};
-use super::{Action, Out, default_day, layout};
+use super::{Action, Out, default_day, layout, right_edge};
 use crate::app::State;
 use crate::theme::{Palette, bold, font};
 use crate::ui::widgets;
@@ -23,6 +23,7 @@ pub(super) fn show(ui: &mut Ui, st: &mut State, today: NaiveDate, view: Calendar
     let month_count = health::workout_days_in_month(&c.workout_days, anchor.year(), anchor.month());
     let loading = !c.loaded;
     let new_day = default_day(c.selected, today, view, anchor);
+    let panel = c.selected.is_some();
     widgets::top_bar(ui, st, |bar, _| {
         let narrow = bar.available_width() < 600.0;
         let tiny = bar.available_width() < 420.0;
@@ -38,7 +39,11 @@ pub(super) fn show(ui: &mut Ui, st: &mut State, today: NaiveDate, view: Calendar
             bar.add_space(8.0);
             bar.add(egui::Spinner::new().size(14.0).color(p.faint));
         }
+        // The bar keeps 10 points from the window's edges (`widgets::top_bar`); New event lines
+        // up with the grid, or the day panel, below.
+        let edge = right_edge(bar.max_rect().width() + 20.0, panel) - 10.0;
         bar.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.add_space(edge.max(0.0));
             ui.spacing_mut().item_spacing.x = 6.0;
             if editable && new_event_button(ui, &p, narrow).clicked() {
                 out.act(Action::NewEvent(new_day, None));

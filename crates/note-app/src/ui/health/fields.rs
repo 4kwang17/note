@@ -35,11 +35,6 @@ pub fn area(ui: &mut Ui, label: &str, text: &mut String, hint: &str, rows: usize
     text_area(ui, ui.scope_id().with(("field", label)), text, hint, rows, p).labelled_by(caption.id)
 }
 
-/// The frame of the health dialogs: the popup look with room to breathe.
-pub fn dialog_frame(ui: &Ui) -> Frame {
-    Frame::popup(ui.style()).inner_margin(Margin::same(22)).corner_radius(CornerRadius::same(12))
-}
-
 /// Makes a dialog `want` wide, or narrower to fit the window.
 pub fn dialog_width(ui: &mut Ui, want: f32) {
     let room = ui.ctx().content_rect().width() - 72.0;

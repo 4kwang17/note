@@ -28,6 +28,7 @@ const SYMBOLS: &[(&str, &str)] = &[
     // Misc
     ("infty", "∞"), ("forall", "∀"), ("exists", "∃"), ("nexists", "∄"), ("emptyset", "∅"), ("varnothing", "∅"), ("hbar", "ℏ"),
     ("ell", "ℓ"), ("Re", "ℜ"), ("Im", "ℑ"), ("aleph", "ℵ"), ("angle", "∠"), ("triangle", "△"), ("degree", "°"), ("prime", "′"),
+    ("N", "ℕ"), ("natnums", "ℕ"), ("Z", "ℤ"), ("Q", "ℚ"), ("R", "ℝ"), ("Reals", "ℝ"), ("reals", "ℝ"), ("C", "ℂ"), ("Complex", "ℂ"), ("cnums", "ℂ"),
     ("ldots", "…"), ("cdots", "⋯"), ("vdots", "⋮"), ("ddots", "⋱"), ("dots", "…"), ("therefore", "∴"), ("because", "∵"),
     ("langle", "⟨"), ("rangle", "⟩"), ("lfloor", "⌊"), ("rfloor", "⌋"), ("lceil", "⌈"), ("rceil", "⌉"), ("|", "‖"),
     ("{", "{"), ("}", "}"), ("%", "%"), ("$", "$"), ("&", "&"), ("_", "_"), ("#", "#"),
@@ -315,6 +316,7 @@ mod tests {
         assert_eq!(u("\\sqrt{x^2 + y^2}"), "√(x² + y²)");
         assert_eq!(u("\\alpha \\le \\beta \\to \\infty"), "α ≤ β → ∞");
         assert_eq!(u("\\mathbb{R}^n"), "ℝⁿ");
+        assert_eq!(u("x \\in \\R, n \\in \\N"), "x ∈ ℝ, n ∈ ℕ");
         assert_eq!(u("\\text{if } x > 0"), "if x > 0");
         assert_eq!(u("e^{i\\pi} + 1 = 0"), "e^(iπ) + 1 = 0");
         assert_eq!(u("\\unknown{x}"), "\\unknownx");

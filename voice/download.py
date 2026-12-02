@@ -1,5 +1,5 @@
 """Download the character voice models into voice/models/ and the English pipeline's models (Kokoro, Seed-VC v2, HuBERT,
-BigVGAN) into the Hugging Face cache (about 3 GB in all; run once).
+BigVGAN) and Qwen3-TTS for Japanese, Korean and Chinese into the Hugging Face cache (run once).
 
     .venv/Scripts/python download.py
 
@@ -72,8 +72,10 @@ def main() -> None:
                     ("funasr/campplus", "campplus_cn_common.bin")]:
         hf_hub_download(repo, f, cache_dir=ckpt)
     snapshot_download("facebook/hubert-large-ll60k", allow_patterns=["*.json", "*.bin", "*.safetensors"])
-    snapshot_download("openai/whisper-small", allow_patterns=["*.json", "*.txt"])  # tokenizer only
+    snapshot_download("openai/whisper-small", allow_patterns=["*.json", "*.txt", "model.safetensors"])  # the tokenizer for Seed-VC, the weights for dictation
     snapshot_download("nvidia/bigvgan_v2_22khz_80band_256x", allow_patterns=["config.json", "bigvgan_generator.pt"])
+    print("Qwen3-TTS (Japanese, Korean and Chinese) ...")
+    snapshot_download("Qwen/Qwen3-TTS-12Hz-1.7B-Base", allow_patterns=["*.json", "*.txt", "*.safetensors"])
     print("done:", MODELS)
 
 

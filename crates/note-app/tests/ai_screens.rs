@@ -129,6 +129,7 @@ fn ask_ai_and_suggestions() {
     // SAFETY: the only test in this binary, before the app starts.
     unsafe {
         std::env::set_var("NOTES_HOME", home.path());
+        std::env::set_var("NOTES_FILES_HOME", home.path().join("Home"));
         std::env::set_var("ANTHROPIC_API_KEY", "test-anthropic-key");
         std::env::set_var("ANTHROPIC_BASE_URL", &url);
         std::env::set_var("GEMINI_API_KEY", "test-gemini-key");

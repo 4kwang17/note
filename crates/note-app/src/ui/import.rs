@@ -540,7 +540,7 @@ pub fn show(ui: &mut Ui, st: &mut State) {
         Events(bool),
     }
     let mut act: Option<Act> = None;
-    let modal = egui::Modal::new(egui::Id::unique("import")).show(ui.ctx(), |ui| {
+    let modal = egui::Modal::new(egui::Id::unique("import")).frame(crate::ui::widgets::dialog_frame(ui)).show(ui.ctx(), |ui| {
         ui.set_width(460.0);
         let Some(d) = &st.ui.import else { return };
         let title = match parent {

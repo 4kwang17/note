@@ -71,6 +71,7 @@ Sync your vault between computers, or connect to a Notes server to edit the same
 | Open my Obsidian vault or a folder of notes | [First launch](docs/README.en.md#first-launch) | [처음 실행](docs/README.ko.md#first-launch) | [初回起動](docs/README.ja.md#first-launch) |
 | Learn the basics | [Everyday use](docs/README.en.md#everyday) | [기본 사용법](docs/README.ko.md#everyday) | [基本的な使い方](docs/README.ja.md#everyday) |
 | Know where my notes are, and use them on several computers | [Your files](docs/README.en.md#files) | [노트 파일](docs/README.ko.md#files) | [ノートのファイル](docs/README.ja.md#files) |
+| Read a PDF, Word file, slide deck or spreadsheet from my computer | [Reading files](docs/README.en.md#reading) | [파일 읽기](docs/README.ko.md#reading) | [ファイルを読む](docs/README.ja.md#reading) |
 | Share notes with other people | [Working together](docs/README.en.md#together) | [함께 쓰기](docs/README.ko.md#together) | [共同作業](docs/README.ja.md#together) |
 | Ask AI about my notes, or have it help me write | [Asking AI](docs/README.en.md#ai) | [AI에게 묻기](docs/README.ko.md#ai) | [AI に聞く](docs/README.ja.md#ai) |
 | Move my notes from Notion | [Import](docs/README.en.md#import) | [가져오기](docs/README.ko.md#import) | [取り込み](docs/README.ja.md#import) |

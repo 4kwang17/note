@@ -3,8 +3,10 @@
 pub mod ask;
 pub mod calendar;
 pub mod emoji;
+pub mod files;
 pub mod gallery;
 pub mod graph;
+pub mod highlight;
 pub mod health;
 pub mod icons;
 pub mod images;
@@ -142,12 +144,13 @@ pub fn show(ui: &mut Ui, st: &mut State) {
             });
         }
         Phase::Ready => {
-            shell(ui, st);
-            voice::bar(ui, st);
+            let main = shell(ui, st);
+            voice::bar(ui, st, main);
         }
     }
     toasts(ui, st);
     confirm_dialog(ui, st);
+    files::quit_guard(ui, st);
 }
 
 /// "Page — Notes" in the window's title bar.
@@ -160,6 +163,7 @@ fn window_title(ui: &Ui, st: &State) {
         Route::Gallery => "Gallery — Notes".into(),
         Route::Settings => "Settings — Notes".into(),
         Route::Home => "Notes".into(),
+        Route::File(path) => format!("{} — Notes", path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned())),
     };
     let id = egui::Id::unique("window-title");
     if ui.ctx().data(|d| d.get_temp::<String>(id)).as_deref() != Some(title.as_str()) {
@@ -168,30 +172,45 @@ fn window_title(ui: &Ui, st: &State) {
     }
 }
 
-fn shell(ui: &mut Ui, st: &mut State) {
+/// The window once signed in or a vault is open; returns where the main view is.
+fn shell(ui: &mut Ui, st: &mut State) -> egui::Rect {
     shortcuts(ui, st);
+    files::keys(ui, st);
+    let (ctx, poster) = (ui.ctx().clone(), st.net.poster());
+    st.files.recheck(&ctx, poster);
     window_title(ui, st);
     let p = st.palette;
-    let mut open = st.prefs.sidebar_open;
-    let panel = egui::Panel::left("sidebar")
-        .resizable(true)
-        .default_size(st.prefs.sidebar_width)
-        .min_size(200.0)
-        .max_size(480.0)
-        .frame(Frame::new().fill(p.sidebar).inner_margin(Margin::symmetric(8, 8)))
-        .show_collapsible(ui, &mut open, |ui| sidebar::show(ui, st));
-    if let Some(r) = panel {
+    // Full, or a rail of icons (dragging the edge across the rail's width switches), or hidden
+    // (⌘\ shows it again, and so does dragging its edge open).
+    let frame = Frame::new().fill(p.sidebar).inner_margin(Margin::symmetric(8, 8));
+    // Where the sidebar ends (files dragged from Files land on the page right of it).
+    let mut sidebar_right = 0.0;
+    let full_panel = egui::Panel::left("sidebar").resizable(true).default_size(st.prefs.sidebar_width).min_size(200.0).max_size(480.0).frame(frame);
+    if st.prefs.sidebar_open {
+        let rail = egui::Panel::left("sidebar-icons").resizable(true).exact_size(sidebar::RAIL).frame(frame);
+        let was_full = !st.prefs.sidebar_icons;
+        let mut full = was_full;
+        let r = egui::Panel::show_switched(ui, &mut full, rail, full_panel, |ui, full| if full { sidebar::show(ui, st) } else { sidebar::rail(ui, st) });
+        sidebar_right = r.response.rect.right();
         let w = r.response.rect.width();
-        if (w - st.prefs.sidebar_width).abs() > 1.0 && open {
+        if full && !st.prefs.sidebar_icons && w >= 200.0 && (w - st.prefs.sidebar_width).abs() > 1.0 {
             st.prefs.sidebar_width = w;
         }
-    }
-    if open != st.prefs.sidebar_open {
-        st.prefs.sidebar_open = open;
-        st.prefs.save();
+        // Switched by dragging the edge (the buttons change the preference themselves).
+        if full != was_full {
+            st.prefs.sidebar_icons = !full;
+            st.prefs.save();
+        }
+    } else {
+        let mut open = false;
+        full_panel.show_collapsible(ui, &mut open, |ui| sidebar::show(ui, st));
+        if open {
+            st.prefs.sidebar_open = true;
+            st.prefs.save();
+        }
     }
     ask::show(ui, st);
-    egui::CentralPanel::no_frame().show(ui, |ui| match st.route.clone() {
+    let main = egui::CentralPanel::no_frame().show(ui, |ui| match st.route.clone() {
         Route::Page(id) => page::show(ui, st, id),
         Route::Calendar => calendar::show(ui, st),
         Route::Graph => graph::show(ui, st),
@@ -199,11 +218,22 @@ fn shell(ui: &mut Ui, st: &mut State) {
         Route::Gallery => gallery::show(ui, st),
         Route::Settings => settings::show(ui, st),
         Route::Home => home(ui, st),
+        Route::File(_) => files::main(ui, st),
     });
+    files::drag_ui(ui, st, sidebar_right);
     search::show(ui, st);
     share::show(ui, st);
     import::show(ui, st);
-    import::drops(ui, st);
+    // While a file is shown, one dropped on the window is shown in its place (not imported).
+    if matches!(st.route, Route::File(_)) {
+        let dropped = ui.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).find(|p| !p.as_os_str().is_empty()));
+        if let Some(path) = dropped {
+            st.open_path(path);
+        }
+    } else {
+        import::drops(ui, st);
+    }
+    main.response.rect
 }
 
 /// Nothing open: a hint, or a button to start.
@@ -240,6 +270,10 @@ fn home(ui: &mut Ui, st: &mut State) {
                 import::open(st, None);
             }
         }
+        ui.add_space(4.0);
+        if ui.button("Open a file…").on_hover_text("Read a PDF, document, spreadsheet or other file of this computer  ⌘O").clicked() {
+            files::pick_file(st);
+        }
     });
 }
 
@@ -254,6 +288,10 @@ fn shortcuts(ui: &mut Ui, st: &mut State) {
     // the first button in the sidebar instead.
     if matches!(st.route, Route::Page(_)) && st.editor.as_ref().is_some_and(|e| !e.selected.is_empty()) && ui.memory(|m| m.focused().is_none()) && ui.input(|i| i.key_pressed(Key::Tab)) {
         ui.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+    }
+    if ui.input_mut(|i| i.consume_key(cmd, Key::O)) {
+        files::pick_file(st);
+        return;
     }
     let (search, sidebar, new_page, back, fwd, zin, zout, zreset) = ui.input_mut(|i| {
         (
@@ -334,7 +372,7 @@ fn confirm_dialog(ui: &mut Ui, st: &mut State) {
     let Some(c) = &st.ui.confirm else { return };
     let p = st.palette;
     let mut decided: Option<bool> = None;
-    let modal = egui::Modal::new(egui::Id::unique("confirm")).show(ui.ctx(), |ui| {
+    let modal = egui::Modal::new(egui::Id::unique("confirm")).frame(widgets::dialog_frame(ui)).show(ui.ctx(), |ui| {
         ui.set_width(360.0);
         ui.label(egui::RichText::new(&c.title).font(crate::theme::bold(16.0)));
         ui.add_space(4.0);

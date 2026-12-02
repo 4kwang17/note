@@ -7,8 +7,6 @@
 # NOTE/.gallery/): kept empty in git, its notes ignored.
 /NOTE/*
 !/NOTE/.gitkeep
-# Programs Notes downloads to open attached files (PdfCraft, GridCraft, DeckCraft).
-/programs/
 # The voice server's Python, models and outputs (voice/README.md sets them up).
 /voice/.venv/
 /voice/models/

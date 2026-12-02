@@ -441,7 +441,7 @@ fn page_field(ui: &mut Ui, d: &mut EventDialog, choices: &[PageChoice], linked: 
     }
     egui::Popup::menu(&resp).close_behavior(PopupCloseBehavior::CloseOnClickOutside).width(rect.width().max(280.0)).show(|ui| {
         ui.set_min_width(rect.width().max(280.0) - 12.0);
-        let search = ui.add(TextEdit::singleline(&mut d.page_query).hint_text("Search pages…").desired_width(f32::INFINITY));
+        let search = ui.add(TextEdit::singleline(&mut d.page_query).hint_text("Search pages…").desired_width(f32::INFINITY).margin(crate::ui::widgets::FIELD_MARGIN));
         if opened {
             search.request_focus();
         }

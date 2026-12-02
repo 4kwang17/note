@@ -21,7 +21,10 @@ fn opens_the_vault_in_the_background() {
     let home = tempfile::tempdir().unwrap();
     let docs = tempfile::tempdir().unwrap();
     // SAFETY: the only test in this binary.
-    unsafe { std::env::set_var("NOTES_HOME", home.path()) };
+    unsafe {
+        std::env::set_var("NOTES_HOME", home.path());
+        std::env::set_var("NOTES_FILES_HOME", home.path().join("Home"));
+    }
     let vault = docs.path().join("Garden");
     std::fs::create_dir_all(&vault).unwrap();
     for i in 0..50 {
