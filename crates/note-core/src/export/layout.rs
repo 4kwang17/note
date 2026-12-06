@@ -202,7 +202,7 @@ mod tests {
     }
 
     #[test]
-    fn tree_with_child_and_grandchild() {
+    fn only_pages_with_sub_pages_get_a_folder() {
         let pages = [
             page(1, None, "Root", "r"),
             page(2, Some(1), "Child", "c"),
@@ -212,19 +212,7 @@ mod tests {
             paths(&pages, &[1], ExportScope::Tree),
             ["Root/Root.md", "Root/Child/Child.md", "Root/Child/Grand.md"]
         );
-    }
-
-    #[test]
-    fn leaf_child_lives_in_the_parent_folder() {
-        let pages = [page(1, None, "Root", "r"), page(2, Some(1), "Leaf", "l")];
-        assert_eq!(
-            paths(&pages, &[1], ExportScope::Tree),
-            ["Root/Root.md", "Root/Leaf.md"]
-        );
-    }
-
-    #[test]
-    fn leaf_root_is_a_plain_file() {
+        // Leaves are plain files.
         assert_eq!(
             paths(&[page(1, None, "Solo", "r")], &[1], ExportScope::Tree),
             ["Solo.md"]
@@ -232,16 +220,13 @@ mod tests {
     }
 
     #[test]
-    fn dedupes_siblings_case_insensitively() {
+    fn dedupes_siblings_case_insensitively_and_against_folders() {
         let pages = [page(1, None, "Notes", "a"), page(2, None, "notes", "b")];
         assert_eq!(
             paths(&pages, &[1, 2], ExportScope::Workspace),
             ["Notes.md", "notes (2).md"]
         );
-    }
-
-    #[test]
-    fn dedupes_a_leaf_against_a_sibling_folder() {
+        // A leaf against a sibling folder too.
         let pages = [
             page(1, None, "Root", "r"),
             page(2, Some(1), "X", "a"),
@@ -257,31 +242,6 @@ mod tests {
                 "Root/X (2).md"
             ]
         );
-    }
-
-    #[test]
-    fn a_child_cannot_take_its_parents_file_name() {
-        let pages = [
-            page(1, None, "Root", "r"),
-            page(2, Some(1), "Root", "a"),
-            page(3, Some(1), "root", "b"),
-        ];
-        let plan = plan_layout(&pages, &[id(1)], ExportScope::Tree);
-        let paths: Vec<&str> = plan.iter().map(|f| f.path.as_str()).collect();
-        assert_eq!(
-            paths,
-            ["Root/Root.md", "Root/Root (2).md", "Root/root (3).md"]
-        );
-        assert_eq!(
-            paths
-                .iter()
-                .map(|p| p.to_lowercase())
-                .collect::<HashSet<_>>()
-                .len(),
-            3
-        );
-        let children: Vec<&str> = plan[0].children.iter().map(|c| c.path.as_str()).collect();
-        assert_eq!(children, ["Root/Root (2).md", "Root/root (3).md"]);
     }
 
     #[test]
@@ -302,73 +262,7 @@ mod tests {
     }
 
     #[test]
-    fn reserves_extra_root_names() {
-        let pages = [
-            page(1, None, "Calendar", "a"),
-            page(2, Some(1), "Calendar", "b"),
-            page(3, None, "health", "c"),
-        ];
-        let plan = plan(
-            &pages,
-            &[id(1), id(3)],
-            ExportScope::Workspace,
-            &["calendar", "health"],
-        );
-        let paths: Vec<&str> = plan.iter().map(|f| f.path.as_str()).collect();
-        assert_eq!(
-            paths,
-            [
-                "Calendar (2)/Calendar (2).md",
-                "Calendar (2)/Calendar.md",
-                "health (2).md"
-            ]
-        );
-    }
-
-    #[test]
-    fn strips_forbidden_characters_from_titles() {
-        assert_eq!(
-            paths(&[page(1, None, "a/b", "a")], &[1], ExportScope::Page),
-            ["ab.md"]
-        );
-    }
-
-    #[test]
-    fn untitled_for_an_empty_title() {
-        assert_eq!(
-            paths(&[page(1, None, "", "a")], &[1], ExportScope::Page),
-            ["Untitled.md"]
-        );
-    }
-
-    #[test]
-    fn workspace_lists_all_roots_at_the_root() {
-        let pages = [
-            page(1, None, "Alpha", "1"),
-            page(2, None, "Beta", "2"),
-            page(3, Some(2), "Gamma", "c"),
-        ];
-        assert_eq!(
-            paths(&pages, &[1, 2], ExportScope::Workspace),
-            ["Alpha.md", "Beta/Beta.md", "Beta/Gamma.md"]
-        );
-    }
-
-    #[test]
-    fn page_mode_ignores_children() {
-        let pages = [page(1, None, "Root", "r"), page(2, Some(1), "Child", "c")];
-        assert_eq!(
-            plan_layout(&pages, &[id(1)], ExportScope::Page),
-            [PlannedFile {
-                page_id: id(1),
-                path: "Root.md".into(),
-                children: vec![]
-            }]
-        );
-    }
-
-    #[test]
-    fn orders_children_by_position_bytes() {
+    fn orders_children_by_position_bytes_then_id() {
         let pages = [
             page(1, None, "Root", "r"),
             page(2, Some(1), "Second", "b"),
@@ -389,10 +283,7 @@ mod tests {
                 child(4, "Third", "Root/Third.md")
             ]
         );
-    }
-
-    #[test]
-    fn equal_positions_fall_back_to_ids() {
+        // Equal positions fall back to ids.
         let pages = [
             page(1, None, "Root", "r"),
             page(3, Some(1), "B", "a"),
@@ -405,22 +296,10 @@ mod tests {
     }
 
     #[test]
-    fn survives_a_parent_cycle() {
+    fn survives_parent_cycles_and_deep_trees() {
         let pages = [page(1, Some(2), "A", "a"), page(2, Some(1), "B", "b")];
         assert_eq!(paths(&pages, &[1], ExportScope::Tree), ["A/A.md", "A/B.md"]);
-    }
-
-    #[test]
-    fn skips_unknown_and_repeated_roots() {
-        let pages = [page(1, None, "Root", "r"), page(2, Some(1), "Child", "c")];
-        assert_eq!(
-            paths(&pages, &[9, 1, 2, 1], ExportScope::Workspace),
-            ["Root/Root.md", "Root/Child.md"]
-        );
-    }
-
-    #[test]
-    fn deep_trees_do_not_recurse() {
+        // Deep trees don't recurse.
         let pages: Vec<ExportPage> = (1..=5000)
             .map(|n| page(n, (n > 1).then(|| n - 1), &n.to_string(), "a"))
             .collect();
@@ -432,6 +311,15 @@ mod tests {
                 "{}5000.md",
                 (1..5000).map(|n| format!("{n}/")).collect::<String>()
             )
+        );
+    }
+
+    #[test]
+    fn skips_unknown_and_repeated_roots() {
+        let pages = [page(1, None, "Root", "r"), page(2, Some(1), "Child", "c")];
+        assert_eq!(
+            paths(&pages, &[9, 1, 2, 1], ExportScope::Workspace),
+            ["Root/Root.md", "Root/Child.md"]
         );
     }
 

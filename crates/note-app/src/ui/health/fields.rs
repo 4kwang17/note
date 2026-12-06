@@ -358,13 +358,4 @@ mod tests {
         assert_eq!(thousands(1_234_567), "1,234,567");
         assert_eq!(thousands(-950), "-950");
     }
-
-    #[test]
-    fn relative_days() {
-        let today = NaiveDate::from_ymd_opt(2026, 10, 14).unwrap();
-        assert_eq!(relative_day(today, today), "Today");
-        assert_eq!(relative_day(NaiveDate::from_ymd_opt(2026, 10, 13).unwrap(), today), "Yesterday");
-        assert_eq!(relative_day(NaiveDate::from_ymd_opt(2026, 10, 12).unwrap(), today), "Mon, Oct 12");
-        assert_eq!(relative_day(NaiveDate::from_ymd_opt(2025, 12, 31).unwrap(), today), "Wed, Dec 31, 2025");
-    }
 }

@@ -25,9 +25,12 @@ use crate::rich::{Marks, RichText};
 
 /// The app's own files inside a vault.
 pub const META_DIR: &str = ".notes";
-/// Pages in the trash, as Obsidian keeps its own.
+/// Pages in the trash, as Obsidian keeps its own: each with its folder (sub-pages, files).
 pub const TRASH_DIR: &str = ".trash";
-/// Files uploaded in the app.
+/// Pages deleted from the trash: Notes never deletes a note's file itself, it goes here.
+pub const DELETED_DIR: &str = ".deleted";
+/// Files uploaded in the app land here; the vault writer then moves each into its page's
+/// folder (`Title/` beside `Title.md`).
 pub const ASSETS_DIR: &str = "assets";
 /// The health logs, as an export writes them.
 pub const HEALTH_DIR: &str = "Health";
@@ -256,7 +259,7 @@ pub struct PageMeta {
     /// The file is inside the page's folder (`Japan/Japan.md`) instead of beside it.
     #[serde(default, skip_serializing_if = "is_default")]
     pub inside: bool,
-    /// In the trash: the file is in `.trash/` as `base`'s name.
+    /// In the trash: `base` is under `.trash/`, the page's folder with it.
     #[serde(default, skip_serializing_if = "is_default")]
     pub trashed: bool,
     #[serde(default, skip_serializing_if = "is_default")]
@@ -351,11 +354,6 @@ pub fn pair<K: Eq + std::hash::Hash>(old: &[K], new: &[K]) -> Vec<Option<usize>>
     new.iter().map(|k| by_key.get_mut(k).and_then(VecDeque::pop_front)).collect()
 }
 
-/// Whether a body has nothing to write: empty paragraphs and sub-page blocks only (a
-/// folder's page).
-pub fn is_folder_only(blocks: &[Block]) -> bool {
-    blocks.iter().all(|b| (b.kind == BlockType::Paragraph && b.text.is_empty() && b.children.is_empty()) || b.kind == BlockType::Subpage)
-}
 
 #[cfg(test)]
 mod tests {
@@ -460,14 +458,8 @@ mod tests {
     }
 
     #[test]
-    fn hashes_and_folders() {
+    fn hashes() {
         assert_eq!(hash(b""), "cbf29ce484222325");
         assert_ne!(hash(b"a"), hash(b"b"));
-        let mut sub = Block::new(BlockType::Subpage);
-        sub.props.page = id(1).to_string();
-        assert!(is_folder_only(&[Block::new(BlockType::Paragraph), sub]));
-        let mut p = Block::new(BlockType::Paragraph);
-        p.text = RichText::plain("x");
-        assert!(!is_folder_only(&[p]));
     }
 }

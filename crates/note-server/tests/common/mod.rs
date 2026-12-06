@@ -584,12 +584,6 @@ impl Live {
         }
     }
 
-    /// Forgets messages received so far.
-    pub fn clear(&mut self) {
-        self.backlog.clear();
-        while self.rx.try_recv().is_ok() {}
-    }
-
     /// Subscribes with `doc`'s state vector and applies the reply to `doc`. Returns the
     /// access, or the reason the server denied it.
     pub async fn subscribe(&mut self, doc: &mut LiveDoc) -> Result<Access, String> {

@@ -14,7 +14,7 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp target/release/notes "$APP/Contents/MacOS/Notes"
 cp target/release/note-server "$OUT/note-server"
 
-# Icon: the app draws it; iconutil packs the sizes macOS wants.
+# Icon: the app scales its assets/icon.png; iconutil packs the sizes macOS wants.
 WORK=$(mktemp -d)
 target/release/notes --write-icon "$WORK/png"
 ICONSET="$WORK/Notes.iconset"

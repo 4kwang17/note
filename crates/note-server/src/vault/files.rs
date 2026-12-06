@@ -20,6 +20,25 @@ impl Seen {
     }
 }
 
+/// A file seen, as kept between runs: path, modified time (seconds and nanoseconds since
+/// 1970) and length.
+type SavedSeen<P> = (P, Option<(u64, u32)>, u64);
+
+/// Files seen, as kept between runs ([`SavedSeen`]).
+pub fn save_seen(seen: &HashMap<String, Seen>) -> Vec<u8> {
+    let rows: Vec<SavedSeen<&str>> = seen
+        .iter()
+        .map(|(path, s)| (path.as_str(), s.modified.and_then(|m| m.duration_since(SystemTime::UNIX_EPOCH).ok()).map(|d| (d.as_secs(), d.subsec_nanos())), s.len))
+        .collect();
+    serde_json::to_vec(&rows).unwrap_or_default()
+}
+
+/// What [`save_seen`] kept.
+pub fn load_seen(data: &[u8]) -> Option<HashMap<String, Seen>> {
+    let rows: Vec<SavedSeen<String>> = serde_json::from_slice(data).ok()?;
+    Some(rows.into_iter().map(|(path, m, len)| (path, Seen { modified: m.map(|(s, n)| SystemTime::UNIX_EPOCH + std::time::Duration::new(s, n)), len })).collect())
+}
+
 /// The vault's files by POSIX path relative to its root: everything but hidden files and
 /// folders (`.notes`, `.trash`, `.obsidian`…), which [`walk_meta`] reads instead (or, for the
 /// gallery's `.gallery`, the app itself).
@@ -122,6 +141,15 @@ pub fn free_path(root: &Path, rel: &str) -> String {
         _ => (rel, ""),
     };
     (2..).map(|n| format!("{stem} ({n}){ext}")).find(|p| !abs(root, p).exists()).unwrap_or_else(|| rel.to_owned())
+}
+
+/// `base`, or `base (2)`, `base (3)`… when its file or its folder is taken.
+pub fn free_base(root: &Path, base: &str) -> String {
+    let taken = |b: &str| abs(root, &format!("{b}.md")).exists() || abs(root, b).exists();
+    if !taken(base) {
+        return base.to_owned();
+    }
+    (2..).map(|n| format!("{base} ({n})")).find(|b| !taken(b)).unwrap_or_else(|| base.to_owned())
 }
 
 pub fn dir_of(path: &str) -> &str {

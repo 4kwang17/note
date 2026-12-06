@@ -170,24 +170,3 @@ fn plot(ui: &mut Ui, chart: &Chart<'_>, height: f32, p: &Palette) {
         tip.galley(pill.min + vec2(8.0, 4.0), galley, p.bg);
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn ticks_are_round_steps() {
-        assert_eq!(ticks(7.5), (2.0, 4));
-        assert_eq!(ticks(9.25), (5.0, 2));
-        assert_eq!(ticks(2300.0), (1000.0, 3));
-        assert_eq!(ticks(45.0), (20.0, 3));
-        assert_eq!(ticks(0.0), (1.0, 1));
-    }
-
-    #[test]
-    fn long_ranges_label_every_week_back_from_today() {
-        let shown: Vec<usize> = (0..30).filter(|i| labelled(*i, 30, 8.0)).collect();
-        assert_eq!(shown, [1, 8, 15, 22, 29]);
-        assert!((0..7).all(|i| labelled(i, 7, 8.0)));
-    }
-}

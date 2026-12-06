@@ -253,6 +253,34 @@ pub fn keys_between(a: Option<&str>, b: Option<&str>, n: usize) -> Vec<String> {
     out
 }
 
+/// How pages sort by name where nothing else orders them (a vault's files): numbers first, by
+/// value ("2" before "10"), then Latin letters A–Z ignoring case, then Hangul, then Japanese
+/// (kana, and Han), then other scripts; punctuation and spaces before all of them.
+pub fn name_order(name: &str) -> Vec<(u8, usize, String)> {
+    let mut out = Vec::new();
+    let mut chars = name.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c.is_ascii_digit() {
+            let mut run = String::from(c);
+            while let Some(d) = chars.next_if(char::is_ascii_digit) {
+                run.push(d);
+            }
+            let digits = run.trim_start_matches('0');
+            out.push((1, digits.len(), digits.to_owned()));
+            continue;
+        }
+        let class = match c as u32 {
+            _ if c.is_alphabetic() && (c as u32) < 0x0250 => 2,
+            0x1100..=0x11FF | 0x3130..=0x318F | 0xA960..=0xA97F | 0xAC00..=0xD7AF | 0xD7B0..=0xD7FF => 3,
+            0x3040..=0x30FF | 0x31F0..=0x31FF | 0xFF66..=0xFF9F | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF => 4,
+            _ if c.is_alphanumeric() => 5,
+            _ => 0,
+        };
+        out.push((class, 0, c.to_lowercase().collect()));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -321,5 +349,12 @@ mod tests {
         let many = keys_between(Some("a0"), Some("a1"), 50);
         assert!(many.windows(2).all(|w| w[0] < w[1]));
         assert!(many.first().unwrap().as_str() > "a0" && many.last().unwrap().as_str() < "a1");
+    }
+
+    #[test]
+    fn names_sort_numbers_latin_hangul_japanese() {
+        let mut names = vec!["日本語", "가챠게임", "Zeta", "10 Ten", "alpha", "2 Two", "ひらがな", "Beta", "치지직", "(note)"];
+        names.sort_by_key(|n| name_order(n));
+        assert_eq!(names, ["(note)", "2 Two", "10 Ten", "alpha", "Beta", "Zeta", "가챠게임", "치지직", "ひらがな", "日本語"]);
     }
 }

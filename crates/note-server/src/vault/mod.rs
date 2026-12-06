@@ -148,19 +148,43 @@ pub(crate) fn load_rows(conn: &rusqlite::Connection, workspace: Id) -> ApiResult
     Ok(rows)
 }
 
-/// A page's blocks as they are now (from memory while it is open).
-pub(crate) async fn page_blocks(st: &AppState, page: Id) -> Vec<note_core::doc::Block> {
-    use yrs::Transact;
-    let state = st.docs.read_state(st, page).await.ok().flatten();
-    let doc = crate::docs::doc_from_state(state.as_deref());
-    note_core::doc::BlockDoc::new(&doc).read(&doc.transact()).blocks
-}
-
 /// `GET /api/vault/page?path=Trips/Japan.md`: the page whose file that is, or `null` (not a page's
 /// file, or not read yet). For the app's file tree, which opens a vault's Markdown files as their
 /// pages.
 pub fn routes() -> axum::Router<AppState> {
     axum::Router::new().route("/api/vault/page", axum::routing::get(page_at))
+}
+
+/// Where a new upload to `page` goes, relative to [`crate::config::Config::assets_dir`]. In a
+/// vault, the page's folder (`Title/` beside `Title.md`) under the file's own name, kept for
+/// it (` (2)` when taken); until the page has a place, or for a note (`.md` would read as a
+/// sub-page), `assets/`, from where the writer moves it. Elsewhere, the page's folder in the
+/// data directory.
+pub async fn upload_path(st: &AppState, workspace: Id, page: Id, id: Id, name: &str) -> String {
+    let name = note_core::export::safe_name(name);
+    let staged = format!("{}/{id}-{name}", st.config.upload_folder(workspace, page));
+    let Some(vault) = st.vault.clone() else { return staged };
+    if name.to_lowercase().ends_with(".md") {
+        return staged;
+    }
+    let Some(base) = vault.synced.lock().await.pages.get(&page).filter(|m| !m.trashed && !m.base.is_empty()).map(|m| m.base.clone()) else { return staged };
+    let root = vault.root.clone();
+    let fallback = format!("{}/{id}-{name}", note_core::vault::ASSETS_DIR);
+    tokio::task::spawn_blocking(move || {
+        let _ = std::fs::create_dir_all(files::abs(&root, &base));
+        for _ in 0..100 {
+            let rel = files::free_path(&root, &format!("{base}/{name}"));
+            // Made empty here, so an upload of the same name meanwhile takes another.
+            match std::fs::OpenOptions::new().write(true).create_new(true).open(files::abs(&root, &rel)) {
+                Ok(_) => return rel,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(_) => break,
+            }
+        }
+        staged
+    })
+    .await
+    .unwrap_or(fallback)
 }
 
 #[derive(serde::Deserialize)]
@@ -233,21 +257,94 @@ pub async fn open(st: &AppState) -> anyhow::Result<()> {
     // and read in the background; a new cache is filled first, so the app doesn't open empty.
     if !known {
         first_read(st, &vault, &mut *vault.synced.lock().await).await?;
+        st.db.checkpoint().await;
+        release_memory();
     }
     Ok(())
 }
 
+/// Gives what a reading or writing freed back to the system. Its work runs on every core,
+/// and glibc keeps freed memory in each thread's arena: a vault of 3,000 notes held a
+/// gigabyte after a few large changes, of which 300 MB were in use.
+fn release_memory() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: only asks the allocator to hand back free pages.
+    unsafe {
+        libc::malloc_trim(0);
+    }
+}
+
 /// The first read: the whole vault into the cache, and back to the files what the cache
-/// holds that the vault doesn't. Nothing is read or written before it (every page would look
-/// new); done once, and true when it was done now.
+/// holds that the vault doesn't, unless the last run stopped cleanly ([`resume`]). Nothing is
+/// read or written before it (every page would look new); done once, and true when it was
+/// done now.
 async fn first_read(st: &AppState, vault: &Vault, s: &mut Synced) -> anyhow::Result<bool> {
     if s.read {
         return Ok(false);
+    }
+    if resume(st, vault, s).await? {
+        s.read = true;
+        return Ok(true);
     }
     ingest::ingest(st, vault, s, true).await?;
     write::write(st, vault, s, Dirty::everything(), true).await?;
     s.read = true;
     Ok(true)
+}
+
+/// The files seen when the sync last stopped cleanly, in `vault_state`.
+const SEEN_KEY: &str = "seen";
+
+/// Picks up where a clean stop left off instead of reading the whole vault: the files as they
+/// were then (taken out of the cache, so a crash from here on leaves nothing and the next start
+/// reads everything), the sidecars of files unchanged since, then a reading of only what
+/// changed meanwhile. False when there is nothing to pick up.
+async fn resume(st: &AppState, vault: &Vault, s: &mut Synced) -> anyhow::Result<bool> {
+    let saved: Option<Vec<u8>> = st
+        .db
+        .write(|tx| {
+            let saved = optional(tx.query_row("SELECT value FROM vault_state WHERE key = ?", [SEEN_KEY], |r| r.get(0)))?;
+            tx.execute("DELETE FROM vault_state WHERE key = ?", [SEEN_KEY])?;
+            Ok(saved)
+        })
+        .await?;
+    let Some(seen) = saved.as_deref().and_then(files::load_seen) else { return Ok(false) };
+    let root = vault.root.clone();
+    let (pages, seen) = tokio::task::spawn_blocking(move || -> std::io::Result<_> {
+        use rayon::prelude::*;
+        // Sidecars changed meanwhile aren't taken: the reading below takes them as another
+        // device's.
+        let metas = files::walk_meta(&root)?;
+        let prefix = format!("{}/pages/", note_core::vault::META_DIR);
+        let pages: Vec<PageMeta> = metas.par_iter().filter(|(path, now)| path.starts_with(&prefix) && seen.get(*path) == Some(now)).filter_map(|(path, _)| ingest::read_json(&root, path)).collect();
+        Ok((pages, seen))
+    })
+    .await??;
+    let unchanged = |path: &str| std::fs::metadata(files::abs(&vault.root, path)).ok().map(|m| Seen::of(&m)).is_some_and(|now| seen.get(path) == Some(&now));
+    if unchanged(note_core::vault::CALENDAR_META) {
+        s.calendar = ingest::read_json(&vault.root, note_core::vault::CALENDAR_META).unwrap_or_default();
+    }
+    if unchanged(note_core::vault::HEALTH_META) {
+        s.health = ingest::read_json(&vault.root, note_core::vault::HEALTH_META).unwrap_or_default();
+    }
+    if unchanged(note_core::vault::FOODS_META) {
+        s.foods = ingest::read_json(&vault.root, note_core::vault::FOODS_META).unwrap_or_default();
+    }
+    if unchanged(note_core::vault::VAULT_META) {
+        s.meta = ingest::read_json(&vault.root, note_core::vault::VAULT_META).unwrap_or_default();
+    }
+    s.pages = pages.into_iter().map(|m| (m.id, m)).collect();
+    s.seen = seen;
+    ingest::ingest(st, vault, s, false).await?;
+    Ok(true)
+}
+
+/// Keeps the files as seen at a clean stop, for [`resume`].
+async fn save_seen(st: &AppState, s: &Synced) {
+    let data = files::save_seen(&s.seen);
+    if let Err(e) = st.db.write(move |tx| Ok(tx.execute("INSERT OR REPLACE INTO vault_state (key, value) VALUES (?, ?)", params![SEEN_KEY, data])?)).await {
+        tracing::warn!("couldn't keep the vault's files seen: {}", e.message);
+    }
 }
 
 /// A session for the vault's owner, for the app that runs this server.
@@ -292,14 +389,23 @@ pub fn spawn(st: AppState, mut stop: tokio::sync::oneshot::Receiver<()>) -> Opti
         if let Err(e) = first_read(&st, &vault, &mut *vault.synced.lock().await).await {
             tracing::warn!("reading the vault failed: {e}");
         }
+        st.db.checkpoint().await;
+        release_memory();
+        // Files changed elsewhere that weren't read when stopping.
+        let mut unread = false;
         loop {
+            // Stopping comes first: a reading under way finishes, but none starts after it.
             let read = tokio::select! {
+                biased;
+                _ = &mut stop => break,
                 _ = vault.wake.notified() => false,
                 Some(()) = changes.recv() => true,
                 _ = poll.tick() => true,
-                _ = &mut stop => break,
             };
-            tokio::time::sleep(SETTLE).await;
+            if tokio::time::timeout(SETTLE, &mut stop).await.is_ok() {
+                unread = read;
+                break;
+            }
             // Our own writes are noticed too; reading finds them unchanged.
             let read = read || changes.try_recv().is_ok();
             while changes.try_recv().is_ok() {}
@@ -322,20 +428,36 @@ pub fn spawn(st: AppState, mut stop: tokio::sync::oneshot::Receiver<()>) -> Opti
             {
                 tracing::warn!("writing the vault failed: {e}");
             }
+            drop(synced);
+            st.db.checkpoint().await;
+            release_memory();
         }
         let mut synced = vault.synced.lock().await;
         // Closed before the first read was done: read it now only if there is something to write.
         if !synced.read && !vault.dirty.lock().expect("vault").any() {
             return;
         }
-        if let Err(e) = first_read(&st, &vault, &mut synced).await {
-            tracing::warn!("reading the vault failed: {e}");
-            return;
+        match first_read(&st, &vault, &mut synced).await {
+            // Changes from elsewhere are read now only when there is something to write, which
+            // could go over them; otherwise the next start reads them.
+            Ok(false) if (unread || changes.try_recv().is_ok()) && vault.dirty.lock().expect("vault").any() => {
+                if let Err(e) = ingest::ingest(&st, &vault, &mut synced, false).await {
+                    tracing::warn!("reading the vault failed: {e}");
+                }
+            }
+            Ok(_) => {}
+            Err(e) => {
+                tracing::warn!("reading the vault failed: {e}");
+                return;
+            }
         }
         let dirty = vault.take_dirty();
-        if let Err(e) = write::write(&st, &vault, &mut synced, dirty, false).await {
-            tracing::warn!("writing the vault failed: {e}");
+        match write::write(&st, &vault, &mut synced, dirty, false).await {
+            // In step with the files: the next start reads only what changes until then.
+            Ok(()) => save_seen(&st, &synced).await,
+            Err(e) => tracing::warn!("writing the vault failed: {e}"),
         }
+        st.db.checkpoint().await;
     }))
 }
 
@@ -350,5 +472,6 @@ pub async fn sync_now(st: &AppState) -> anyhow::Result<()> {
     }
     let dirty = vault.take_dirty();
     write::write(st, &vault, &mut synced, dirty, false).await?;
+    release_memory();
     Ok(())
 }

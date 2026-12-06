@@ -1,8 +1,9 @@
 //! What the app remembers between runs: which server, the session, and UI preferences.
-//! Stored as JSON in the platform's config directory (or `$NOTES_HOME`).
+//! Stored as JSON in [`home`].
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use note_core::api::Id;
 use serde::{Deserialize, Serialize};
@@ -21,6 +22,16 @@ pub enum ServerChoice {
     Remote { url: String },
     /// A folder of Markdown files (a vault), kept by a server built into the app.
     Vault { path: String },
+    /// A page someone hosts on their Wi-Fi, joined as a guest: `url` is their computer's
+    /// address, `title` the page's, `host` who hosts it, `back` the vault to return to on
+    /// leaving.
+    Guest {
+        url: String,
+        title: String,
+        #[serde(default)]
+        host: String,
+        back: Option<String>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -99,12 +110,55 @@ impl Default for Prefs {
     }
 }
 
-/// Where the app keeps its files.
+/// Where the app keeps its own files (prefs, vault caches, saved audio, working copies):
+/// `home/` in the Notes folder, beside `NOTE/` and `voice/`, so every copy of Notes keeps them in
+/// the same place. `NOTES_HOME` names another folder. Until [`move_old_home`] has moved them
+/// there, the platform's data directory where they used to be; a Notes folder that can't be
+/// written to keeps that.
 pub fn home() -> PathBuf {
     if let Ok(dir) = std::env::var("NOTES_HOME") {
         return PathBuf::from(dir);
     }
+    static HOME: OnceLock<PathBuf> = OnceLock::new();
+    HOME.get_or_init(|| choose_home(&local_home(), &platform_home())).clone()
+}
+
+/// `home/` in the Notes folder.
+fn local_home() -> PathBuf {
+    crate::open_with::notes_dir().join("home")
+}
+
+/// Where Notes kept its files before (`~/.local/share/notes` on Linux).
+fn platform_home() -> PathBuf {
     directories::ProjectDirs::from("app", "Notes", "Notes").map(|d| d.data_dir().to_path_buf()).unwrap_or_else(|| PathBuf::from(".notes"))
+}
+
+/// `local` once the files are there, or when there are none to move and it can be made.
+fn choose_home(local: &Path, platform: &Path) -> PathBuf {
+    if local.is_dir() || (!platform.is_dir() && std::fs::create_dir_all(local).is_ok()) { local.to_path_buf() } else { platform.to_path_buf() }
+}
+
+/// Moves the app's files from where Notes kept them before into `home/` in the Notes folder,
+/// once (when that isn't there yet): a rename, so nothing is copied and nothing is lost if it
+/// can't be done (they're used where they are). Called at start, before [`home`].
+pub fn move_old_home() {
+    if std::env::var_os("NOTES_HOME").is_some() {
+        return;
+    }
+    let (local, platform) = (local_home(), platform_home());
+    if let Err(e) = move_home(&platform, &local) {
+        eprintln!("Notes couldn't move {} to {}: {e}", platform.display(), local.display());
+    }
+}
+
+fn move_home(platform: &Path, local: &Path) -> std::io::Result<()> {
+    if local.exists() || !platform.is_dir() {
+        return Ok(());
+    }
+    if let Some(parent) = local.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::rename(platform, local)
 }
 
 /// Data of the built-in server.
@@ -156,5 +210,31 @@ impl Prefs {
             }
             let _ = std::fs::rename(&tmp, &path);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_old_home_moves_into_the_notes_folder_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let (platform, local) = (dir.path().join("share/notes"), dir.path().join("note/home"));
+        // Nothing anywhere yet: the Notes folder's, made.
+        assert_eq!(choose_home(&local, &platform), local);
+        std::fs::remove_dir(&local).unwrap();
+        // Files where Notes kept them before: used there until moved, then moved whole.
+        std::fs::create_dir_all(platform.join("vaults")).unwrap();
+        std::fs::write(platform.join("prefs.json"), "{}").unwrap();
+        assert_eq!(choose_home(&local, &platform), platform);
+        move_home(&platform, &local).unwrap();
+        assert!(local.join("prefs.json").is_file() && local.join("vaults").is_dir() && !platform.exists());
+        assert_eq!(choose_home(&local, &platform), local);
+        // Never over files already there.
+        std::fs::create_dir_all(&platform).unwrap();
+        std::fs::write(platform.join("prefs.json"), "old").unwrap();
+        move_home(&platform, &local).unwrap();
+        assert_eq!(std::fs::read_to_string(local.join("prefs.json")).unwrap(), "{}");
     }
 }

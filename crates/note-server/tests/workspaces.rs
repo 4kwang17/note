@@ -83,6 +83,7 @@ async fn owners_create_rename_and_delete_workspaces() {
     // Only owners delete.
     let page = owner.create_page(team.id, None, "Plans").await.id;
     let file = owner.upload(page, "notes.txt", "text/plain", b"hello").await.unwrap();
+    write_body(&server, &owner, page, &["the launch code is 1234"]).await;
     expect_status(editor.api.delete::<()>(&format!("/api/workspaces/{}", team.id)).await, StatusCode::FORBIDDEN);
     expect_status(outsider.api.delete::<()>(&format!("/api/workspaces/{}", team.id)).await, StatusCode::NOT_FOUND);
 
@@ -94,6 +95,10 @@ async fn owners_create_rename_and_delete_workspaces() {
     }
     expect_status(owner.detail(page).await, StatusCode::NOT_FOUND);
     expect_status(owner.api.download(&format!("/api/assets/{}", file.id)).await, StatusCode::NOT_FOUND);
+    for table in ["pages WHERE id", "page_docs WHERE page_id", "page_search WHERE page_id"] {
+        let rows: i64 = server.sql_value(&format!("SELECT count(*) FROM {table} = ?"), [page.to_string()]);
+        assert_eq!(rows, 0, "{table}: the deleted workspace's text is still stored");
+    }
     assert!(!server.path(&format!("assets/{}", team.id)).join(page.to_string()).read_dir().is_ok_and(|mut d| d.next().is_some()));
     // The personal workspace is untouched.
     assert_eq!(workspaces(&owner).await.len(), 1);
@@ -217,20 +222,35 @@ async fn owners_invite_by_link() {
     assert!(message.contains("already used"), "{message}");
     expect_status(accept(&late, "no-such-token").await, StatusCode::NOT_FOUND);
     assert_eq!(role_in(&server, ws, &late).await, None);
+    // Even when two people race for it.
+    let (a, b) = (server.signup("a@example.com").await, server.signup("b@example.com").await);
+    let inv = invite(&owner, ws, Role::Editor, None).await.unwrap();
+    let (ra, rb) = tokio::join!(accept(&a, &inv.token), accept(&b, &inv.token));
+    assert_eq!([ra.is_ok(), rb.is_ok()].iter().filter(|ok| **ok).count(), 1, "{ra:?} {rb:?}");
+    assert_eq!([role_in(&server, ws, &a).await, role_in(&server, ws, &b).await].iter().filter(|r| r.is_some()).count(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn revoked_expired_and_email_locked_invites_are_refused() {
+async fn revoked_expired_and_email_locked_invites_are_refused_and_accepting_only_upgrades() {
     let server = Server::start().await;
     let owner = server.signup("owner@example.com").await;
     let joiner = server.signup("joiner@example.com").await;
+    let co_owner = server.signup("coowner@example.com").await;
     let ws = owner.ws;
+    server.add_member(&owner, ws, &co_owner, Role::Owner).await;
+    let mut co_live = server.live(&co_owner).await;
+    let topic = Topic::Invites { workspace: ws };
 
     let revoked = invite(&owner, ws, Role::Editor, None).await.unwrap();
+    // Every owner hears of invites made and revoked.
+    co_live.invalidated(topic.clone()).await;
     let joiner_ws = joiner.ws;
     // Revoking needs the owner of that workspace.
     expect_status(joiner.api.delete::<()>(&format!("/api/workspaces/{ws}/invites/{}", revoked.id)).await, StatusCode::NOT_FOUND);
     let _: () = owner.api.delete(&format!("/api/workspaces/{ws}/invites/{}", revoked.id)).await.unwrap();
+    co_live.invalidated(topic).await;
+    let listed: Vec<Invite> = co_owner.api.get(&format!("/api/workspaces/{ws}/invites")).await.unwrap();
+    assert!(listed.iter().any(|i| i.id == revoked.id && i.revoked_at.is_some()));
     assert_eq!(preview(&server, &revoked.token).await.unwrap().status, InviteStatus::Revoked);
     assert!(expect_status(accept(&joiner, &revoked.token).await, StatusCode::BAD_REQUEST).contains("revoked"));
 
@@ -252,24 +272,14 @@ async fn revoked_expired_and_email_locked_invites_are_refused() {
     assert_eq!(mixed.email.as_deref(), Some("joiner@example.com"));
     accept(&joiner, &mixed.token).await.unwrap();
     assert_eq!(role_in(&server, ws, &joiner).await, Some(Role::Viewer));
-}
 
-#[tokio::test(flavor = "multi_thread")]
-async fn accepting_an_invite_only_ever_upgrades() {
-    let server = Server::start().await;
-    let owner = server.signup("owner@example.com").await;
-    let member = server.signup("member@example.com").await;
-    let ws = owner.ws;
-    server.add_member(&owner, ws, &member, Role::Viewer).await;
-
+    // Accepting another invite only ever upgrades.
     let up = invite(&owner, ws, Role::Editor, None).await.unwrap();
-    assert_eq!(accept(&member, &up.token).await.unwrap().role, Role::Editor);
-    assert_eq!(role_in(&server, ws, &member).await, Some(Role::Editor));
-
+    assert_eq!(accept(&joiner, &up.token).await.unwrap().role, Role::Editor);
+    assert_eq!(role_in(&server, ws, &joiner).await, Some(Role::Editor));
     let down = invite(&owner, ws, Role::Viewer, None).await.unwrap();
-    assert_eq!(accept(&member, &down.token).await.unwrap().role, Role::Editor);
-    assert_eq!(role_in(&server, ws, &member).await, Some(Role::Editor));
-
+    assert_eq!(accept(&joiner, &down.token).await.unwrap().role, Role::Editor);
+    assert_eq!(role_in(&server, ws, &joiner).await, Some(Role::Editor));
     let own = invite(&owner, ws, Role::Viewer, None).await.unwrap();
     let ws_back = accept(&owner, &own.token).await.unwrap();
     assert_eq!((ws_back.id, ws_back.role), (ws, Role::Owner));
@@ -314,49 +324,3 @@ async fn non_members_get_404_from_every_workspace_endpoint() {
     assert!(hits.is_empty());
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn deleting_a_workspace_deletes_its_content() {
-    let server = Server::start().await;
-    let owner = server.signup("owner@example.com").await;
-    let team = owner.workspace("Team").await;
-    let page = owner.create_page(team, None, "Secret plans").await.id;
-    write_body(&server, &owner, page, &["the launch code is 1234"]).await;
-    let count = |sql: &str| -> i64 { server.sql_value(sql, [page.to_string()]) };
-    assert_eq!(count("SELECT count(*) FROM page_search WHERE page_id = ?"), 1);
-
-    let _: () = owner.api.delete(&format!("/api/workspaces/{team}")).await.unwrap();
-    for table in ["pages WHERE id", "page_docs WHERE page_id", "page_search WHERE page_id"] {
-        assert_eq!(count(&format!("SELECT count(*) FROM {table} = ?")), 0, "{table}: the deleted workspace's text is still stored");
-    }
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn an_invite_link_is_used_once_even_when_two_people_race_for_it() {
-    let server = Server::start().await;
-    let owner = server.signup("owner@example.com").await;
-    let a = server.signup("a@example.com").await;
-    let b = server.signup("b@example.com").await;
-    let inv = invite(&owner, owner.ws, Role::Editor, None).await.unwrap();
-    let (ra, rb) = tokio::join!(accept(&a, &inv.token), accept(&b, &inv.token));
-    assert_eq!([ra.is_ok(), rb.is_ok()].iter().filter(|ok| **ok).count(), 1, "{ra:?} {rb:?}");
-    let members: Vec<Member> = owner.api.get(&format!("/api/workspaces/{}/members", owner.ws)).await.unwrap();
-    assert_eq!(members.len(), 2);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn invite_changes_reach_every_owner() {
-    let server = Server::start().await;
-    let owner = server.signup("owner@example.com").await;
-    let co_owner = server.signup("coowner@example.com").await;
-    let ws = owner.ws;
-    server.add_member(&owner, ws, &co_owner, Role::Owner).await;
-    let mut live = server.live(&co_owner).await;
-    let topic = Topic::Invites { workspace: ws };
-
-    let inv = invite(&owner, ws, Role::Viewer, None).await.unwrap();
-    live.invalidated(topic.clone()).await;
-    let _: () = owner.api.delete(&format!("/api/workspaces/{ws}/invites/{}", inv.id)).await.unwrap();
-    live.invalidated(topic).await;
-    let listed: Vec<Invite> = co_owner.api.get(&format!("/api/workspaces/{ws}/invites")).await.unwrap();
-    assert!(listed.iter().any(|i| i.id == inv.id && i.revoked_at.is_some()));
-}

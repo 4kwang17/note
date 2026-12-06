@@ -103,6 +103,10 @@ fn wait(h: &mut Harness<'_, NotesApp>, what: &str, cond: impl Fn(&State) -> bool
 fn reading_text(st: &State) -> Option<String> {
     let ed = st.editor.as_ref()?;
     let (block, range) = ed.reading.clone()?;
+    // The title is read with no block.
+    if block.is_empty() {
+        return Some(st.pages[&ed.page_id].title.chars().take(range?.end).collect());
+    }
     let row = ed.rows.iter().find(|r| r.block.id == block)?;
     Some(match range {
         Some(r) => row.block.text.slice(r).as_str().to_owned(),
@@ -159,6 +163,9 @@ fn reading_aloud_and_dictation() {
     let mut h = Harness::builder().with_size([1200.0, 760.0]).with_theme(egui::Theme::Light).build_eframe(|cc| NotesApp::new(cc));
     h.state_mut().state.open_vault(docs.path().join("Study")).expect("vault");
     wait(&mut h, "the page", |st| st.editor.as_ref().is_some_and(|e| e.synced));
+    // Untitled, so reading from the top starts in the body (the title is read further down).
+    let page = h.state().state.editor.as_ref().unwrap().page_id;
+    h.state_mut().state.set_title(page, String::new());
     set_blocks(&mut h.state_mut().state, &[
         NewBlock::new(BlockType::Heading).with_props(BlockProps::heading(2)).with_text(RichText::plain("Process states")),
         NewBlock::paragraph(RichText::plain(PARAGRAPH)),
@@ -403,11 +410,18 @@ fn reading_aloud_and_dictation() {
     assert_eq!(play_to_end(&mut h), mixed);
     assert!(tts().is_empty());
 
+    // From the top (no caret), the title is read first.
     set_blocks(&mut h.state_mut().state, &[NewBlock::paragraph(RichText::plain("Good evening.")), NewBlock::paragraph(RichText::plain(mixed[0]))]);
+    h.state_mut().state.set_title(page, "Library hours".into());
     h.run_steps(4);
     voice::read_page(&mut h.state_mut().state);
-    assert_eq!(play_to_end(&mut h), ["Good evening.", mixed[0]]);
-    assert_eq!(texts(), ["Good evening."]);
+    h.state_mut().state.voice.toggle_pause();
+    h.run_steps(3);
+    shot(&mut h, "voice-09-title-reading");
+    h.state_mut().state.voice.toggle_pause();
+    assert_eq!(play_to_end(&mut h), ["Library hours", "Good evening.", mixed[0]]);
+    assert_eq!(texts(), ["Library hours.", "Good evening."]);
+    h.state_mut().state.set_title(page, String::new());
 
     seen.lock().unwrap().clear();
     set_blocks(&mut h.state_mut().state, &[NewBlock::paragraph(RichText::plain("图书馆九点开门。"))]);

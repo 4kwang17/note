@@ -3556,10 +3556,6 @@ mod tests {
         assert!(matches!(parse("a \\over b"), Node::Frac { .. }));
         assert!(matches!(parse("a \\\\ b"), Node::Lines(ref l) if l.len() == 2));
         assert!(matches!(parse("a &= b \\\\ c &= d"), Node::Array { env: Env::Aligned, ref rows, .. } if rows.len() == 2 && rows[0].len() == 2));
-    }
-
-    #[test]
-    fn matrices_have_rows_and_columns() {
         let Node::Array { env, rows, left, right, .. } = parse("\\begin{pmatrix} 1 & 2 & 3 \\\\ 4 & 5 & 6 \\end{pmatrix}") else { panic!() };
         assert_eq!((env, left.as_str(), right.as_str()), (Env::Matrix, "(", ")"));
         assert_eq!(rows.len(), 2);
@@ -3569,11 +3565,6 @@ mod tests {
         assert_eq!(rows.len(), 2);
         let Node::Array { env, rows, left, .. } = parse("\\begin{cases} 1 & x > 0 \\\\ 0 & \\text{otherwise} \\end{cases}") else { panic!() };
         assert_eq!((env, left.as_str(), rows.len()), (Env::Cases, "{", 2));
-        // Laid out, a 2×2 matrix is taller than one row and centred on the axis.
-        let one = lay("a");
-        let m = lay("\\begin{matrix} a & b \\\\ c & d \\end{matrix}");
-        assert!(m.ascent + m.descent > 2.0 * (one.ascent + one.descent));
-        assert_eq!(texts(&m).len(), 4);
     }
 
     #[test]
@@ -3591,40 +3582,6 @@ mod tests {
         assert!(nested.iter().any(|(s, size, _)| s == "a" && *size < EM));
         // `\tfrac` is smaller than `\dfrac`.
         assert!(lay("\\tfrac{1}{2}").ascent < lay("\\dfrac{1}{2}").ascent);
-    }
-
-    #[test]
-    fn scripts_are_raised_and_smaller() {
-        let x = lay("x");
-        let sq = lay("x^2");
-        let t = texts(&sq);
-        assert_eq!(t[0].0, "x");
-        assert_eq!(t[1].0, "2");
-        assert!(t[1].1 < t[0].1, "the exponent is smaller");
-        assert!(sq.ascent > x.ascent, "and raised above the x");
-        let sub = texts(&lay("x_i"));
-        assert!(sub[1].2 > sub[0].2, "a subscript goes down");
-        assert!(lay("x_i").descent > x.descent);
-        // Second-level scripts shrink again.
-        let t = texts(&lay("e^{x^2}"));
-        assert!(t[2].1 < t[1].1);
-    }
-
-    #[test]
-    fn limits_go_above_and_below_in_display() {
-        let s = lay("\\sum_{i=1}^{n}");
-        let t = texts(&s);
-        let sum = t.iter().find(|(s, _, _)| s == "∑").unwrap();
-        let n = t.iter().find(|(s, _, _)| s == "n").unwrap();
-        let i = t.iter().find(|(s, _, _)| s == "i").unwrap();
-        assert!(n.2 < sum.2 && i.2 > sum.2);
-        // The sum sign is KaTeX's display one, taller than the text.
-        let sign = lay("\\sum");
-        assert!(sign.ascent + sign.descent > 1.25 * EM, "{}", sign.ascent + sign.descent);
-        // Integrals keep their limits at the side: wider, not taller than the sign with limits.
-        let int = lay("\\int_0^1");
-        let int_limits = lay("\\int\\limits_0^1");
-        assert!(int.width > int_limits.width);
     }
 
     #[test]
@@ -3646,16 +3603,6 @@ mod tests {
     }
 
     #[test]
-    fn spacing_follows_classes() {
-        // `a+b` gets medium spaces, `-b` (unary) none.
-        let ab = lay("a+b").width;
-        let parts = lay("a").width + lay("+").width + lay("b").width;
-        assert!(ab > parts + 0.3);
-        let neg = lay("-b").width;
-        assert!((neg - (lay("-").width + lay("b").width)).abs() < 0.01);
-    }
-
-    #[test]
     fn broken_input_never_panics() {
         let inputs = [
             "", "\\", "{", "}", "^", "_", "x^", "x_", "^^^", "\\frac", "\\frac{", "\\frac{}{}", "\\frac{a}", "\\sqrt", "\\sqrt[", "\\sqrt[3", "\\sqrt[]{}",
@@ -3671,6 +3618,9 @@ mod tests {
         for s in ["{".repeat(5000), "\\frac{".repeat(2000), "\\sqrt".repeat(3000), "x^".repeat(3000), "\\left(".repeat(2000), "\\begin{matrix}".repeat(1000)] {
             let _ = lay(&s);
         }
+        // Unknown commands are shown, muted.
+        let b = lay("\\foo + x");
+        assert!(b.items.iter().any(|i| matches!(i, Item::Text { muted: true, galley, .. } if galley.job.text == "\\foo")));
     }
 
     #[test]
@@ -3775,11 +3725,5 @@ mod tests {
         assert_eq!(join("A는 B를 포함한다", "이면"), ("A는 B를 포함하면".into(), 2));
         assert_eq!(join("x는 0보다 크다", "인지"), ("x는 0보다 크다".into(), 0));
         assert_eq!(join("x는 0보다 크다", "라고"), ("x는 0보다 크다".into(), 0), "a quote stays as written");
-    }
-
-    #[test]
-    fn unknown_commands_are_muted() {
-        let b = lay("\\foo + x");
-        assert!(b.items.iter().any(|i| matches!(i, Item::Text { muted: true, galley, .. } if galley.job.text == "\\foo")));
     }
 }

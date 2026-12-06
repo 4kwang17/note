@@ -16,6 +16,7 @@ pub mod embedded;
 pub mod error;
 pub mod export_api;
 pub mod health;
+pub mod hosted;
 pub mod hub;
 pub mod import_api;
 pub mod landing;
@@ -67,6 +68,10 @@ impl AppState {
         std::fs::create_dir_all(&config.data_dir)?;
         std::fs::create_dir_all(config.assets_dir())?;
         let db = Db::open(&config.db_path())?;
+        // No page is hosted yet: guests left by an app that ended without stopping go.
+        let conn = db.conn()?;
+        hosted::forget_guests(&conn)?;
+        drop(conn);
         let vault = config.vault.clone().map(|root| Arc::new(vault::Vault::new(root)));
         Ok(AppState(Arc::new(Inner { db, config, hub: Hub::default(), docs: Docs::default(), vault })))
     }

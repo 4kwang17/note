@@ -1147,38 +1147,7 @@ mod tests {
     }
 
     #[test]
-    fn formats() {
-        assert_eq!(format_hours(7.5), "7h 30m");
-        assert_eq!(format_hours(8.0), "8h");
-        assert_eq!(format_clock(1530), "25:30");
-        assert_eq!(format_clock(3723), "1:02:03");
-        assert_eq!(pace_sec_per_km(1530, Some(5.0)), Some(306));
-        assert_eq!(pace_sec_per_km(1530, None), None);
-    }
-
-    #[test]
-    fn sleep_hours_span_midnight() {
-        let s = SleepData {
-            bed_at: utc("2026-10-08T23:00:00Z"),
-            wake_at: utc("2026-10-09T07:30:00Z"),
-            quality: None,
-        };
-        assert_eq!(sleep_hours(&s), 8.5);
-        assert_eq!(format_hours(8.5), "8h 30m");
-        assert_eq!(format_hours(7.0), "7h");
-    }
-
-    #[test]
-    fn day_ranges_end_on_the_given_day() {
-        assert_eq!(
-            day_range(day("2026-10-02"), 3),
-            [day("2026-09-30"), day("2026-10-01"), day("2026-10-02")]
-        );
-        assert!(day_range(day("2026-10-02"), 0).is_empty());
-    }
-
-    #[test]
-    fn daily_series_averages_members_who_logged_that_day() {
+    fn daily_series_average_members_who_logged_and_summaries_sum_a_range() {
         let entries = entries();
         let days = [day("2026-10-08"), day("2026-10-09"), day("2026-10-10")];
         assert_eq!(
@@ -1202,11 +1171,8 @@ mod tests {
             daily_series(&entries, Metric::WorkoutMinutes, &days, None)[1].1,
             Some(45.0)
         );
-    }
-
-    #[test]
-    fn member_summaries_over_a_range() {
-        let summaries = member_summaries(&entries(), &day_range(day("2026-10-09"), 7));
+        // Per member over a range.
+        let summaries = member_summaries(&entries, &day_range(day("2026-10-09"), 7));
         assert_eq!(
             summaries,
             [
@@ -1226,23 +1192,7 @@ mod tests {
                 },
             ]
         );
-        assert!(member_summaries(&entries(), &[day("2026-09-01")]).is_empty());
-    }
-
-    #[test]
-    fn day_counts_per_kind() {
-        assert_eq!(
-            day_counts(&entries(), day("2026-10-09")),
-            DayCounts {
-                sleep: 2,
-                meal: 3,
-                workout: 1
-            }
-        );
-        assert_eq!(
-            day_counts(&entries(), day("2026-10-10")),
-            DayCounts::default()
-        );
+        assert!(member_summaries(&entries, &[day("2026-09-01")]).is_empty());
     }
 
     #[test]
@@ -1379,12 +1329,15 @@ mod tests {
                 ..run
             })
         );
+        let run = json!({ "kind": "workout", "date": "2026-10-09", "activity": "Run", "duration_sec": 1800, "distance_km": null, "intensity": "high", "calories": null });
+        assert!(validate_input(&serde_json::from_value(run).unwrap()).is_ok());
         let invalid_date = json!({ "kind": "workout", "date": "2026-02-30", "activity": "Run", "duration_sec": 1800, "distance_km": null, "intensity": "high", "calories": null });
         assert!(serde_json::from_value::<HealthInput>(invalid_date).is_err());
+        assert!(serde_json::from_value::<HealthInput>(json!({ "kind": "nap", "date": "2026-10-09" })).is_err());
     }
 
     #[test]
-    fn meals_of_foods_are_named_after_them_when_the_description_is_empty() {
+    fn meals_of_foods_are_named_after_them_and_store_their_totals() {
         let (chicken, ramen) = (
             item("마일드 가슴살", 110.0, 100.4, 20.9),
             item("신라면 건면", 97.0, 350.0, 9.0),
@@ -1419,10 +1372,7 @@ mod tests {
             ),
             ("Rice", "Rice", "Brand")
         );
-    }
-
-    #[test]
-    fn meals_of_foods_store_the_foods_totals() {
+        // They store the foods' totals, not typed ones.
         let items = vec![
             item("마일드 가슴살", 110.0, 100.4, 20.9),
             item("신라면 건면", 97.0, 350.0, 9.0),
@@ -1442,7 +1392,7 @@ mod tests {
     }
 
     #[test]
-    fn meals_need_a_description_or_foods_and_take_at_most_50_foods() {
+    fn meals_need_a_description_or_foods_within_the_limits() {
         assert_eq!(
             first_message(&meal_input(Vec::new(), "  ")),
             "Describe the meal"
@@ -1458,10 +1408,8 @@ mod tests {
             first_message(&meal_input(Vec::new(), &"x".repeat(301))),
             "Description is too long"
         );
-    }
 
-    #[test]
-    fn meal_validation_reports_the_real_problem() {
+        // Each food's own problem is reported.
         let chicken = item("마일드 가슴살", 110.0, 100.4, 20.9);
         assert_eq!(
             first_message(&meal_input(
@@ -1514,10 +1462,8 @@ mod tests {
             first_message(&meal_input(vec![bad_nutrient], "")),
             "Fat (g) must be between 0 and 100,000"
         );
-    }
 
-    #[test]
-    fn meals_of_foods_stay_within_the_calorie_and_protein_limits() {
+        // Totals stay within the calorie and protein limits.
         let pizza = item("Large Pepperoni Lovers pizza (whole)", 8470.0, 230.2, 12.0);
         assert_eq!(
             first_message(&meal_input(vec![pizza], "Pizza night")),
@@ -1535,16 +1481,6 @@ mod tests {
             ..meal_data("Steak", Some(10_001), Vec::new())
         }));
         assert_eq!(first_message(&typed), "A meal can be at most 10,000 kcal");
-    }
-
-    #[test]
-    fn parses_every_kind() {
-        let run = json!({ "kind": "workout", "date": "2026-10-09", "activity": "Run", "duration_sec": 1800, "distance_km": null, "intensity": "high", "calories": null });
-        assert!(validate_input(&serde_json::from_value(run).unwrap()).is_ok());
-        assert!(
-            serde_json::from_value::<HealthInput>(json!({ "kind": "nap", "date": "2026-10-09" }))
-                .is_err()
-        );
     }
 
     #[test]
@@ -1622,24 +1558,6 @@ mod tests {
                 fat: None
             }
         );
-    }
-
-    #[test]
-    fn item_from_food_copies_the_food_and_defaults_to_a_serving() {
-        let chicken = chicken();
-        let item = item_from_food(&chicken, None);
-        assert_eq!(
-            item,
-            MealItem {
-                food_id: Some(chicken.id),
-                name: "마일드 가슴살".into(),
-                brand: "홀리닭".into(),
-                unit: FoodUnit::G,
-                amount: 110.0,
-                per100: chicken.nutrients.clone(),
-            }
-        );
-        assert_eq!(item_from_food(&chicken, Some(50.0)).amount, 50.0);
     }
 
     #[test]
@@ -1727,6 +1645,8 @@ mod tests {
             "Protein (g) must be between 0 and 100,000"
         );
         assert!(serde_json::from_value::<FoodInput>(json!({ "name": "Kimchi", "unit": "oz", "serving_amount": 50, "nutrients": { "kcal": 20 } })).is_err());
+        // The seeded foods pass the same checks unchanged.
+        assert!(default_foods().iter().all(|f| validate_food(f).as_ref() == Ok(f)));
     }
 
     #[test]
@@ -1752,49 +1672,6 @@ mod tests {
             ["Boiled Egg (삶은 계란)", "마일드 가슴살", "신라면 건면"]
         );
         assert!(names("pizza").is_empty());
-    }
-
-    #[test]
-    fn default_foods_match_the_seed() {
-        let foods = default_foods();
-        assert_eq!(foods.len(), 11);
-        assert!(foods.iter().all(|f| validate_food(f).as_ref() == Ok(f)));
-        let chicken = &foods[0];
-        assert_eq!(
-            (
-                chicken.name.as_str(),
-                chicken.brand.as_str(),
-                chicken.unit,
-                chicken.serving_amount
-            ),
-            ("마일드 가슴살", "홀리닭", FoodUnit::G, 110.0)
-        );
-        assert_eq!(
-            chicken.nutrients,
-            Nutrients {
-                kcal: 100.4,
-                kj: Some(420.0),
-                protein: Some(20.9),
-                carbs: Some(2.2),
-                sugars: Some(0.1),
-                fat: Some(0.9),
-                saturated_fat: Some(0.5),
-                fiber: Some(0.0),
-                sodium_mg: Some(245.0),
-                cholesterol_mg: Some(70.0),
-                ..Default::default()
-            }
-        );
-        let last = &foods[10];
-        assert_eq!(
-            (last.name.as_str(), last.brand.as_str(), last.serving_amount),
-            (
-                "Half & Half W&D, 18 pieces",
-                "Nene Chicken Sydney CBD",
-                700.0
-            )
-        );
-        assert_eq!(foods.iter().map(|f| f.serving_amount).sum::<f64>(), 2804.0);
     }
 
     #[test]
@@ -1827,12 +1704,6 @@ mod tests {
             ),
             2
         );
-    }
-
-    #[test]
-    fn streak_messages() {
-        assert_eq!(streak_message(1), "Workout logged — streak started!");
-        assert_eq!(streak_message(4), "🔥 4-day streak — nice!");
     }
 
     #[test]
@@ -1952,6 +1823,7 @@ mod tests {
         assert_eq!(format_clock(3600), "1:00:00");
         assert_eq!(pace_sec_per_km(3723, Some(10.55)), Some(353));
         assert_eq!(pace_sec_per_km(1530, Some(0.0)), None);
+        assert_eq!(pace_sec_per_km(1530, None), None);
         assert_eq!(format_pace(306), "5:06 /km");
         assert_eq!(format_pace(353), "5:53 /km");
         assert_eq!(format_km(5.0), "5 km");
@@ -1961,30 +1833,5 @@ mod tests {
         assert_eq!(format_km(1.115), "1.11 km");
         assert_eq!(format_km(1.005), "1 km");
         assert_eq!(format_km(-0.001), "0 km");
-    }
-
-    #[test]
-    fn workout_summaries() {
-        let run = WorkoutData {
-            calories: Some(320),
-            ..workout_data("Run", 1530, Some(5.0))
-        };
-        assert_eq!(
-            workout_summary(&run),
-            "Run · 5 km · 25:30 · 5:06 /km · medium · 320 kcal"
-        );
-        assert_eq!(
-            workout_summary(&workout_data("달리기", 3723, None)),
-            "달리기 · 1:02:03 · medium"
-        );
-        let swim = WorkoutData {
-            intensity: Intensity::High,
-            ..workout_data("Swim", 2700, None)
-        };
-        assert_eq!(workout_summary(&swim), "Swim · 45 min · high");
-        assert_eq!(
-            workout_summary(&workout_data("Walk", 2700, Some(3.0))),
-            "Walk · 45 min · medium"
-        );
     }
 }

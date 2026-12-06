@@ -4,6 +4,7 @@
 
 mod common;
 
+use std::collections::HashSet;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
@@ -158,10 +159,13 @@ async fn renames_moves_and_the_trash() {
     .await;
     assert!(v.exists("Trip/Notes.md"));
 
-    // Renaming the parent moves its file and its sub-pages' folder.
+    // Renaming the parent moves its file and its folder, with what other apps put in it.
+    v.write("Trip/ticket.txt", "Seat 12A");
+    v.sync().await;
     v.user.rename(trip, "Japan trip").await.unwrap();
     v.sync().await;
-    assert!(v.exists("Japan trip.md") && v.exists("Japan trip/Notes.md"));
+    assert!(v.exists("Japan trip.md") && v.exists("Japan trip/Notes.md") && v.exists("Japan trip/ticket.txt"));
+    std::fs::remove_file(dir.path().join("Japan trip/ticket.txt")).unwrap();
     assert!(!v.exists("Trip.md") && !v.exists("Trip"), "the old file and folder are gone");
     assert!(v.read("Japan trip.md").contains("(Japan%20trip/Notes.md)"));
 
@@ -172,17 +176,50 @@ async fn renames_moves_and_the_trash() {
     assert!(v.exists("Notes.md") && !v.exists("Japan trip/Notes.md") && !v.exists("Japan trip"));
     assert_eq!(v.read("Notes.md").trim(), "Book the hotel");
 
-    // The trash: into `.trash/`, back again, then gone for good.
-    v.user.trash(notes).await.unwrap();
+    // An upload goes to its page's folder, under its own name, and moves with the page.
+    let pic = v.user.upload(notes, "pic.png", "image/png", PNG).await.unwrap();
+    let image = NewBlock::new(BlockType::Image).with_props(note_core::doc::BlockProps { asset: pic.id.to_string(), ..Default::default() });
+    v.edit(notes, move |blocks, txn| {
+        blocks.insert(txn, &image, &Placement::End(ROOT.into()));
+    })
+    .await;
+    assert!(v.exists("Notes/pic.png") && !v.exists(&format!("assets/{}-pic.png", pic.id)));
+    assert!(v.read("Notes.md").contains("(Notes/pic.png)"), "{}", v.read("Notes.md"));
+    v.user.rename(notes, "Hotel").await.unwrap();
     v.sync().await;
-    assert!(!v.exists("Notes.md") && v.exists(".trash/Notes.md"));
+    assert!(v.exists("Hotel/pic.png") && !v.exists("Notes"), "the folder went with the page");
+    assert!(v.read("Hotel.md").contains("(Hotel/pic.png)"));
+    v.sync().await;
+    let live: Vec<String> = v.user.tree(v.user.ws).await.pages.into_iter().filter(|p| p.deleted_at.is_none()).map(|p| p.title).collect();
+    assert_eq!(live.iter().filter(|t| *t == "Hotel").count(), 1, "its folder isn't a page of its own: {live:?}");
+
+    // The trash: the page with its sub-pages and files into `.trash/`, back again, then into
+    // `.deleted/` for good (Notes never deletes a note). A page taking the trashed one's place
+    // in the same change doesn't write over it.
+    let day = v.sub_page(notes, "Day 1").await;
+    v.edit(day, |blocks, txn| {
+        blocks.insert(txn, &NewBlock::paragraph(RichText::plain("Arrive")), &Placement::Start(ROOT.into()));
+    })
+    .await;
+    let other = v.user.page("Other").await;
+    v.user.trash(notes).await.unwrap();
+    v.user.rename(other, "Hotel").await.unwrap();
+    v.sync().await;
+    assert!(v.exists(".trash/Hotel.md") && v.exists(".trash/Hotel/Day 1.md") && v.exists(".trash/Hotel/pic.png"));
+    assert_eq!(v.read(".trash/Hotel.md").lines().next(), Some("Book the hotel"));
+    assert!(v.exists("Hotel.md") && !v.exists("Hotel"), "the other page in its place");
+    v.user.trash(other).await.unwrap();
     v.user.restore(notes).await.unwrap();
     v.sync().await;
-    assert!(v.exists("Notes.md") && !v.exists(".trash/Notes.md"));
+    assert!(v.exists("Hotel.md") && v.exists("Hotel/Day 1.md") && v.exists("Hotel/pic.png") && !v.exists(".trash/Hotel"));
+    assert_eq!(v.read("Hotel/Day 1.md").trim(), "Arrive");
+    let got = v.user.api.download(&format!("/api/assets/{}", pic.id)).await.unwrap();
+    assert_eq!(got.bytes, PNG, "the upload followed");
     v.user.trash(notes).await.unwrap();
     v.user.delete_forever(notes).await.unwrap();
     v.sync().await;
-    assert!(!v.exists("Notes.md") && !v.exists(".trash/Notes.md") && !v.exists(&format!(".notes/pages/{notes}.json")));
+    assert!(v.exists(".deleted/Hotel.md") && v.exists(".deleted/Hotel/Day 1.md") && v.exists(".deleted/Hotel/pic.png"));
+    assert!(!v.exists("Hotel.md") && !v.exists(".trash/Hotel.md") && !v.exists(&format!(".notes/pages/{notes}.json")));
 }
 
 #[tokio::test]
@@ -196,12 +233,17 @@ async fn files_changed_elsewhere() {
     })
     .await;
 
-    // Another app adds a line and a new note linking back.
+    // Another app adds a line and a new note linking back, while the plan is open here: its
+    // editor gets the line live (pages nobody has open are changed without a room).
+    let mut live = Live::connect(&v.base(), &v.user.token).await;
+    let open_plan = live.open(plan).await.expect("open");
     let edited = format!("{}\nAdded in another app.\n", v.read("Plan.md"));
     v.write("Plan.md", &edited);
     v.write("Ideas/Ideas.md", "See [[Plan]] for dates.\n");
     v.write("Ideas/Later.md", "Someday.\n");
     v.sync().await;
+    live.receive_until(&open_plan, "the line from the other app", |d| d.texts().last().map(String::as_str) == Some("Added in another app.")).await;
+    live.close().await;
     let body = v.body(plan).await;
     assert_eq!(body.texts(), vec!["Keep this red", "Details", "Added in another app."]);
     let view = body.view();
@@ -223,10 +265,24 @@ async fn files_changed_elsewhere() {
     let someday = v.page_titled("Someday").await.expect("renamed");
     assert_eq!(someday.id, later.id);
 
-    // Deleted elsewhere: to the trash.
+    // Deleted elsewhere: to the trash; put back, the same page again.
+    let kept = v.read("Ideas/Someday.md");
     std::fs::remove_file(dir.path().join("Ideas/Someday.md")).unwrap();
     v.sync().await;
     assert!(v.page_titled("Someday").await.is_none());
+    v.write("Ideas/Someday.md", &kept);
+    v.sync().await;
+    assert_eq!(v.page_titled("Someday").await.map(|p| p.id), Some(later.id));
+
+    // Trashed here, then deleted from `.trash/` elsewhere: restoring writes it again.
+    v.user.trash(later.id).await.unwrap();
+    v.sync().await;
+    std::fs::remove_file(dir.path().join(".trash/Someday.md")).unwrap();
+    v.user.restore(later.id).await.unwrap();
+    v.sync().await;
+    assert_eq!(v.read("Ideas/Someday.md"), "Someday.\n");
+    v.sync().await;
+    assert!(v.page_titled("Someday").await.is_some(), "and it stays");
 
     // Edited here again: now the file is written from the page.
     v.edit(plan, |blocks, txn| {
@@ -237,7 +293,7 @@ async fn files_changed_elsewhere() {
 }
 
 #[tokio::test]
-async fn opening_a_folder_of_notes() {
+async fn opening_a_folder_of_notes_and_its_gallery() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     std::fs::create_dir_all(root.join("Projects/Website")).unwrap();
@@ -247,6 +303,13 @@ async fn opening_a_folder_of_notes() {
     std::fs::write(root.join("Projects/Website/Website.md"), "Launch in May.\n").unwrap();
     std::fs::write(root.join("Projects/Website/Copy.md"), "Hello\n").unwrap();
     std::fs::write(root.join("attachments/photo.png"), PNG).unwrap();
+    // A folder of files and no note (a course's slides): a page that shows them.
+    std::fs::create_dir_all(root.join("Course/Week 1")).unwrap();
+    std::fs::write(root.join("Course/Week 1/slide.png"), PNG).unwrap();
+    std::fs::write(root.join("Course/Week 1/lecture.pdf"), b"%PDF-1.4\n").unwrap();
+    std::fs::create_dir_all(root.join(".gallery/Garden")).unwrap();
+    std::fs::write(root.join(".gallery/sunset.png"), PNG).unwrap();
+    std::fs::write(root.join(".gallery/Garden/About.md"), "Tulips.\n").unwrap();
     let before: Vec<(PathBuf, Vec<u8>)> = ["Home.md", "Projects/Website/Website.md", "Projects/Website/Copy.md"].iter().map(|p| (root.join(p), std::fs::read(root.join(p)).unwrap())).collect();
 
     let v = open(root).await;
@@ -258,6 +321,9 @@ async fn opening_a_folder_of_notes() {
     let copy = v.page_titled("Copy").await.expect("Copy");
     assert_eq!(website.parent_id, Some(projects.id));
     assert_eq!(copy.parent_id, Some(website.id));
+    // The gallery's pictures and notes are left to the gallery.
+    let titles: Vec<String> = v.user.tree(v.user.ws).await.pages.into_iter().map(|p| p.title).collect();
+    assert!(!titles.iter().any(|t| ["About", "Garden", "sunset", ".gallery"].contains(&t.as_str())), "{titles:?}");
     let body = v.body(home.id).await;
     assert_eq!(body.kinds(), vec![BlockType::Todo, BlockType::Image]);
     // The image is the vault's own file.
@@ -267,9 +333,17 @@ async fn opening_a_folder_of_notes() {
     for (path, data) in before {
         assert_eq!(std::fs::read(&path).unwrap(), data, "{} is left as it was", path.display());
     }
-    assert!(!v.exists("Projects.md"), "a folder's page has no file until it has text");
+    // Every folder's page gets its note; a folder whose files the notes show gets no page.
+    assert!(v.exists("Projects.md") && v.exists("Course.md") && v.exists("Course/Week 1.md"));
+    assert!(!titles.iter().any(|t| t == "attachments"), "{titles:?}");
+    let week = v.page_titled("Week 1").await.expect("a page for the folder of files");
+    assert_eq!(week.parent_id, Some(v.page_titled("Course").await.unwrap().id));
+    assert_eq!(v.body(week.id).await.kinds(), vec![BlockType::File, BlockType::Image]);
+    // By name: numbers, A–Z, Hangul, Japanese.
+    let top: Vec<String> = v.user.tree(v.user.ws).await.pages.into_iter().filter(|p| p.parent_id.is_none()).map(|p| p.title).collect();
+    assert_eq!(top, ["Course", "Home", "Projects"]);
     // Which page a file is (the app's file tree opens a vault's Markdown files as their pages).
-    for (path, page) in [("Home.md", Some(home.id)), ("Projects/Website/Website.md", Some(website.id)), ("Projects/Website/Copy.md", Some(copy.id)), ("Projects.md", None), ("attachments/photo.png", None)] {
+    for (path, page) in [("Home.md", Some(home.id)), ("Projects/Website/Website.md", Some(website.id)), ("Projects/Website/Copy.md", Some(copy.id)), ("Projects.md", Some(projects.id)), ("attachments/photo.png", None)] {
         let found: Option<Id> = v.user.api.get(&format!("/api/vault/page?path={path}")).await.unwrap();
         assert_eq!(found, page, "{path}");
     }
@@ -286,22 +360,8 @@ async fn opening_a_folder_of_notes() {
     v.sub_page(website.id, "Launch").await;
     v.sync().await;
     assert!(v.exists("Projects/Website/Launch.md") && v.exists("Projects/Website/Website.md"));
-}
 
-#[tokio::test]
-async fn the_gallery_folder_is_not_pages() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
-    std::fs::create_dir_all(root.join(".gallery/Garden")).unwrap();
-    std::fs::write(root.join("Home.md"), "Hello\n").unwrap();
-    std::fs::write(root.join(".gallery/sunset.png"), PNG).unwrap();
-    std::fs::write(root.join(".gallery/Garden/About.md"), "Tulips.\n").unwrap();
-
-    let v = open(root).await;
-    v.sync().await;
-    let titles: Vec<String> = v.user.tree(v.user.ws).await.pages.into_iter().map(|p| p.title).collect();
-    assert_eq!(titles, ["Home"], "the gallery's pictures and notes are left to the gallery");
-    // A page named after it keeps its name: its sub-pages' folder isn't the gallery's.
+    // A page named after the gallery keeps its name: its sub-pages' folder isn't the gallery's.
     let gallery = v.user.page("Gallery").await;
     v.sub_page(gallery, "Favourites").await;
     v.sync().await;
@@ -455,6 +515,33 @@ async fn the_vault_alone_rebuilds_the_cache() {
 }
 
 
+/// A reading cut off before it wrote the sidecars leaves pages in the cache that no sidecar
+/// knows: read again, the files are those pages, not new ones beside them (they were taken as
+/// new, and the old ones written out empty as "Novel (2)": 35,000 empty notes in a vault).
+#[tokio::test]
+async fn pages_without_sidecars_keep_their_files() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("Novel.md"), "Chapters\n").unwrap();
+    std::fs::create_dir(dir.path().join("Novel")).unwrap();
+    std::fs::write(dir.path().join("Novel/Ch 1.md"), "It was a dark night.\n").unwrap();
+    let mut v = open(dir.path()).await;
+    v.sync().await;
+    let novel = v.page_titled("Novel").await.expect("the note").id;
+    let ch1 = v.page_titled("Ch 1").await.expect("the chapter").id;
+    v.stop().await;
+    for id in [novel, ch1] {
+        std::fs::remove_file(dir.path().join(format!(".notes/pages/{id}.json"))).unwrap();
+    }
+    rusqlite::Connection::open(v.cache.path().join("notes.sqlite3")).unwrap().execute("DELETE FROM vault_state", []).unwrap();
+
+    let w = open_with(dir.path(), v.cache).await;
+    w.sync().await;
+    let live: Vec<(Id, String)> = w.user.tree(w.user.ws).await.pages.into_iter().filter(|p| p.deleted_at.is_none()).map(|p| (p.id, p.title)).collect();
+    assert_eq!(live.iter().filter(|(_, t)| t == "Novel" || t == "Ch 1").cloned().collect::<HashSet<_>>(), HashSet::from([(novel, "Novel".to_owned()), (ch1, "Ch 1".to_owned())]));
+    assert!(!w.exists("Novel (2).md") && !w.exists("Novel (2)"));
+    assert_eq!(w.texts(ch1).await, vec!["It was a dark night."]);
+}
+
 #[tokio::test]
 async fn notices_changes_by_itself() {
     let dir = tempfile::tempdir().unwrap();
@@ -475,6 +562,10 @@ async fn exporting_a_page_brings_the_vault_files_it_links() {
     let root = dir.path();
     std::fs::create_dir_all(root.join("attachments")).unwrap();
     std::fs::write(root.join("attachments/photo.png"), PNG).unwrap();
+    // A folder of files and no note (a course's slides): a page that shows them.
+    std::fs::create_dir_all(root.join("Course/Week 1")).unwrap();
+    std::fs::write(root.join("Course/Week 1/slide.png"), PNG).unwrap();
+    std::fs::write(root.join("Course/Week 1/lecture.pdf"), b"%PDF-1.4\n").unwrap();
     std::fs::write(root.join("One.md"), "![a](attachments/photo.png)\n").unwrap();
     std::fs::write(root.join("Two.md"), "![b](attachments/photo.png)\n").unwrap();
     let v = open(root).await;
@@ -494,3 +585,4 @@ async fn exporting_a_page_brings_the_vault_files_it_links() {
         assert!(md.contains(&format!("({asset})")), "{md}");
     }
 }
+

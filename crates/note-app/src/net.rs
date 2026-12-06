@@ -302,6 +302,18 @@ pub enum LiveStatus {
     Offline,
 }
 
+/// How many threads background work gets: every core but one, which the window keeps, so
+/// reading a large vault uses the whole computer without the window stalling.
+pub fn workers() -> usize {
+    std::thread::available_parallelism().map_or(2, |n| n.get()).saturating_sub(1).max(1)
+}
+
+/// Sizes the pool that reads and writes vaults and plans imports (rayon's, which would
+/// otherwise take every core) to [`workers`]. Called once, before any of that runs.
+pub fn size_work_pool() {
+    let _ = rayon::ThreadPoolBuilder::new().num_threads(workers()).thread_name(|i| format!("notes-work-{i}")).build_global();
+}
+
 /// The background runtime and the queue back to the UI.
 pub struct Net {
     pub rt: Arc<Runtime>,
@@ -317,7 +329,8 @@ pub struct Net {
 
 impl Net {
     pub fn new(ctx: egui::Context) -> Net {
-        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().thread_name("notes-net").build().expect("tokio runtime");
+        // Requests mostly wait; the heavy work (reading a vault) goes to the blocking and rayon pools.
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(workers().clamp(2, 8)).enable_all().thread_name("notes-net").build().expect("tokio runtime");
         let (tx, rx) = channel();
         let (in_order, mut queue) = unbounded_channel::<Pin<Box<dyn Future<Output = ()> + Send>>>();
         rt.spawn(async move {

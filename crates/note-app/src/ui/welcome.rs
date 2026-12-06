@@ -3,7 +3,7 @@
 
 use egui::{Align, CornerRadius, Frame, Key, Layout, Margin, RichText, Sense, Stroke, TextEdit, Ui};
 use egui_material_icons::icons::*;
-use note_core::api::{AuthResponse, LoginRequest, Me, ServerInfo, SignupRequest};
+use note_core::api::{AuthResponse, HostedInfo, JoinHosted, LoginRequest, Me, ServerInfo, SignupRequest};
 
 use crate::app::{Phase, State};
 use crate::prefs::ServerChoice;
@@ -17,6 +17,8 @@ enum Step {
     NewVault,
     Server,
     Account,
+    /// Joining a page someone hosts on their Wi-Fi, under a name.
+    Guest,
 }
 
 pub struct Welcome {
@@ -36,6 +38,8 @@ pub struct Welcome {
     /// A new vault's name, and the folder it goes in.
     vault_name: String,
     vault_parent: std::path::PathBuf,
+    /// A hosted page's link key, and what it opens.
+    hosted: Option<(String, HostedInfo)>,
 }
 
 impl Welcome {
@@ -54,6 +58,7 @@ impl Welcome {
             invite: None,
             vault_name: "Notes".into(),
             vault_parent: directories::UserDirs::new().and_then(|d| d.document_dir().map(|p| p.to_path_buf())).unwrap_or_else(|| std::path::PathBuf::from(".")),
+            hosted: None,
         }
     }
 
@@ -69,6 +74,11 @@ impl Welcome {
     /// The sign-in form for the server already chosen.
     pub fn sign_in(email: String) -> Welcome {
         Welcome { email, ..Welcome::new(Step::Account) }
+    }
+
+    /// The address field, for a server or a hosted page's link.
+    pub fn connect() -> Welcome {
+        Welcome::new(Step::Server)
     }
 }
 
@@ -86,6 +96,15 @@ pub fn parse_invite_link(link: &str) -> Option<(String, String)> {
     let base = &link[..idx];
     let token = link[idx + "/invite/".len()..].trim_end_matches('/').to_owned();
     (base.starts_with("http") && !token.is_empty()).then(|| (base.to_owned(), token))
+}
+
+/// `http://host:port/p/KEY` (or a page under it) → (the computer's address, the key).
+pub fn parse_hosted_link(link: &str) -> Option<(String, String)> {
+    let link = link.trim();
+    let rest = link.strip_prefix("http://").or_else(|| link.strip_prefix("https://"))?;
+    let (host, path) = rest.split_once('/')?;
+    let key = path.strip_prefix("p/")?.split(['/', '?', '#']).next()?;
+    (!host.is_empty() && !key.is_empty()).then(|| (link[..link.len() - rest.len() + host.len()].to_owned(), key.to_owned()))
 }
 
 pub fn show(ui: &mut Ui, st: &mut State) {
@@ -108,6 +127,7 @@ pub fn show(ui: &mut Ui, st: &mut State) {
             // A server keeps its notes in its database, not in files.
             let tagline = match welcome(st).step {
                 Step::Server | Step::Account => "Pages, a calendar, a graph and a health log, written together live on a server.",
+                Step::Guest => "A page someone is hosting on this Wi-Fi, to read and write together.",
                 Step::Choose | Step::NewVault => "Pages, a calendar, a graph and a health log, kept as Markdown files in a folder you choose.",
             };
             ui.label(RichText::new(tagline).color(p.muted));
@@ -117,6 +137,7 @@ pub fn show(ui: &mut Ui, st: &mut State) {
                 Step::NewVault => new_vault(ui, st),
                 Step::Server => server(ui, st),
                 Step::Account => account(ui, st),
+                Step::Guest => guest(ui, st),
             }
             // Opening a vault moves on from this screen.
             if let Phase::Welcome(w) = &st.phase
@@ -183,7 +204,7 @@ fn choose(ui: &mut Ui, st: &mut State) {
         w.error = None;
     }
     ui.add_space(10.0);
-    if choice_card(ui, st, ICON_CLOUD, "Connect to a server", "Sign in to a Notes server that you or your team runs, to write together live.") {
+    if choice_card(ui, st, ICON_CLOUD, "Connect to a server", "Sign in to a Notes server that you or your team runs, or join a page someone hosts on your Wi-Fi.") {
         let w = welcome(st);
         w.step = Step::Server;
         w.error = None;
@@ -259,7 +280,7 @@ fn new_vault(ui: &mut Ui, st: &mut State) {
 
 fn server(ui: &mut Ui, st: &mut State) {
     let p = st.palette;
-    ui.label(RichText::new("Server address or invite link").color(p.muted));
+    ui.label(RichText::new("Server address, invite link or hosted page link").color(p.muted));
     let busy = welcome(st).busy;
     let resp = ui.add(TextEdit::singleline(&mut welcome(st).url).hint_text("http://192.168.0.10:7878").desired_width(f32::INFINITY).margin(Margin::symmetric(10, 8)));
     if welcome(st).url.is_empty() {
@@ -270,6 +291,11 @@ fn server(ui: &mut Ui, st: &mut State) {
         || (resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)));
     if go && !busy {
         let raw = welcome(st).url.trim().to_owned();
+        if let Some((url, key)) = parse_hosted_link(&raw) {
+            st.net.api.set_base(&url);
+            fetch_hosted(st, key);
+            return;
+        }
         let (url, invite) = match parse_invite_link(&raw) {
             Some((base, token)) => (base, Some(token)),
             None => {
@@ -288,6 +314,91 @@ fn server(ui: &mut Ui, st: &mut State) {
     if ui.link("← Back").clicked() {
         *welcome(st) = Welcome::start();
     }
+}
+
+/// What a hosted page's link opens, before joining it.
+fn fetch_hosted(st: &mut State, key: String) {
+    welcome(st).busy = true;
+    welcome(st).error = None;
+    let api = st.net.api.clone();
+    let path = format!("/api/hosted?key={}", crate::ui::search::encode_query(&key));
+    st.net.spawn(async move { api.get::<HostedInfo>(&path).await }, move |st, res| {
+        let Phase::Welcome(w) = &mut st.phase else { return };
+        w.busy = false;
+        match res {
+            Ok(info) => {
+                w.hosted = Some((key, info));
+                if w.name.trim().is_empty() {
+                    w.name = crate::app::owner_name();
+                }
+                w.step = Step::Guest;
+            }
+            Err(e) if e.status == 0 => w.error = Some("Can't reach that computer. Check that you're on the same Wi-Fi and that the page is still hosted.".into()),
+            Err(e) => w.error = Some(e.message),
+        }
+    });
+}
+
+/// Joining a hosted page: the name the others see.
+fn guest(ui: &mut Ui, st: &mut State) {
+    let p = st.palette;
+    let Some((_, info)) = welcome(st).hosted.clone() else {
+        welcome(st).step = Step::Server;
+        return;
+    };
+    let busy = welcome(st).busy;
+    let title = if info.title.trim().is_empty() { "Untitled" } else { info.title.as_str() };
+    let icon = note_core::icons::emoji_prefix(info.icon.as_deref());
+    ui.label(RichText::new(format!("Join {icon}\u{201c}{title}\u{201d}")).font(bold(16.0)));
+    ui.add_space(4.0);
+    let can = if info.can_edit { "read and edit it with them" } else { "read it" };
+    ui.label(RichText::new(format!("{} is hosting this page on the Wi-Fi. You can {can} while it's hosted.", info.host)).size(12.5).color(p.muted));
+    ui.add_space(14.0);
+    let field = ui.with_layout(Layout::top_down(Align::Min), |ui| {
+        ui.label(RichText::new("Your name").size(12.5).color(p.muted));
+        ui.add(TextEdit::singleline(&mut welcome(st).name).hint_text("Shown to the others").desired_width(f32::INFINITY).margin(Margin::symmetric(10, 8)))
+    });
+    ui.add_space(14.0);
+    let ready = !welcome(st).name.trim().is_empty() && !busy;
+    let go = primary_button(ui, if busy { "Joining…" } else { "Join" }, &p, ready).clicked() || (ready && field.inner.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)));
+    if go {
+        join(st);
+    }
+    ui.add_space(8.0);
+    if ui.link("← Back").clicked() {
+        let w = welcome(st);
+        w.step = Step::Server;
+        w.hosted = None;
+        w.error = None;
+    }
+}
+
+fn join(st: &mut State) {
+    let (key, info, name, url) = {
+        let w = welcome(st);
+        let (Some((key, info)), Some((url, _))) = (w.hosted.clone(), parse_hosted_link(&w.url)) else { return };
+        w.busy = true;
+        w.error = None;
+        (key, info, w.name.trim().to_owned(), url)
+    };
+    let api = st.net.api.clone();
+    st.net.spawn(
+        async move {
+            let auth: AuthResponse = api.post("/api/hosted/join", &JoinHosted { key, name }).await?;
+            api.set_token(Some(auth.token.clone()));
+            api.get::<Me>("/api/me").await
+        },
+        move |st, res| match res {
+            Ok(me) => st.joined_hosted(url, info.title, info.host, me),
+            Err(e) => {
+                st.net.api.set_token(None);
+                if let Phase::Welcome(w) = &mut st.phase {
+                    w.busy = false;
+                    w.error = Some(e.message);
+                }
+            }
+        },
+    );
 }
 
 fn fetch_info(st: &mut State) {
@@ -416,8 +527,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn invite_links() {
-        assert_eq!(parse_invite_link("http://10.0.0.2:7878/invite/abc_DEF"), Some(("http://10.0.0.2:7878".into(), "abc_DEF".into())));
-        assert_eq!(parse_invite_link("nope"), None);
+    fn hosted_links() {
+        assert_eq!(parse_hosted_link("http://192.168.0.12:51234/p/AbC_d-1"), Some(("http://192.168.0.12:51234".into(), "AbC_d-1".into())));
+        assert_eq!(parse_hosted_link(" http://192.168.0.12:51234/p/key/1f0e?part=1 "), Some(("http://192.168.0.12:51234".into(), "key".into())));
+        assert_eq!(parse_hosted_link("http://[fe80::1]:80/p/key/"), Some(("http://[fe80::1]:80".into(), "key".into())));
+        assert_eq!(parse_hosted_link("http://10.0.0.2:7878/invite/abc"), None);
+        assert_eq!(parse_hosted_link("http://10.0.0.2:7878"), None);
+        assert_eq!(parse_hosted_link("http://10.0.0.2:7878/p/"), None);
     }
 }

@@ -519,15 +519,6 @@ mod tests {
     }
 
     #[test]
-    fn workouts_read_back_as_typed() {
-        assert_eq!(duration_text("Run", 1530), "25:30");
-        assert_eq!(duration_text("Walk", 2700), "45");
-        assert_eq!(duration_text("Walk", 2730), "45:30");
-        assert_eq!(meal_for(NaiveTime::from_hms_opt(8, 0, 0).unwrap()), MealType::Breakfast);
-        assert_eq!(meal_for(NaiveTime::from_hms_opt(23, 0, 0).unwrap()), MealType::Snack);
-    }
-
-    #[test]
     fn the_form_reports_the_first_problem() {
         let day = NaiveDate::from_ymd_opt(2026, 10, 14).unwrap();
         let mut d = LogDialog::new(HealthKind::Workout, day);

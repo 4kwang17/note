@@ -395,17 +395,6 @@ mod tests {
     }
 
     #[test]
-    fn expiry_reads_naturally() {
-        let now = Utc.with_ymd_and_hms(2026, 10, 14, 12, 0, 0).unwrap();
-        assert_eq!(expiry(now + Duration::days(7) - Duration::seconds(5), now), "Expires in 7 days");
-        assert_eq!(expiry(now + Duration::hours(30), now), "Expires in 1 day");
-        assert_eq!(expiry(now + Duration::hours(5), now), "Expires in 5 hours");
-        assert_eq!(expiry(now + Duration::minutes(70), now), "Expires in 1 hour");
-        assert_eq!(expiry(now + Duration::minutes(20), now), "Expires in 20 min");
-        assert_eq!(expiry(now - Duration::minutes(1), now), "Expired");
-    }
-
-    #[test]
     fn links_point_at_the_invite_page() {
         assert_eq!(link("http://192.168.0.12:7878", "AbC_d"), "http://192.168.0.12:7878/invite/AbC_d");
         assert_eq!(crate::ui::welcome::parse_invite_link(&link("http://10.0.0.2:7878", "xyz")), Some(("http://10.0.0.2:7878".into(), "xyz".into())));

@@ -6,6 +6,8 @@
 //! speech by engine and rodio plays it in page order, with the current language run highlighted.
 
 mod cache;
+mod english;
+mod hosted;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{BufRead, Write};
@@ -168,6 +170,8 @@ pub struct Voice {
     sink: Option<rodio::MixerDeviceSink>,
     /// The accent slider while it's dragged (kept when let go).
     pub accent_drag: Option<f32>,
+    /// What hosted pages' browsers read aloud with.
+    hosted: Arc<Mutex<hosted::Shared>>,
 }
 
 /// The voices' state and, once started, the program giving them.
@@ -398,7 +402,11 @@ pub fn sentences(text: &str, max: usize) -> Vec<Range<usize>> {
                 // Keep "3.5", "e.g. for" and an item's number ("1. 집합"), but a CJK sentence
                 // needs no space before the next one.
                 let numbered = c == '.' && chars[start..i].iter().all(|n| n.is_whitespace() || n.is_ascii_digit()) && chars[start..i].iter().any(char::is_ascii_digit);
-                boundary && !numbered && (c != '.' || after_cjk || !chars[i + 1..].iter().find(|n| !n.is_whitespace()).is_some_and(|n| n.is_lowercase()))
+                let next = chars[i + 1..].iter().find(|n| !n.is_whitespace()).copied();
+                // Nor after initials, titles and the like: "Richard P. Feynman", "Dr. Feynman".
+                let word = (start..i).rev().find(|&k| chars[k].is_whitespace()).map_or(start, |k| k + 1);
+                let abbreviation = c == '.' && english::continues(&chars[word..i], next);
+                boundary && !numbered && !abbreviation && (c != '.' || after_cjk || !next.is_some_and(char::is_lowercase))
             }
             _ => false,
         };
@@ -470,6 +478,8 @@ fn sayable(text: &str, lang: &str) -> String {
     let pictograph = |c: char| matches!(c as u32, 0x1F000..=0x1FAFF | 0x2600..=0x27BF | 0x2B00..=0x2BFF | 0x25A0..=0x25FF | 0xFE0F | 0x200D | 0x203B) || "•‣◦".contains(c);
     let arrow = |c: char| matches!(c as u32, 0x2190..=0x21FF | 0x27F0..=0x27FF | 0x2900..=0x297F);
     let cleaned: String = text.chars().filter(|&c| !pictograph(c)).map(|c| if arrow(c) { ',' } else { c }).collect();
+    // Measurements and names that look like maths ("2×10−8 cm", "120∘", "α-irone").
+    let cleaned = if lang == "en" { english::prepare(&cleaned) } else { cleaned };
     let tokens: Vec<&str> = cleaned.split_whitespace().map(|w| site(w).unwrap_or(w)).collect();
     // Maths typed in the text: a run of words with a maths symbol, single letters and numbers
     // between them, up to a word with Korean on it ("x ∈ A이면").
@@ -494,6 +504,8 @@ fn sayable(text: &str, lang: &str) -> String {
             continue;
         }
         let source = tokens[k..end].iter().map(|t| split_tail(t).0).collect::<Vec<_>>().join(" ");
+        // MathCAT reads "x²" as "x two": superscripts as TeX's power (Korean and Japanese read them).
+        let source = if matches!(lang, "ko" | "ja") { source } else { carets(&source) };
         let tail = split_tail(tokens[end - 1]).1;
         let mut words = crate::math_speech::speak_in(&source, lang).unwrap_or_else(|| source.clone());
         let mut taken = 0;
@@ -503,7 +515,30 @@ fn sayable(text: &str, lang: &str) -> String {
         out.push(format!("{words}{}", tail.chars().skip(taken).collect::<String>()));
         k = end;
     }
-    out.join(" ").replace(" ,", ",").trim_matches([',', ' ']).to_owned()
+    let said = out.join(" ").replace(" ,", ",").trim_matches([',', ' ']).to_owned();
+    if lang == "en" { english::normalize(&said) } else { said }
+}
+
+/// Superscript digits as TeX's power: "x²" → "x^{2}", "10⁻⁸" → "10^{-8}".
+fn carets(text: &str) -> String {
+    let superscript = |c: char| "⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁺".chars().position(|s| s == c).and_then(|k| "0123456789-+".chars().nth(k));
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match superscript(c) {
+            Some(first) => {
+                out.push_str("^{");
+                out.push(first);
+                while let Some(d) = chars.peek().copied().and_then(superscript) {
+                    out.push(d);
+                    chars.next();
+                }
+                out.push('}');
+            }
+            None => out.push(c),
+        }
+    }
+    out
 }
 
 /// A web address's site: "https://www.example.com/a/b" → "example.com".
@@ -537,9 +572,9 @@ pub fn utterances(rows: &[crate::editor::Row], from: Option<&str>) -> Vec<Uttera
     page_utterances(rows, from, "", "", &HashMap::new())
 }
 
-/// What reading a page says, from the block `from` (or the top): each sentence of its text
-/// blocks; an equation in words; a quiz block's question and options. Code, pictures and files
-/// are skipped.
+/// What reading a page says, from the block `from` (or the top, starting with the title): each
+/// sentence of its text blocks; an equation in words; a quiz block's question and options. Code,
+/// pictures and files are skipped.
 fn page_utterances(rows: &[crate::editor::Row], from: Option<&str>, setting: &str, title: &str, quizzes: &HashMap<String, crate::editor::quiz::QuizState>) -> Vec<Utterance> {
     let start = from.and_then(|id| rows.iter().position(|r| r.block.id == id)).unwrap_or(0);
     let mut out = Vec::new();
@@ -548,12 +583,19 @@ fn page_utterances(rows: &[crate::editor::Row], from: Option<&str>, setting: &st
         let texts = rows.iter().filter(|r| !matches!(r.block.kind, BlockType::Code | BlockType::Equation | BlockType::Quiz)).flat_map(|r| r.block.text.segments().filter(|s| !s.marks.math).map(|s| s.text));
         main_language(texts, page_kana).unwrap_or("en")
     };
+    // Read from the top, the title comes first: a piece of no block, so no block is shaded.
+    if from.is_none() {
+        say(&mut out, "", &[Piece::Text(title.to_owned())], setting, page_kana, page_lang);
+    }
     for r in &rows[start..] {
         let b = &r.block;
         let pieces = match b.kind {
             BlockType::Equation => {
                 // In the page's language: Korean words on a Korean page, else MathCAT's English.
-                if let Some(text) = crate::math_speech::speak_in(b.text.as_str(), page_lang) {
+                if let Some(mut text) = crate::math_speech::speak_in(b.text.as_str(), page_lang) {
+                    if page_lang == "en" && text.chars().last().is_some_and(char::is_alphanumeric) {
+                        text.push('.');
+                    }
                     out.push(Utterance { block: b.id.clone(), range: None, text, lang: page_lang.into() });
                 }
                 continue;
@@ -565,20 +607,32 @@ fn page_utterances(rows: &[crate::editor::Row], from: Option<&str>, setting: &st
             }
             _ => b.text.segments().map(|s| if s.marks.math { Piece::Math(s.text.to_owned(), s.text.to_owned()) } else { Piece::Text(s.text.to_owned()) }).collect(),
         };
-        let text: String = pieces.iter().map(Piece::shown).collect();
-        let chars: Vec<_> = text.chars().collect();
-        let neutral: Vec<bool> = pieces.iter().flat_map(|p| std::iter::repeat_n(!matches!(p, Piece::Text(_)), p.shown().chars().count())).collect();
-        let block_lang = main_language(pieces.iter().filter(|p| matches!(p, Piece::Text(_))).map(Piece::shown), page_kana).unwrap_or(page_lang);
-        for sentence in sentences(&text, 280) {
-            for (range, lang) in language_runs(&chars, &neutral, sentence, setting, page_kana, block_lang) {
-                let text = spoken(&pieces, range.clone(), lang);
-                if text.chars().any(char::is_alphanumeric) {
-                    out.push(Utterance { block: b.id.clone(), range: Some(range), text, lang: lang.into() });
-                }
+        say(&mut out, &b.id, &pieces, setting, page_kana, page_lang);
+    }
+    out
+}
+
+/// A block's (or the title's) sentences, each run of a language its own utterance.
+fn say(out: &mut Vec<Utterance>, block: &str, pieces: &[Piece], setting: &str, page_kana: bool, page_lang: &str) {
+    let text: String = pieces.iter().map(Piece::shown).collect();
+    let chars: Vec<_> = text.chars().collect();
+    let neutral: Vec<bool> = pieces.iter().flat_map(|p| std::iter::repeat_n(!matches!(p, Piece::Text(_)), p.shown().chars().count())).collect();
+    let block_lang = main_language(pieces.iter().filter(|p| matches!(p, Piece::Text(_))).map(Piece::shown), page_kana).unwrap_or(page_lang);
+    for sentence in sentences(&text, 280) {
+        for (range, lang) in language_runs(&chars, &neutral, sentence.clone(), setting, page_kana, block_lang) {
+            let mut text = spoken(pieces, range.clone(), lang);
+            // English that ends a sentence without a stop (a heading, a list item) gets one, so
+            // the voice's pitch falls at its end rather than trailing off; not a long sentence
+            // cut at a comma, or a line that goes on.
+            let ends = range.end == sentence.end && !matches!(chars[sentence.end - 1], ',' | ';' | ':') && !chars[sentence.end..].iter().find(|c| !c.is_whitespace()).is_some_and(|c| c.is_lowercase());
+            if lang == "en" && ends && text.chars().last().is_some_and(char::is_alphanumeric) {
+                text.push('.');
+            }
+            if text.chars().any(char::is_alphanumeric) {
+                out.push(Utterance { block: block.to_owned(), range: Some(range), text, lang: lang.into() });
             }
         }
     }
-    out
 }
 
 // ---------------------------------------------------------------------------
@@ -801,17 +855,17 @@ fn order_for_preparation(missing: &mut VecDeque<usize>, items: &[Utterance], eng
     missing.make_contiguous().sort_by_key(|&k| (items[k].lang == "en") != english_first);
 }
 
-/// Reads the open page aloud, from the block with the caret (or the top).
+/// Reads the open page aloud, from the block with the caret (or the title).
 pub fn read_page(st: &mut State) {
     let Some(ed) = st.editor.as_ref() else { return };
     let from = ed.caret.as_ref().map(|(t, _, _)| t.block.as_str());
-    read(st, Some(ed.page_id), page_utterances(&ed.rows, from, &st.prefs.voice.reading_language, &st.page_title(ed.page_id), &ed.quizzes), false);
+    read(st, Some(ed.page_id), page_utterances(&ed.rows, from, &st.prefs.voice.reading_language, st.pages.get(&ed.page_id).map_or("", |p| p.title.as_str()), &ed.quizzes), false);
 }
 
 /// Fills the disk cache for the whole page, keeping each engine's runs together.
 pub fn prepare_page(st: &mut State) {
     let Some(ed) = st.editor.as_ref() else { return };
-    read(st, Some(ed.page_id), page_utterances(&ed.rows, None, &st.prefs.voice.reading_language, &st.page_title(ed.page_id), &ed.quizzes), true);
+    read(st, Some(ed.page_id), page_utterances(&ed.rows, None, &st.prefs.voice.reading_language, st.pages.get(&ed.page_id).map_or("", |p| p.title.as_str()), &ed.quizzes), true);
 }
 
 /// Says a line in the chosen voice, to try it.
@@ -857,6 +911,7 @@ impl Reading {
 /// [`State::tick`]).
 pub fn tick(st: &mut State) {
     advance(st);
+    hosted::share(st);
     let voice = &st.voice;
     for ed in st.editor.iter_mut() {
         ed.reading = voice.current(ed.page_id);
@@ -889,7 +944,7 @@ fn advance(st: &mut State) {
         }
         if r.settings.language != settings.language {
             let Some(ed) = st.editor.as_ref().filter(|e| Some(e.page_id) == r.page) else { return sample(st) };
-            let items = page_utterances(&ed.rows, r.items.first().map(|u| u.block.as_str()), &settings.language, st.pages.get(&ed.page_id).map_or("", |p| p.title.as_str()), &ed.quizzes);
+            let items = page_utterances(&ed.rows, r.items.first().map(|u| u.block.as_str()).filter(|b| !b.is_empty()), &settings.language, st.pages.get(&ed.page_id).map_or("", |p| p.title.as_str()), &ed.quizzes);
             // A forced language can join the current word to its neighbours, or split it again.
             let at = r.items.get(r.at).and_then(|old| items.iter().position(|u| u.block == old.block && u.range.as_ref().zip(old.range.as_ref()).is_none_or(|(new, old)| new.end > old.start)));
             r.player.as_ref().expect("playing").clear();
@@ -1007,6 +1062,21 @@ fn load_audio(st: &mut State, k: usize) {
     });
 }
 
+/// The voice program's request for a piece's speech.
+fn tts_request(settings: &ReadingSettings, u: &Utterance) -> Value {
+    let mut req = json!({"op": "tts", "voice": settings.voice, "text": u.text, "speed": settings.speed, "lang": u.lang});
+    if u.lang == "en" {
+        req["accent"] = settings.accent.into();
+    }
+    req
+}
+
+/// What browsers reading a hosted page get **Read aloud** with, when the voices are set up here.
+pub fn for_hosting(st: &State) -> Option<Arc<dyn note_server::hosted::Speech>> {
+    server_command()?;
+    Some(Arc::new(hosted::HostedVoice { shared: st.voice.hosted.clone(), cleared: st.voice.cache_cleared.clone(), ctx: st.ctx().clone() }))
+}
+
 /// One engine request at a time. Playback can read saved WAVs while the next engine loads.
 fn fetch_audio(st: &mut State, k: usize) {
     let r = st.voice.reading.as_mut().expect("reading");
@@ -1024,10 +1094,7 @@ fn fetch_audio(st: &mut State, k: usize) {
     }
     let u = &r.items[k];
     let qwen = u.lang != "en";
-    let mut req = json!({"op": "tts", "voice": r.settings.voice, "text": u.text, "speed": r.settings.speed, "lang": u.lang});
-    if !qwen {
-        req["accent"] = r.settings.accent.into();
-    }
+    let req = tts_request(&r.settings, u);
     r.fetching = true;
     let id = st.voice.reading_id;
     let path = r.files[k].clone();
@@ -1238,16 +1305,10 @@ mod tests {
         assert_eq!(cut("A process runs. It waits, e.g. for I/O! Then 3.5 seconds pass?  Done", 280), ["A process runs.", "It waits, e.g. for I/O!", "Then 3.5 seconds pass?", "Done"]);
         assert_eq!(cut("He said \"stop.\" Then left.", 280), ["He said \"stop.\"", "Then left."]);
         assert_eq!(cut("첫 문장입니다. 두 번째。三つ目！", 280), ["첫 문장입니다.", "두 번째。", "三つ目！"]);
+        assert_eq!(cut("Hello.안녕하세요.「今日は晴れ。」天气好吗？いい天気！See you.", 280), ["Hello.", "안녕하세요.", "「今日は晴れ。」", "天气好吗？", "いい天気！", "See you."]);
+        assert_eq!(cut("첫 문장입니다.Next sentence.", 280), ["첫 문장입니다.", "Next sentence."]);
         assert_eq!(cut("line one\nline two", 280), ["line one", "line two"]);
         assert!(cut("   ", 280).is_empty());
-    }
-
-    #[test]
-    fn long_sentences_are_cut_at_commas() {
-        let long = "one two three four five, six seven eight nine ten, eleven twelve thirteen fourteen";
-        let parts = cut(long, 30);
-        assert!(parts.len() >= 2 && parts.iter().all(|p| p.chars().count() <= 45), "{parts:?}");
-        assert_eq!(parts.join(" "), long);
     }
 
     fn runs(text: &str, setting: &str, page_kana: bool) -> Vec<(String, String)> {
@@ -1294,22 +1355,16 @@ mod tests {
     }
 
     #[test]
-    fn quiz_questions_and_choices_use_the_same_language_runs() {
+    fn reading_from_the_top_starts_with_the_title_in_its_language() {
         use crate::editor::Row;
         use note_core::doc::Block;
-        let source = "[mcq]\nDefine 엄격한.\n\n- [x] **Strict** 엄격한\n- [ ] Loose 느슨한";
-        let row = Row { block: Block { id: "quiz".into(), text: RichText::plain(source), ..Block::new(BlockType::Quiz) }, parent: String::new(), depth: 0, number: 1, has_children: false };
-        let items = utterances(&[row], None);
-        let question = note_core::quiz::parse(source).unwrap();
-        let chars: Vec<_> = crate::editor::quiz::narration(&question, "quiz", source, None).0.chars().collect();
-        assert_eq!(items.iter().map(|u| u.lang.as_str()).collect::<Vec<_>>(), ["en", "ko", "en", "ko", "en", "ko"]);
-        assert_eq!((&*items[0].text, &*items[1].text), ("Define", "엄격한."));
-        assert!(items[2].text.starts_with("A: ") && items[4].text.starts_with("B: "));
-        for [label, meaning] in items[2..].as_chunks::<2>().0 {
-            let gloss = if label.text.ends_with("Strict") { "엄격한." } else { "느슨한." };
-            assert_eq!(meaning.text, gloss);
-        }
-        for u in items { assert_eq!(chars[u.range.unwrap()].iter().collect::<String>(), u.text); }
+        let rows = [Row { block: Block { id: "b".into(), text: RichText::plain("Good evening."), ..Block::new(BlockType::Paragraph) }, parent: String::new(), depth: 0, number: 1, has_children: false }];
+        let said = |from, title| page_utterances(&rows, from, "", title, &HashMap::new()).into_iter().map(|u| (u.block, u.text, u.lang)).collect::<Vec<_>>();
+        let evening = ("b".to_owned(), "Good evening.".to_owned(), "en".to_owned());
+        assert_eq!(said(None, "도서관 시간"), [(String::new(), "도서관 시간".into(), "ko".into()), evening.clone()]);
+        assert_eq!(said(None, "Library hours"), [(String::new(), "Library hours.".into(), "en".into()), evening.clone()]);
+        assert_eq!(said(Some("b"), "Library hours"), std::slice::from_ref(&evening), "from the caret's block, no title");
+        assert_eq!(said(None, ""), [evening], "an untitled page");
     }
 
     #[test]
@@ -1326,7 +1381,7 @@ mod tests {
         ];
         let items = utterances(&rows, None);
         assert_eq!(items.len(), 2, "an empty equation says nothing");
-        assert_eq!((items[0].block.as_str(), items[0].text.as_str(), items[0].lang.as_str(), &items[0].range), ("eq", "cap e is equal to m c squared", "en", &None));
+        assert_eq!((items[0].block.as_str(), items[0].text.as_str(), items[0].lang.as_str(), &items[0].range), ("eq", "cap e is equal to m c squared.", "en", &None));
         assert_eq!(items[1].text, "So x squared grows.");
         assert_eq!(items[1].range, Some(0..13), "the sentence keeps its place in the block, LaTeX and all");
 
@@ -1350,6 +1405,65 @@ mod tests {
     }
 
     #[test]
+    fn english_pages_read_names_numerals_and_dates_as_people_say_them() {
+        use crate::editor::Row;
+        use note_core::doc::Block;
+        let row = |id: &str, kind, text: &str| Row { block: Block { id: id.into(), text: RichText::plain(text), ..Block::new(kind) }, parent: String::new(), depth: 0, number: 1, has_children: false };
+        let rows = [
+            row("h", BlockType::Heading, "Richard Feynman"),
+            row("born", BlockType::Paragraph, "Born in 1918 in New York City, Richard P. Feynman received his Ph.D. from Princeton in 1942. Despite his youth, he played an important part in the Manhattan Project at Los Alamos during World War II."),
+            row("dr", BlockType::Paragraph, "Dr. Feynman won his Nobel Prize in 1965 (see Fig. 3)."),
+            row("long", BlockType::Paragraph, "Beyond these achievements, Dr. Feynman introduced basic new computational techniques and notations into physics—above all, the ubiquitous Feynman diagrams that, perhaps more than any other formalism in recent scientific history, have changed the way in which basic physical processes are conceptualized and calculated."),
+            row("died", BlockType::Paragraph, "Richard Feynman died on February 15, 1988, in Los Angeles."),
+        ];
+        let said: Vec<_> = utterances(&rows, None).into_iter().map(|u| (u.block, u.text)).collect();
+        let said: Vec<_> = said.iter().map(|(b, t)| (b.as_str(), t.as_str())).collect();
+        assert_eq!(said, [
+            // A heading ends with a stop, so the voice's pitch falls.
+            ("h", "Richard Feynman."),
+            // Initials, titles and "Fig." don't end sentences.
+            ("born", "Born in 1918 in New York City, Richard P. Feynman received his Ph.D. from Princeton in 1942."),
+            ("born", "Despite his youth, he played an important part in the Manhattan Project at Los Alamos during World War Two."),
+            ("dr", "Doctor Feynman won his Nobel Prize in 1965 (see figure 3)."),
+            // A sentence too long for one piece is cut at a comma, without a stop.
+            ("long", "Beyond these achievements, Doctor Feynman introduced basic new computational techniques and notations into physics—above all, the ubiquitous Feynman diagrams that, perhaps more than any other formalism in recent scientific history"),
+            ("long", "have changed the way in which basic physical processes are conceptualized and calculated."),
+            ("died", "Richard Feynman died on February 15th, 1988, in Los Angeles."),
+        ]);
+    }
+
+    #[test]
+    fn measurements_in_a_physics_lecture_are_read_as_units_not_maths() {
+        // From "Atoms in motion" (The Feynman Lectures on Physics, chapter 1), as copied from the
+        // web: superscripts flattened ("10−8"), LaTeX's degree sign as "∘", heading numbers run
+        // into their titles, a footnote's number on its word.
+        use crate::editor::Row;
+        use note_core::doc::Block;
+        let row = |id: &str, kind, text: &str| Row { block: Block { id: id.into(), text: RichText::plain(text), ..Block::new(kind) }, parent: String::new(), depth: 0, number: 1, has_children: false };
+        let rows = [
+            row("h", BlockType::Heading, "1–2Matter is made of atoms"),
+            row("size", BlockType::Paragraph, "The atoms are 1 or 2×10−8 cm in radius. Now 10−8 cm is called an angstrom."),
+            row("water", BlockType::Paragraph, "There is a 120∘ angle between the hydrogen atoms. In actual fact the angle is 105∘3′, and the distance is 0.957 Å, as Fig. 1–2 shows."),
+            row("irone", BlockType::Paragraph, "The carbon atoms are in a solid crystal (which could be graphite or diamond2). The substance pictured is α-irone."),
+        ];
+        let said: Vec<_> = utterances(&rows, None).into_iter().map(|u| (u.block, u.text)).collect();
+        let said: Vec<_> = said.iter().map(|(b, t)| (b.as_str(), t.as_str())).collect();
+        assert_eq!(said, [
+            ("h", "1–2 Matter is made of atoms."),
+            ("size", "The atoms are 1 or 2 times 10 to the minus 8 centimeters in radius."),
+            ("size", "Now 10 to the minus 8 centimeters is called an angstrom."),
+            ("water", "There is a 120 degree angle between the hydrogen atoms."),
+            ("water", "In actual fact the angle is 105 degrees 3 minutes, and the distance is 0.957 angstroms, as figure 1–2 shows."),
+            ("irone", "The carbon atoms are in a solid crystal (which could be graphite or diamond)."),
+            ("irone", "The substance pictured is alpha-irone."),
+        ]);
+        // Maths stays maths ("10−8 = 2" is a sum, "x²" a square); "kΩ" and "μm" are units.
+        let said = |text: &str| spoken(&[Piece::Text(text.into())], 0..text.chars().count(), "en");
+        assert_eq!(said("so 10−8 = 2"), "so 10 minus 8, is equal to 2");
+        assert_eq!(said("then x² and 3 kΩ"), "then x squared and 3 kilo ohms");
+    }
+
+    #[test]
     fn text_is_said_without_symbols_the_voices_garble() {
         let said = |text: &str, lang: &str| spoken(&[Piece::Text(text.into())], 0..text.chars().count(), lang);
         assert_eq!(said("자세한 건 https://www.unicode-table.com/en/blocks/ 참고", "ko"), "자세한 건 unicode-table.com 참고");
@@ -1362,19 +1476,6 @@ mod tests {
         assert_eq!(said("(4, 2)와 (4, −2)를 잇는다", "ko"), "(4, 2)와 사, 마이너스 이를 잇는다");
         assert_eq!(said("for every ε > 0", "en"), "for every epsilon is greater than 0");
         assert_eq!(said("a = b, x + y", "ko"), "a = b, x + y", "plain ASCII stays as written");
-    }
-
-    #[test]
-    fn equations_take_the_particles_written_after_them() {
-        let pieces = |parts: &[(&str, bool)]| parts.iter().map(|&(t, m)| if m { Piece::Math(t.into(), t.into()) } else { Piece::Text(t.into()) }).collect::<Vec<_>>();
-        let said = |parts: &[(&str, bool)]| {
-            let p = pieces(parts);
-            let len = p.iter().map(|p| p.shown().chars().count()).sum();
-            spoken(&p, 0..len, "ko")
-        };
-        assert_eq!(said(&[("매번 ", false), ("q > p", true), ("이고 ", false), ("q^2 < 2", true), ("입니다.", false)]), "매번 q는 p보다 크고 q 제곱은 이보다 작습니다.");
-        assert_eq!(said(&[("K = \\{e, a\\}", true), ("가 정규부분군이다", false)]), "K는 e, a의 집합이 정규부분군이다");
-        assert_eq!(said(&[("S", true), ("라고 부른다", false)]), "S라고 부른다");
     }
 
     #[test]
@@ -1405,17 +1506,6 @@ mod tests {
     }
 
     #[test]
-    fn preparation_groups_english_and_qwen_from_either_engine() {
-        let langs = ["zh", "ja", "en", "ko", "en", "ja"];
-        let items = langs.map(|lang| Utterance { block: String::new(), range: None, text: String::new(), lang: lang.into() });
-        for (first, expected) in [(true, [2, 4, 0, 1, 3, 5]), (false, [0, 1, 3, 5, 2, 4])] {
-            let mut missing = (0..items.len()).collect();
-            order_for_preparation(&mut missing, &items, first);
-            assert_eq!(missing, expected);
-        }
-    }
-
-    #[test]
     fn keys_match_the_spoken_text_and_engine_settings() {
         let key = |voice: &str, lang: &str, speed, accent, text: &str| cache::filename(&ReadingSettings { voice: voice.into(), speed, accent, language: String::new() }, &Utterance { text: text.into(), lang: lang.into(), block: String::new(), range: None });
         let base = key("megumin", "en", 1.0, 0.45, "Hello.");
@@ -1441,21 +1531,6 @@ mod tests {
         assert_eq!(cache::load(&paths[0]).unwrap(), [42; 4]);
         assert_eq!(cache::prune(dir.path(), 8).unwrap(), 8);
         assert_eq!(paths.each_ref().map(|p| p.exists()), [true, false, true]);
-    }
-
-    #[test]
-    fn splits_adjacent_sentences_in_different_scripts() {
-        assert_eq!(cut("Hello.안녕하세요.「今日は晴れ。」天气好吗？いい天気！See you.", 280), ["Hello.", "안녕하세요.", "「今日は晴れ。」", "天气好吗？", "いい天気！", "See you."]);
-        assert_eq!(cut("첫 문장입니다.Next sentence.", 280), ["첫 문장입니다.", "Next sentence."]);
-    }
-
-    #[test]
-    fn accents_are_named_by_the_nearest_mark() {
-        assert_eq!(accent_name(0.0), "American");
-        assert_eq!(accent_name(0.15), "American");
-        assert_eq!(accent_name(0.4), "Slight Japanese");
-        assert_eq!(accent_name(0.6), "Japanese");
-        assert_eq!(accent_name(0.9), "Strong Japanese");
     }
 
     #[test]

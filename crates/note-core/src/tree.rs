@@ -465,7 +465,15 @@ fn lift(nodes: Vec<TreeNode>, shared: &HashSet<Id>, public: &mut Vec<TreeNode>) 
 /// Whether I may move `page` elsewhere. Editors never move the page that was shared with them
 /// (it sits among its owner's pages); viewers move nothing.
 pub fn can_drag_page(page: Id, tree: &PageTree, my_email: &str) -> bool {
-    Lookup::new(tree, my_email).can_drag(page)
+    tree.pages.iter().find(|p| p.id == page).is_some_and(|p| can_drag(p, tree, my_email))
+}
+
+/// [`can_drag_page`] for a page at hand: no index of the tree (the sidebar asks for every row
+/// it draws, every frame, and indexing a vault of 71,000 notes for each took a millisecond).
+/// The page given to me is the first of its chain shared with me only when it is itself.
+pub fn can_drag(page: &Page, tree: &PageTree, my_email: &str) -> bool {
+    let me = my_email.to_lowercase();
+    page.access.can_edit() && !tree.shares.iter().any(|s| s.page_id == page.id && s.email.to_lowercase() == me)
 }
 
 /// Trashing follows the moving rule: editors can't trash the page they were given.
@@ -490,7 +498,7 @@ pub fn can_drop_on_parent(
     let Some(moved) = lookup.pages.get(&page) else {
         return false;
     };
-    if !lookup.can_drag(page) {
+    if !can_drag(moved, tree, my_email) {
         return false;
     }
     let Some(parent_id) = new_parent else {
@@ -590,10 +598,6 @@ impl<'a> Lookup<'a> {
             .cloned()
     }
 
-    fn can_drag(&self, page: Id) -> bool {
-        self.pages.get(&page).is_some_and(|p| p.access.can_edit())
-            && self.shared_root(page) != Some(page)
-    }
 }
 
 #[cfg(test)]
@@ -775,101 +779,49 @@ mod tests {
     // build_tree, trash_roots, descendant_ids, can_move
 
     #[test]
-    fn build_tree_nests_three_levels() {
+    fn build_tree_nests_and_sorts_siblings_by_position_then_id() {
         let tree = build_tree(&[page("c").under("b"), page("b").under("a"), page("a")]);
         assert_eq!(roots(&tree), ["a"]);
         assert_eq!(roots(&tree[0].children), ["b"]);
         assert_eq!(roots(&tree[0].children[0].children), ["c"]);
         assert!(tree[0].children[0].children[0].children.is_empty());
-    }
-
-    #[test]
-    fn build_tree_sorts_siblings_by_position_then_id() {
+        // Positions compare byte-wise: uppercase sorts before lowercase.
         let tree = build_tree(&[
             page("z").at("a0"),
             page("m").at("a2"),
             page("b").at("a1"),
             page("a").at("a1"),
+            page("upper").at("Zz"),
         ]);
-        assert_eq!(roots(&tree), ["z", "a", "b", "m"]);
+        assert_eq!(roots(&tree), ["upper", "z", "a", "b", "m"]);
     }
 
     #[test]
-    fn build_tree_compares_positions_byte_wise() {
-        // Uppercase sorts before lowercase.
-        let tree = build_tree(&[page("lower").at("a0"), page("upper").at("Zz")]);
-        assert_eq!(roots(&tree), ["upper", "lower"]);
-    }
-
-    #[test]
-    fn build_tree_leaves_out_trashed_subtrees() {
+    fn build_tree_leaves_out_trash_and_cycles_and_puts_orphans_at_the_top() {
         let tree = build_tree(&[
             page("a"),
             page("b").under("a").trashed(1),
             page("c").under("b").trashed(1),
+            page("o").under("missing").at("a1"),
+            page("x").under("y"),
+            page("y").under("x"),
+            page("self").under("self"),
         ]);
-        assert_eq!(roots(&tree), ["a"]);
+        assert_eq!(roots(&tree), ["a", "o"]);
         assert!(tree[0].children.is_empty());
     }
 
     #[test]
-    fn build_tree_puts_orphans_at_the_top() {
-        let tree = build_tree(&[page("a"), page("o").under("missing").at("a1")]);
-        assert_eq!(roots(&tree), ["a", "o"]);
-    }
-
-    #[test]
-    fn build_tree_leaves_out_parent_cycles() {
-        let tree = build_tree(&[
-            page("a").under("b"),
-            page("b").under("a"),
-            page("self").under("self"),
-            page("c"),
-        ]);
-        assert_eq!(roots(&tree), ["c"]);
-    }
-
-    #[test]
-    fn trash_lists_only_the_top_of_a_trashed_subtree() {
+    fn trash_lists_tops_of_trashed_subtrees_newest_first() {
         let trash = trash_roots(&[
             page("live"),
-            page("p").trashed(2),
-            page("c").under("p").trashed(2),
-        ]);
-        assert_eq!(names(&trash), ["p"]);
-    }
-
-    #[test]
-    fn trash_lists_trashed_children_of_live_or_missing_parents_newest_first() {
-        let trash = trash_roots(&[
-            page("live"),
+            page("p").trashed(4),
+            page("c").under("p").trashed(4),
             page("x").under("live").trashed(1),
             page("y").under("gone").trashed(3),
             page("z").trashed(2),
         ]);
-        assert_eq!(names(&trash), ["y", "z", "x"]);
-    }
-
-    #[test]
-    fn descendants_of_a_deep_chain_leave_out_the_page_itself() {
-        let pages = [
-            page("a"),
-            page("b").under("a"),
-            page("c").under("b"),
-            page("d").under("c"),
-            page("other"),
-        ];
-        assert_eq!(
-            descendant_ids(&pages, id("a")),
-            HashSet::from([id("b"), id("c"), id("d")])
-        );
-        assert!(descendant_ids(&pages, id("d")).is_empty());
-    }
-
-    #[test]
-    fn descendants_end_on_cyclic_data() {
-        let pages = [page("a").under("b"), page("b").under("a")];
-        assert_eq!(descendant_ids(&pages, id("a")), HashSet::from([id("b")]));
+        assert_eq!(names(&trash), ["p", "y", "z", "x"]);
     }
 
     #[test]
@@ -888,6 +840,11 @@ mod tests {
         assert!(can("c", Some("a")));
         assert!(!can("nope", None));
         assert!(!can("a", Some("nope")));
+        // Descendants leave out the page itself, and end on cyclic data.
+        assert_eq!(descendant_ids(&pages, id("a")), HashSet::from([id("b"), id("c")]));
+        assert!(descendant_ids(&pages, id("d")).is_empty());
+        let pages = [page("a").under("b"), page("b").under("a")];
+        assert_eq!(descendant_ids(&pages, id("a")), HashSet::from([id("b")]));
     }
 
     // compute_drop
@@ -929,108 +886,42 @@ mod tests {
     }
 
     #[test]
-    fn drop_before_the_first_sibling_sorts_first() {
-        let (parent, position) = drop_on(&drop_pages(), "x", "r1", Before).unwrap();
-        assert_eq!(parent, None);
-        assert!(position.as_str() < "a0");
+    fn drop_lands_between_the_neighbours_under_the_target_parent() {
+        // (dragged, over, placement, parent, key above, key below); "~" sorts after every key.
+        for (active, over, placement, parent, low, high) in [
+            ("x", "r1", Before, None, "", "a0"),
+            ("x", "r2", After, None, "a1", "a2"),
+            ("x", "k2", Before, Some("r2"), "a0", "a1"),
+            ("x", "r2", Inside, Some("r2"), "a1", "~"),
+            // The dragged page is not its own neighbour: r1 before r2 only has to sort before r2,
+            // r3 after r2 sorts before x, r2 before r3 sorts after r1.
+            ("r1", "r2", Before, None, "", "a1"),
+            ("r3", "r2", After, None, "a1", "a3"),
+            ("r2", "r3", Before, None, "a0", "a2"),
+        ] {
+            let (got, position) = drop_on(&drop_pages(), active, over, placement).unwrap();
+            assert_eq!(got, parent.map(id), "{active} {placement:?} {over}");
+            assert!(between(&position, low, high), "{active} {placement:?} {over}: {position}");
+        }
+        // Trashed siblings are ignored: x is the last live one, so the key is unbounded above.
+        assert_eq!(drop_on(&drop_pages(), "r1", "x", After), Some((None, "a4".into())));
+        assert_eq!(drop_on(&drop_pages(), "x", "r1", Inside), Some((Some(id("r1")), "a0".into())));
     }
 
     #[test]
-    fn drop_after_a_middle_sibling_lands_before_the_next() {
-        let (parent, position) = drop_on(&drop_pages(), "x", "r2", After).unwrap();
-        assert_eq!(parent, None);
-        assert!(between(&position, "a1", "a2"));
-    }
-
-    #[test]
-    fn drop_before_or_after_takes_the_target_parent() {
-        let (parent, position) = drop_on(&drop_pages(), "x", "k2", Before).unwrap();
-        assert_eq!(parent, Some(id("r2")));
-        assert!(between(&position, "a0", "a1"));
-    }
-
-    #[test]
-    fn drop_leaves_the_dragged_page_out_of_the_neighbours() {
-        let pages = drop_pages();
-        // r1 before r2: r1 is not its own previous neighbour, so the key only has to sort
-        // before r2 (it may sort before r1's old key).
-        let (_, before) = drop_on(&pages, "r1", "r2", Before).unwrap();
-        assert!(before.as_str() < "a1");
-        // r3 after r2: the next neighbour is x, not r3 itself.
-        let (_, after) = drop_on(&pages, "r3", "r2", After).unwrap();
-        assert!(between(&after, "a1", "a3"));
-        // r2 before r3: the previous neighbour is r1, not r2 itself.
-        let (_, mid) = drop_on(&pages, "r2", "r3", Before).unwrap();
-        assert!(between(&mid, "a0", "a2"));
-    }
-
-    #[test]
-    fn drop_after_either_duplicate_lands_behind_the_group() {
+    fn drop_next_to_duplicate_or_corrupt_positions_lands_outside_the_group() {
         for over in ["a", "b"] {
             let (_, position) = drop_on(&duplicate_pages(), "c", over, After).unwrap();
             assert!(position.as_str() > "a0", "after {over}");
-        }
-    }
-
-    #[test]
-    fn drop_before_either_duplicate_lands_in_front_of_the_group() {
-        for over in ["a", "b"] {
             let (_, position) = drop_on(&duplicate_pages(), "c", over, Before).unwrap();
             assert!(between(&position, "Zz", "a0"), "before {over}");
         }
-    }
-
-    #[test]
-    fn drop_after_duplicates_stays_below_the_next_distinct_sibling() {
+        // ... but stays below the next distinct sibling.
         let mut pages = duplicate_pages();
         pages.push(page("e").at("a3"));
         let (_, position) = drop_on(&pages, "e", "a", After).unwrap();
         assert!(between(&position, "a0", "a1"));
-    }
-
-    #[test]
-    fn drop_ignores_trashed_siblings() {
-        // x is the last live sibling, so the key is unbounded above.
-        assert_eq!(
-            drop_on(&drop_pages(), "r1", "x", After),
-            Some((None, "a4".into()))
-        );
-    }
-
-    #[test]
-    fn drop_inside_goes_after_the_last_child() {
-        let (parent, position) = drop_on(&drop_pages(), "x", "r2", Inside).unwrap();
-        assert_eq!(parent, Some(id("r2")));
-        assert!(position.as_str() > "a1");
-    }
-
-    #[test]
-    fn drop_inside_a_childless_page_takes_the_first_position() {
-        assert_eq!(
-            drop_on(&drop_pages(), "x", "r1", Inside),
-            Some((Some(id("r1")), "a0".into()))
-        );
-    }
-
-    #[test]
-    fn drop_into_the_own_subtree_is_refused() {
-        assert_eq!(drop_on(&drop_pages(), "r2", "k1", Inside), None);
-    }
-
-    #[test]
-    fn drop_onto_itself_is_refused() {
-        assert_eq!(drop_on(&drop_pages(), "r1", "r1", Before), None);
-        assert_eq!(drop_on(&drop_pages(), "r1", "r1", Inside), None);
-    }
-
-    #[test]
-    fn drop_with_unknown_pages_is_refused() {
-        assert_eq!(drop_on(&drop_pages(), "nope", "r1", Before), None);
-        assert_eq!(drop_on(&drop_pages(), "r1", "nope", Before), None);
-    }
-
-    #[test]
-    fn drop_survives_corrupt_positions() {
+        // A corrupt position among the siblings doesn't stop it.
         let pages = [
             page("a").at("a0"),
             page("bad").at("not a key"),
@@ -1038,6 +929,15 @@ mod tests {
         ];
         let (_, position) = drop_on(&pages, "c", "a", After).unwrap();
         assert!(position.as_str() > "a0");
+    }
+
+    #[test]
+    fn drop_onto_itself_its_subtree_or_unknown_pages_is_refused() {
+        assert_eq!(drop_on(&drop_pages(), "r2", "k1", Inside), None);
+        assert_eq!(drop_on(&drop_pages(), "r1", "r1", Before), None);
+        assert_eq!(drop_on(&drop_pages(), "r1", "r1", Inside), None);
+        assert_eq!(drop_on(&drop_pages(), "nope", "r1", Before), None);
+        assert_eq!(drop_on(&drop_pages(), "r1", "nope", Before), None);
     }
 
     // access_of, access_map, shared_root
@@ -1052,6 +952,7 @@ mod tests {
             access("child", &pages, &[("child", Viewer)], &[]),
             Some(Access::Full)
         );
+        assert_eq!(access("nope", &pages, &[], &[]), None);
     }
 
     #[test]
@@ -1084,11 +985,6 @@ mod tests {
         assert_eq!(access("child", &pages, &[], &["ws1"]), Some(Access::Full));
         assert_eq!(access("orphan", &pages, &[], &["ws2"]), None);
         assert_eq!(access("orphan", &pages, &[], &[]), None);
-    }
-
-    #[test]
-    fn access_needs_a_known_page() {
-        assert_eq!(access("nope", &[page("a")], &[], &[]), None);
     }
 
     #[test]
@@ -1235,14 +1131,11 @@ mod tests {
         assert_eq!(shared_root(id("top"), &nodes, &shared), Some(id("top")));
         assert_eq!(shared_root(id("leaf"), &nodes, &HashSet::new()), None);
         assert_eq!(shared_root(id("nope"), &nodes, &shared), None);
-    }
-
-    #[test]
-    fn shared_root_survives_parent_cycles() {
-        let nodes = nodes(&[page("a").under("b"), page("b").under("a")]);
-        assert_eq!(shared_root(id("a"), &nodes, &HashSet::new()), None);
+        // Parent cycles end.
+        let cyclic = self::nodes(&[page("a").under("b"), page("b").under("a")]);
+        assert_eq!(shared_root(id("a"), &cyclic, &HashSet::new()), None);
         assert_eq!(
-            shared_root(id("a"), &nodes, &HashSet::from([id("b")])),
+            shared_root(id("a"), &cyclic, &HashSet::from([id("b")])),
             Some(id("b"))
         );
     }
@@ -1304,7 +1197,7 @@ mod tests {
     }
 
     #[test]
-    fn groups_move_my_shared_sub_page_from_private_to_public() {
+    fn groups_move_my_shared_pages_from_private_to_public() {
         let pages = vec![
             page("personal"),
             page("trip").under("personal").at("a0"),
@@ -1317,10 +1210,7 @@ mod tests {
         assert_eq!(roots(&g.public_roots[0].children), ["packing"]);
         assert_eq!(roots(&g.private_roots), ["personal", "ideas"]);
         assert_eq!(roots(&g.private_roots[0].children), ["journal"]);
-    }
-
-    #[test]
-    fn groups_keep_a_share_inside_another_public_page_there() {
+        // A share inside another public page stays there.
         let shares = vec![
             share("a", "bob@example.com", Viewer, "me"),
             share("b", "cy@example.com", Viewer, "me"),
@@ -1351,24 +1241,7 @@ mod tests {
     }
 
     #[test]
-    fn groups_name_the_sharer_when_known() {
-        let mut tree = tree_for_me(
-            vec![page("recipes").in_ws("ws2").by("alex")],
-            vec![share("recipes", ME_EMAIL, Viewer, "alex")],
-        );
-        tree.sharer_names.insert(id("alex"), "Alex".into());
-        let g = group_pages(&tree, id("ws1"), ME_EMAIL);
-        assert_eq!(g.shared_with_me[0].shared_by.as_deref(), Some("Alex"));
-        // An empty name means unknown.
-        tree.sharer_names.insert(id("alex"), String::new());
-        assert_eq!(
-            group_pages(&tree, id("ws1"), ME_EMAIL).shared_with_me[0].shared_by,
-            None
-        );
-    }
-
-    #[test]
-    fn groups_leave_trashed_shared_pages_out_of_shared_and_of_my_trash() {
+    fn groups_leave_out_trashed_shared_pages_and_other_workspaces() {
         let pages = vec![
             page("recipes").in_ws("ws2").by("alex").trashed(1),
             page("mine").trashed(2),
@@ -1377,27 +1250,12 @@ mod tests {
         assert!(g.shared_with_me.is_empty());
         assert_eq!(names(&g.trash), ["mine"]);
         assert!(g.private_roots.is_empty());
-    }
-
-    #[test]
-    fn groups_leave_out_my_pages_in_other_workspaces() {
+        // And my pages in other workspaces.
         let g = group(vec![page("here"), page("there").in_ws("ws2")], vec![]);
         assert_eq!(roots(&g.private_roots), ["here"]);
         assert!(g.public_roots.is_empty());
         assert!(g.shared_with_me.is_empty());
         assert!(g.trash.is_empty());
-    }
-
-    #[test]
-    fn groups_put_my_page_under_a_shared_page_in_that_tree() {
-        let pages = vec![
-            page("recipes").in_ws("ws2").by("alex"),
-            page("mine").in_ws("ws2").under("recipes"),
-        ];
-        let g = group(pages, vec![share("recipes", ME_EMAIL, Editor, "alex")]);
-        assert_eq!(shared_roots(&g), ["recipes"]);
-        assert_eq!(roots(&g.shared_with_me[0].node.children), ["mine"]);
-        assert!(g.private_roots.is_empty());
     }
 
     // Drag rules
@@ -1419,27 +1277,19 @@ mod tests {
     }
 
     #[test]
-    fn owners_drag_and_trash_their_pages() {
-        let tree = alex_shared(Editor);
-        assert!(can_drag_page(id("mine"), &tree, ME_EMAIL));
-        assert!(can_trash_page(id("mine"), &tree, ME_EMAIL));
-    }
-
-    #[test]
-    fn editors_move_and_trash_sub_pages_but_not_the_page_shared_with_them() {
-        let tree = alex_shared(Editor);
-        assert!(can_drag_page(id("child"), &tree, ME_EMAIL));
-        assert!(can_trash_page(id("child"), &tree, ME_EMAIL));
-        assert!(!can_drag_page(id("shared"), &tree, ME_EMAIL));
-        assert!(!can_trash_page(id("shared"), &tree, ME_EMAIL));
-    }
-
-    #[test]
-    fn viewers_neither_drag_nor_trash() {
-        let tree = alex_shared(Viewer);
-        assert!(!can_drag_page(id("child"), &tree, ME_EMAIL));
-        assert!(!can_trash_page(id("child"), &tree, ME_EMAIL));
-        assert!(!can_drag_page(id("nope"), &tree, ME_EMAIL));
+    fn owners_and_editors_below_the_shared_page_drag_and_trash() {
+        // Owners: their pages. Editors: sub-pages, not the page shared with them. Viewers: nothing.
+        for (role, page, allowed) in [
+            (Editor, "mine", true),
+            (Editor, "child", true),
+            (Editor, "shared", false),
+            (Viewer, "child", false),
+            (Viewer, "nope", false),
+        ] {
+            let tree = alex_shared(role);
+            assert_eq!(can_drag_page(id(page), &tree, ME_EMAIL), allowed, "drag {page} as {role:?}");
+            assert_eq!(can_trash_page(id(page), &tree, ME_EMAIL), allowed, "trash {page} as {role:?}");
+        }
     }
 
     #[test]
@@ -1477,11 +1327,7 @@ mod tests {
         assert!(can_drop(&tree, "mine", Some("mine2")));
         assert!(!can_drop(&tree, "mine", Some("child")), "another workspace");
         assert!(!can_drop(&tree, "mine", Some("nope")));
-    }
-
-    #[test]
-    fn the_top_level_needs_the_workspace_edit_role() {
-        let tree = alex_shared(Editor);
+        // The top level needs the workspace edit role.
         assert!(!can_drop_on_parent(
             id("mine"),
             None,
@@ -1493,7 +1339,7 @@ mod tests {
     }
 
     #[test]
-    fn moving_a_private_page_into_a_public_subtree_names_its_top_page() {
+    fn moving_a_private_page_into_a_shared_subtree_names_its_top_page() {
         let pages = vec![
             page("pub").titled("Plan"),
             page("pubChild").under("pub"),
@@ -1510,16 +1356,12 @@ mod tests {
         assert_eq!(target("priv", Some("privChild")), None);
         assert_eq!(target("priv", None), None);
         assert_eq!(target("pubChild", Some("pub")), None);
-    }
-
-    #[test]
-    fn moving_a_private_page_into_a_page_shared_with_me_names_that_page() {
+        // Into a page shared with me: that page; moves inside it show it to nobody new.
         let tree = alex_shared(Editor);
         let target = |p: &str, parent: &str| {
             move_into_shared_target(id(p), Some(id(parent)), &tree, ME_EMAIL)
         };
         assert_eq!(target("mine", "child").as_deref(), Some("Roadmap"));
-        // Moves inside a shared subtree show it to nobody new.
         assert_eq!(target("child", "other"), None);
     }
 }

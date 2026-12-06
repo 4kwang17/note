@@ -25,8 +25,12 @@ impl Network {
 }
 
 /// The address other devices reach this computer at: the one it would use to go out to the
-/// internet. Connecting a UDP socket only picks a route; nothing is sent.
-fn lan_ip() -> Option<IpAddr> {
+/// internet. Connecting a UDP socket only picks a route; nothing is sent. `NOTES_LAN_IP`
+/// stands in for it (tests and screenshots).
+pub fn lan_ip() -> Option<IpAddr> {
+    if let Some(ip) = std::env::var("NOTES_LAN_IP").ok().and_then(|ip| ip.parse().ok()) {
+        return Some(ip);
+    }
     let socket = UdpSocket::bind("0.0.0.0:0").ok()?;
     socket.connect("8.8.8.8:80").ok()?;
     let ip = socket.local_addr().ok()?.ip();
@@ -42,6 +46,10 @@ pub fn show(ui: &mut Ui, st: &mut State) {
     let p = st.palette;
     if let Some(path) = st.vault_path() {
         vault(ui, st, &path);
+        return;
+    }
+    if st.is_guest() {
+        guest(ui, st);
         return;
     }
     parts::title(ui, &p, "Server & account", "Where your notes are kept, and the account you're signed in with.");
@@ -109,6 +117,24 @@ fn vault(ui: &mut Ui, st: &mut State, path: &std::path::Path) {
         }
     } else if close {
         st.close_vault();
+    }
+}
+
+/// The page someone hosts, joined as a guest: whose it is, and leaving it.
+fn guest(ui: &mut Ui, st: &mut State) {
+    let p = st.palette;
+    parts::title(ui, &p, "Hosted page", "A page someone is hosting on this Wi-Fi. It stays on their computer, and goes when they stop hosting it.");
+    let address = st.net.api.base().trim_start_matches("http://").trim_start_matches("https://").to_owned();
+    let about = format!("Hosted by {}", st.guest_host());
+    server_card(ui, &p, ICON_WIFI_TETHERING, &st.guest_title(), &about, Some(&address));
+    let name = st.me.as_ref().map(|u| u.display_name().to_owned()).unwrap_or_default();
+    parts::row(ui, &p, "Your name", format!("The others see you as {name}."), |_| {});
+    let mut leave = false;
+    parts::row(ui, &p, "Leave", "Back to your own notes. You can join again with the link while it's hosted.", |ui| {
+        leave = parts::button(ui, format!("{}  Leave", ICON_LOGOUT.codepoint), true).clicked();
+    });
+    if leave {
+        st.leave_hosted(None);
     }
 }
 

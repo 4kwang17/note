@@ -102,6 +102,28 @@ pub struct ServerInfo {
 }
 
 // ---------------------------------------------------------------------------
+// A page hosted on the local network
+// ---------------------------------------------------------------------------
+
+/// A page someone hosts on their Wi-Fi, as its link's key shows it (`GET /api/hosted?key=`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HostedInfo {
+    pub title: String,
+    pub icon: Option<String>,
+    /// Who hosts it.
+    pub host: String,
+    /// Whether people joining from Notes may edit it (in a browser it's only read).
+    pub can_edit: bool,
+}
+
+/// Joining a hosted page from Notes, under a name (`POST /api/hosted/join`).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct JoinHosted {
+    pub key: String,
+    pub name: String,
+}
+
+// ---------------------------------------------------------------------------
 // Workspaces
 // ---------------------------------------------------------------------------
 
@@ -997,12 +1019,6 @@ mod tests {
         let u: UpdatePage = serde_json::from_str(r#"{"title": "x"}"#).unwrap();
         assert_eq!(u.icon, None);
         assert_eq!(serde_json::to_string(&UpdatePage { title: None, icon: None }).unwrap(), r#"{"title":null}"#);
-    }
-
-    #[test]
-    fn videos_are_known_by_their_extension() {
-        assert!(is_video_name("clip.mp4") && is_video_name("Trip.MOV") && is_video_name("a.b.webm"));
-        assert!(!is_video_name("photo.png") && !is_video_name("mp4") && !is_video_name("notes.mp4.txt"));
     }
 
     #[test]

@@ -71,6 +71,52 @@ pub struct Docs {
     /// Held while saving, so a flush (such as the last one when stopping) waits for a save
     /// already under way instead of passing over the body it took.
     saving: tokio::sync::Mutex<()>,
+    /// Bodies being loaded into a room or changed without one ([`Docs::edit_many`]); taken
+    /// after `rooms` when both are.
+    busy: Mutex<Busy>,
+    /// Told when bodies changed without a room are saved.
+    offline_done: tokio::sync::Notify,
+}
+
+#[derive(Default)]
+struct Busy {
+    /// Pages whose room is loading, and how many loads are under way.
+    loading: HashMap<Id, usize>,
+    /// Pages changed without a room: no room loads them until they are saved.
+    offline: HashSet<Id>,
+}
+
+/// A change to a page's body, for [`Docs::edit_many`].
+pub type Edit = Box<dyn FnOnce(&BlockDoc, &mut TransactionMut) + Send>;
+
+/// A room load under way (counted in `Busy::loading` until dropped).
+struct Loading<'a>(&'a Docs, Id);
+
+impl Drop for Loading<'_> {
+    fn drop(&mut self) {
+        let mut busy = self.0.busy.lock().expect("docs");
+        if let Some(n) = busy.loading.get_mut(&self.1) {
+            *n -= 1;
+            if *n == 0 {
+                busy.loading.remove(&self.1);
+            }
+        }
+    }
+}
+
+/// Pages changed without a room (released, and their room loads let through, when dropped,
+/// even if the change was abandoned).
+struct Offline<'a>(&'a Docs, Vec<Id>);
+
+impl Drop for Offline<'_> {
+    fn drop(&mut self) {
+        let mut busy = self.0.busy.lock().expect("docs");
+        for page in &self.1 {
+            busy.offline.remove(page);
+        }
+        drop(busy);
+        self.0.offline_done.notify_waiters();
+    }
 }
 
 /// A fresh body: one empty paragraph.
@@ -85,12 +131,18 @@ pub fn load_state(conn: &Connection, page: Id) -> ApiResult<Option<Vec<u8>>> {
     optional(conn.query_row("SELECT state FROM page_docs WHERE page_id = ?", [id_str(page)], |r| r.get(0)))
 }
 
+/// The stored bodies of `pages`.
+fn load_states(conn: &Connection, pages: &[Id]) -> ApiResult<HashMap<Id, Option<Vec<u8>>>> {
+    let mut stmt = conn.prepare_cached("SELECT state FROM page_docs WHERE page_id = ?")?;
+    pages.iter().map(|page| Ok((*page, optional(stmt.query_row([id_str(*page)], |r| r.get(0)))?))).collect()
+}
+
 pub fn store_state(conn: &Connection, page: Id, state: &[u8]) -> ApiResult<()> {
-    conn.execute(
+    conn.prepare_cached(
         "INSERT INTO page_docs (page_id, state, updated_at) VALUES (?, ?, ?)
          ON CONFLICT (page_id) DO UPDATE SET state = excluded.state, updated_at = excluded.updated_at",
-        params![id_str(page), state, db::now_ts()],
-    )?;
+    )?
+    .execute(params![id_str(page), state, db::now_ts()])?;
     Ok(())
 }
 
@@ -126,19 +178,26 @@ fn derive(doc: &Doc) -> Derived {
 /// Writes a body and what it derives; returns the workspace when its links changed.
 fn save_body(conn: &mut Connection, page: Id, state: &[u8], derived: &Derived) -> ApiResult<Option<Id>> {
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let changed = write_body(&tx, page, state, derived)?;
+    tx.commit()?;
+    Ok(changed)
+}
+
+/// [`save_body`] inside a transaction.
+fn write_body(tx: &rusqlite::Transaction, page: Id, state: &[u8], derived: &Derived) -> ApiResult<Option<Id>> {
     let Some(ws): Option<String> = optional(tx.query_row("SELECT workspace_id FROM pages WHERE id = ?", [id_str(page)], |r| r.get(0)))? else {
         // Deleted meanwhile.
         return Ok(None);
     };
-    store_state(&tx, page, state)?;
+    store_state(tx, page, state)?;
     tx.execute(
         "UPDATE pages SET content_text = ?, updated_at = ? WHERE id = ? AND content_text <> ?",
         params![derived.text, db::now_ts(), id_str(page), derived.text],
     )?;
-    crate::search::index_body(&tx, page, &derived.text)?;
+    crate::search::index_body(tx, page, &derived.text)?;
 
     // `[[links]]`: only to other pages of the same workspace.
-    let mut stmt = tx.prepare("SELECT target_id FROM page_links WHERE source_id = ?")?;
+    let mut stmt = tx.prepare_cached("SELECT target_id FROM page_links WHERE source_id = ?")?;
     let before: HashSet<String> = stmt.query_map([id_str(page)], |r| r.get(0))?.collect::<Result<_, _>>()?;
     drop(stmt);
     let mut after: HashSet<String> = HashSet::new();
@@ -146,7 +205,7 @@ fn save_body(conn: &mut Connection, page: Id, state: &[u8], derived: &Derived) -
         if *target == id_str(page) {
             continue;
         }
-        let same: i64 = tx.query_row("SELECT count(*) FROM pages WHERE id = ? AND workspace_id = ?", params![target, ws], |r| r.get(0))?;
+        let same: i64 = tx.prepare_cached("SELECT count(*) FROM pages WHERE id = ? AND workspace_id = ?")?.query_row(params![target, ws], |r| r.get(0))?;
         if same > 0 {
             after.insert(target.clone());
         }
@@ -158,22 +217,32 @@ fn save_body(conn: &mut Connection, page: Id, state: &[u8], derived: &Derived) -
             tx.execute("INSERT INTO page_links (workspace_id, source_id, target_id) VALUES (?, ?, ?)", params![ws, id_str(page), target])?;
         }
     }
-    tx.commit()?;
     Ok(changed.then(|| db::parse_id(&ws)))
 }
 
 impl Docs {
     /// The room of a page, loading the body if needed.
     async fn room(&self, st: &AppState, page: Id) -> ApiResult<Arc<Room>> {
-        {
-            // Touched under the map's lock, which the unloader holds while it decides: a room
-            // handed out here can't be dropped from memory under its new user.
-            let rooms = self.rooms.lock().expect("docs");
-            if let Some(room) = rooms.get(&page) {
-                room.touch();
-                return Ok(room.clone());
-            }
-        }
+        let _loading = loop {
+            let saved = {
+                // Touched under the map's lock, which the unloader holds while it decides: a room
+                // handed out here can't be dropped from memory under its new user.
+                let rooms = self.rooms.lock().expect("docs");
+                if let Some(room) = rooms.get(&page) {
+                    room.touch();
+                    return Ok(room.clone());
+                }
+                // A body being changed without a room is loaded once it is saved.
+                let mut busy = self.busy.lock().expect("docs");
+                if busy.offline.contains(&page) {
+                    self.offline_done.notified()
+                } else {
+                    *busy.loading.entry(page).or_default() += 1;
+                    break Loading(self, page);
+                }
+            };
+            saved.await;
+        };
         let state = st.db.run(move |c| load_state(c, page)).await?;
         let doc = doc_from_state(state.as_deref());
         let fresh = state.is_none();
@@ -292,6 +361,86 @@ impl Docs {
         }
         room.touch();
         Ok(())
+    }
+
+    /// Changes many bodies at once (reading a vault): those open in a room as [`Docs::edit`]
+    /// does, the others built, changed and encoded on every core and saved in one
+    /// transaction, without loading rooms they would stay in. Returns whether any page's
+    /// links changed. Pages saved here aren't reported to the vault as edited.
+    pub async fn edit_many(&self, st: &AppState, edits: Vec<(Id, Edit)>) -> ApiResult<bool> {
+        let mut live: Vec<(Id, Edit)> = Vec::new();
+        let mut offline: Vec<(Id, Edit)> = Vec::new();
+        {
+            let rooms = self.rooms.lock().expect("docs");
+            let mut busy = self.busy.lock().expect("docs");
+            for (page, edit) in edits {
+                if rooms.contains_key(&page) || busy.loading.contains_key(&page) || !busy.offline.insert(page) {
+                    live.push((page, edit));
+                } else {
+                    offline.push((page, edit));
+                }
+            }
+        }
+        let mut links = false;
+        if !offline.is_empty() {
+            let _offline = Offline(self, offline.iter().map(|(page, _)| *page).collect());
+            let pages: Vec<Id> = offline.iter().map(|(page, _)| *page).collect();
+            let mut states = st.db.run(move |c| load_states(c, &pages)).await?;
+            let saved: Vec<(Id, Vec<u8>, Derived)> = tokio::task::spawn_blocking(move || {
+                use rayon::prelude::*;
+                let jobs: Vec<(Id, Edit, Option<Vec<u8>>)> = offline.into_iter().map(|(page, edit)| { let state = states.remove(&page).flatten(); (page, edit, state) }).collect();
+                jobs.into_par_iter()
+                    .map(|(page, edit, state)| {
+                        let doc = doc_from_state(state.as_deref());
+                        if state.is_none() {
+                            note_core::doc::seed_empty_doc(&doc);
+                        }
+                        {
+                            let blocks = BlockDoc::new(&doc);
+                            let mut txn = doc.transact_mut();
+                            edit(&blocks, &mut txn);
+                        }
+                        let state = doc.transact().encode_state_as_update_v1(&StateVector::default());
+                        (page, state, derive(&doc))
+                    })
+                    .collect()
+            })
+            .await
+            .map_err(|e| crate::error::AppError::internal(e.to_string()))?;
+            links = st
+                .db
+                .write(move |tx| {
+                    let mut links = false;
+                    for (page, state, derived) in &saved {
+                        links |= write_body(tx, *page, state, derived)?.is_some();
+                    }
+                    Ok(links)
+                })
+                .await?;
+        }
+        for (page, edit) in live {
+            self.edit(st, page, edit).await?;
+        }
+        Ok(links)
+    }
+
+    /// The current bodies of `pages`, as [`Docs::read_state`] reads one (one query for those
+    /// not in memory).
+    pub async fn read_states(&self, st: &AppState, pages: Vec<Id>) -> ApiResult<HashMap<Id, Option<Vec<u8>>>> {
+        let mut open: Vec<(Id, Arc<Room>)> = Vec::new();
+        let mut rest: Vec<Id> = Vec::new();
+        {
+            let rooms = self.rooms.lock().expect("docs");
+            for p in pages {
+                match rooms.get(&p) {
+                    Some(room) => open.push((p, room.clone())),
+                    None => rest.push(p),
+                }
+            }
+        }
+        let mut out = if rest.is_empty() { HashMap::new() } else { st.db.run(move |c| load_states(c, &rest)).await? };
+        out.extend(open.into_iter().map(|(p, room)| (p, Some(room.state()))));
+        Ok(out)
     }
 
     /// The current body, from memory when the page is open, else from the database.
@@ -444,41 +593,51 @@ pub async fn add_subpage_block_first(st: &AppState, parent: Id, child: Id) -> Ap
 }
 
 async fn insert_subpage_block(st: &AppState, parent: Id, child: Id, first: bool) -> ApiResult<()> {
-    let child_s = id_str(child);
-    st.docs
-        .edit(st, parent, move |blocks, txn| {
-            let view = blocks.read(txn);
-            if extract::subpage_blocks(&view).iter().any(|(_, p)| *p == child_s) {
-                return;
-            }
-            // A page that is just one empty paragraph gets the block in its place.
-            if let [only] = view.blocks.as_slice()
-                && only.kind == BlockType::Paragraph
-                && only.text.is_empty()
-                && only.children.is_empty()
-            {
-                blocks.remove(txn, &only.id);
-            }
-            let block = NewBlock::new(BlockType::Subpage).with_props(BlockProps::subpage(&child_s));
-            let at = if first { Placement::Start(ROOT.into()) } else { Placement::End(ROOT.into()) };
-            blocks.insert(txn, &block, &at);
-        })
-        .await
+    st.docs.edit(st, parent, move |blocks, txn| insert_subpage(blocks, txn, child, first)).await
+}
+
+/// Puts a sub-page block for `child` in a body (at the end, or at the top when `first`) unless
+/// it has one.
+pub(crate) fn insert_subpage(blocks: &BlockDoc, txn: &mut TransactionMut, child: Id, first: bool) {
+    insert_subpages(blocks, txn, &[child], first);
+}
+
+/// [`insert_subpage`] for several children, in order, reading the body once (a folder of a
+/// thousand notes read it a thousand times).
+pub(crate) fn insert_subpages(blocks: &BlockDoc, txn: &mut TransactionMut, children: &[Id], first: bool) {
+    let view = blocks.read(txn);
+    let mut shown: HashSet<String> = extract::subpage_blocks(&view).into_iter().map(|(_, p)| p).collect();
+    let new: Vec<String> = children.iter().map(|c| id_str(*c)).filter(|c| shown.insert(c.clone())).collect();
+    if new.is_empty() {
+        return;
+    }
+    // A page that is just one empty paragraph gets the blocks in its place.
+    if let [only] = view.blocks.as_slice()
+        && only.kind == BlockType::Paragraph
+        && only.text.is_empty()
+        && only.children.is_empty()
+    {
+        blocks.remove(txn, &only.id);
+    }
+    let made: Vec<NewBlock> = new.iter().map(|c| NewBlock::new(BlockType::Subpage).with_props(BlockProps::subpage(c))).collect();
+    let at = if first { Placement::Start(ROOT.into()) } else { Placement::End(ROOT.into()) };
+    blocks.insert_many(txn, &made, &at);
 }
 
 /// Removes `child`'s sub-page blocks from `parent`'s body.
 pub async fn remove_subpage_block(st: &AppState, parent: Id, child: Id) -> ApiResult<()> {
+    st.docs.edit(st, parent, move |blocks, txn| remove_subpage(blocks, txn, child)).await
+}
+
+/// Takes `child`'s sub-page blocks out of a body.
+pub(crate) fn remove_subpage(blocks: &BlockDoc, txn: &mut TransactionMut, child: Id) {
     let child_s = id_str(child);
-    st.docs
-        .edit(st, parent, move |blocks, txn| {
-            let view = blocks.read(txn);
-            for (block, page) in extract::subpage_blocks(&view) {
-                if page == child_s {
-                    blocks.remove(txn, &block);
-                }
-            }
-        })
-        .await
+    let view = blocks.read(txn);
+    for (block, page) in extract::subpage_blocks(&view) {
+        if page == child_s {
+            blocks.remove(txn, &block);
+        }
+    }
 }
 
 /// Saves changed bodies every second until `stop` fires (or its sender is dropped), then

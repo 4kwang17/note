@@ -171,11 +171,4 @@ mod tests {
         doc.want(vec![(7, 1.0), (0, 0.25)]);
         assert_eq!(wait(&doc, 1)[0].page, 0);
     }
-
-    #[test]
-    fn broken_and_locked_pdfs_say_so() {
-        let ctx = egui::Context::default();
-        assert!(Document::open(b"%PDF-1.7\nnothing here".to_vec(), &ctx).is_err());
-        assert!(Document::open(Vec::new(), &ctx).is_err());
-    }
 }

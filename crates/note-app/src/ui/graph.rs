@@ -645,7 +645,12 @@ fn header(ui: &mut Ui, st: &mut State, options: &mut Options) -> bool {
             }
             if !beside {
                 ui.add_space(2.0);
-                ui.horizontal(|ui| changed = switches(ui, options, &p));
+                // Narrower still (half a screen), one switch under the other.
+                if switches_w <= width {
+                    ui.horizontal(|ui| changed = switches(ui, options, &p));
+                } else {
+                    changed = switches(ui, options, &p);
+                }
             }
         });
     });
@@ -684,7 +689,7 @@ fn filter_box(ui: &mut Ui, filter: &mut String, width: f32, p: &Palette) {
     let clear = !filter.is_empty();
     let edit = Rect::from_min_max(pos2(rect.left() + 30.0, rect.top()), pos2(rect.right() - if clear { 28.0 } else { 8.0 }, rect.bottom()));
     let mut child = ui.new_child(UiBuilder::new().max_rect(edit).layout(Layout::left_to_right(Align::Center)));
-    child.add(TextEdit::singleline(filter).id(id).frame(Frame::NONE).hint_text("Filter pages…").font(font(13.5)).desired_width(edit.width()).margin(Margin::symmetric(0, 6)));
+    child.add(TextEdit::singleline(filter).id(id).frame(Frame::NONE.inner_margin(Margin::symmetric(0, 6))).hint_text("Filter pages…").font(font(13.5)).desired_width(edit.width()));
     if clear {
         let x = Rect::from_center_size(pos2(rect.right() - 15.0, rect.center().y), vec2(20.0, 20.0));
         let resp = ui.interact(x, id.with("clear"), Sense::click()).on_hover_text("Clear filter");

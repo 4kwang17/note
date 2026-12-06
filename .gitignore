@@ -14,6 +14,9 @@
 /voice/__pycache__/
 /voice/test-*.wav
 /voice/*.log
+# The app's own files (home/ in the Notes folder: prefs, vault caches, saved audio, working
+# copies of attached files; NOTES_HOME names another folder).
+/home/
 # The study site (study/ in the Notes folder: its lessons, slide pictures and authoring
 # tools), read by the study site import.
 /study/

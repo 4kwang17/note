@@ -3680,7 +3680,9 @@ dependencies = [
  "mathcat",
  "note-core",
  "note-server",
+ "qrcode",
  "raw-window-handle",
+ "rayon",
  "reqwest",
  "resvg",
  "rfd",
@@ -3715,6 +3717,7 @@ dependencies = [
  "csv",
  "encoding_rs",
  "pulldown-cmark",
+ "rayon",
  "scraper",
  "serde",
  "serde_json",
@@ -3735,12 +3738,14 @@ dependencies = [
  "chrono",
  "chrono-tz",
  "futures-util",
+ "libc",
  "mime_guess",
  "note-core",
  "notify",
  "r2d2",
  "r2d2_sqlite",
  "rand 0.10.3",
+ "rayon",
  "reqwest",
  "rusqlite",
  "serde",
@@ -4823,6 +4828,12 @@ name = "pxfm"
 version = "0.1.30"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
+
+[[package]]
+name = "qrcode"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ace1a365f55004297f2cf24acfd96d02966246ca423385273b58a7dc873ee14d"
 
 [[package]]
 name = "quick-error"

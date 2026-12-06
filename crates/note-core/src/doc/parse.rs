@@ -467,7 +467,7 @@ pub fn looks_like_markdown(text: &str) -> bool {
 mod tests {
     use super::*;
     use crate::doc::markdown::blocks_to_markdown;
-    use crate::doc::{Block, BlockDoc, Placement, ROOT};
+    use crate::doc::{BlockDoc, Placement, ROOT};
     use yrs::{Doc, Transact};
 
     fn round_trip(md: &str) -> String {
@@ -484,7 +484,7 @@ mod tests {
     }
 
     #[test]
-    fn parses_block_types() {
+    fn parses_block_types_nesting_and_images() {
         let blocks = markdown_to_blocks(
             "# Title\n\ntext **bold**\n\n- a\n- [x] done\n\n1. one\n\n> quote\n\n> 💡 tip\n\n```rust\nfn x() {}\n```\n\n---\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n\n$$\nx^2\n$$\n",
         );
@@ -509,22 +509,18 @@ mod tests {
         assert_eq!(blocks[6].text.as_str(), "tip");
         assert_eq!(blocks[7].props.language, "rust");
         assert_eq!(blocks[9].rows.len(), 2);
+        // Nested items and images.
+        let blocks = markdown_to_blocks("- parent\n  - child\n\n![x](https://e.com/i.png)\n");
+        assert_eq!(blocks[0].children[0].text.as_str(), "child");
+        assert_eq!(blocks[1].kind, BlockType::Image);
+        assert_eq!(blocks[1].props.url, "https://e.com/i.png");
+        assert_eq!(blocks[1].props.caption, "x");
     }
 
     #[test]
     fn round_trips_export() {
         let md = "## Heading\n\nSome **bold** and *it* `code` [link](https://e.com)\n\n- a\n  - nested\n- b\n1. one\n2. two\n- [ ] todo\n\n> 🔥 hot\n\n```js\nlet x = 1\n```\n\n---\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n\n![cap](/api/assets/abc-123)\n\nsee [page](notes-page:11111111-2222-3333-4444-555555555555)\n\n$$\nE=mc^2\n$$\n";
         assert_eq!(round_trip(md), md);
-    }
-
-    #[test]
-    fn nested_items_and_images() {
-        let blocks = markdown_to_blocks("- parent\n  - child\n\n![x](https://e.com/i.png)\n");
-        assert_eq!(blocks[0].children[0].text.as_str(), "child");
-        assert_eq!(blocks[1].kind, BlockType::Image);
-        assert_eq!(blocks[1].props.url, "https://e.com/i.png");
-        assert_eq!(blocks[1].props.caption, "x");
-        let _ = Block::new(BlockType::Paragraph);
     }
 
     #[test]

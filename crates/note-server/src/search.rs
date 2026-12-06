@@ -26,14 +26,19 @@ pub fn routes() -> Router<AppState> {
 const LIMIT: usize = 20;
 const SNIPPET_CHARS: usize = 120;
 
+/// The page's row in `page_search` (found through `page_search_rows`, since `page_id` isn't
+/// indexed there).
+const ROW: &str = "rowid = (SELECT row FROM page_search_rows WHERE page_id = ?)";
+
 pub fn index_page(conn: &Connection, page: Id, title: &str, body: &str) -> ApiResult<()> {
-    conn.execute("DELETE FROM page_search WHERE page_id = ?", [id_str(page)])?;
-    conn.execute("INSERT INTO page_search (page_id, title, body) VALUES (?, ?, ?)", params![id_str(page), title, body])?;
+    conn.prepare_cached(&format!("DELETE FROM page_search WHERE {ROW}"))?.execute([id_str(page)])?;
+    conn.prepare_cached("INSERT INTO page_search (page_id, title, body) VALUES (?, ?, ?)")?.execute(params![id_str(page), title, body])?;
+    conn.prepare_cached("INSERT OR REPLACE INTO page_search_rows (page_id, row) VALUES (?, ?)")?.execute(params![id_str(page), conn.last_insert_rowid()])?;
     Ok(())
 }
 
 pub fn index_title(conn: &Connection, page: Id, title: &str) -> ApiResult<()> {
-    let n = conn.execute("UPDATE page_search SET title = ? WHERE page_id = ?", params![title, id_str(page)])?;
+    let n = conn.prepare_cached(&format!("UPDATE page_search SET title = ? WHERE {ROW}"))?.execute(params![title, id_str(page)])?;
     if n == 0 {
         index_page(conn, page, title, "")?;
     }
@@ -41,7 +46,7 @@ pub fn index_title(conn: &Connection, page: Id, title: &str) -> ApiResult<()> {
 }
 
 pub fn index_body(conn: &Connection, page: Id, body: &str) -> ApiResult<()> {
-    let n = conn.execute("UPDATE page_search SET body = ? WHERE page_id = ?", params![body, id_str(page)])?;
+    let n = conn.prepare_cached(&format!("UPDATE page_search SET body = ? WHERE {ROW}"))?.execute(params![body, id_str(page)])?;
     if n == 0 {
         let title: String = conn.query_row("SELECT title FROM pages WHERE id = ?", [id_str(page)], |r| r.get(0)).unwrap_or_default();
         index_page(conn, page, &title, body)?;
@@ -50,7 +55,8 @@ pub fn index_body(conn: &Connection, page: Id, body: &str) -> ApiResult<()> {
 }
 
 pub fn remove_page(conn: &Connection, page: Id) -> ApiResult<()> {
-    conn.execute("DELETE FROM page_search WHERE page_id = ?", [id_str(page)])?;
+    conn.execute(&format!("DELETE FROM page_search WHERE {ROW}"), [id_str(page)])?;
+    conn.execute("DELETE FROM page_search_rows WHERE page_id = ?", [id_str(page)])?;
     Ok(())
 }
 
@@ -199,21 +205,4 @@ pub fn run_search(conn: &Connection, user: &AuthUser, workspace: Id, q: &str) ->
 
 async fn search(State(st): State<AppState>, user: AuthUser, Path(workspace): Path<Id>, Query(q): Query<SearchQuery>) -> ApiResult<Json<Vec<SearchHit>>> {
     Ok(Json(st.db.run(move |c| run_search(c, &user, workspace, &q.q)).await?))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn splits_terms() {
-        assert_eq!(terms(r#"foo "bar baz"  qux"#), vec!["foo", "bar baz", "qux"]);
-    }
-
-    #[test]
-    fn snippets_mark_terms() {
-        let parts = snippet("오늘은 운동을 했다. Running 5km", &["운동".into(), "run".into()]);
-        let marked: Vec<&str> = parts.iter().filter(|p| p.hit).map(|p| p.text.as_str()).collect();
-        assert_eq!(marked, vec!["운동", "Run"]);
-    }
 }

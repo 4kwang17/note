@@ -11,6 +11,7 @@ path = "src/main.rs"
 
 [dependencies]
 note-core.workspace = true
+rayon.workspace = true
 
 anyhow.workspace = true
 argon2 = "0.6"
@@ -36,6 +37,10 @@ yrs.workspace = true
 zip = { version = "9.0", default-features = false, features = ["deflate"] }
 chrono-tz = "0.10"
 notify = "8"
+
+# Giving memory freed after reading a vault back to the system (vault::release_memory).
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
 
 [dev-dependencies]
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "multipart", "query"] }

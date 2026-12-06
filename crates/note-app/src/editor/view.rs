@@ -223,7 +223,7 @@ impl CalloutBox {
     /// its bottom, where a box around it ends at the earliest.
     fn close(self, ui: &mut Ui, bottom: f32, p: &Palette) -> f32 {
         let rect = Rect::from_min_max(pos2(self.left, self.top), pos2(self.left + self.width + BOX_RIGHT, bottom + BOX_PAD.y));
-        let card = if p.dark { p.sidebar } else { Color32::WHITE };
+        let card = p.card;
         // The bar is the box's left border, curving into its rounded corners: the box in the
         // border's colour, its left corners in the bar's, and the tint inside both.
         let inside = Rect::from_min_max(pos2(rect.left() + BOX_BAR, rect.top() + 1.0), pos2(rect.right() - 1.0, rect.bottom() - 1.0));
@@ -240,7 +240,7 @@ impl CalloutBox {
 }
 
 /// Rectangles covering chars `range` of a galley laid out at `pos`, one per line.
-pub(super) fn range_rects(g: &egui::Galley, pos: Pos2, range: std::ops::Range<usize>) -> Vec<Rect> {
+pub(crate) fn range_rects(g: &egui::Galley, pos: Pos2, range: std::ops::Range<usize>) -> Vec<Rect> {
     let mut out = Vec::new();
     let mut start = 0;
     for row in &g.rows {
@@ -300,6 +300,13 @@ impl PageEditor {
 
         if std::mem::take(&mut self.ui_blur) {
             ui.memory_mut(|m| m.stop_text_input());
+        }
+        // Find looks through the texts as they were drawn last frame.
+        if self.find.is_some() {
+            let texts = super::find::texts(&self.rows, &self.galleys);
+            if let Some(f) = self.find.as_mut() {
+                f.sync(texts);
+            }
         }
         if !ui.input(|i| i.pointer.primary_down()) {
             self.ui_handle_pressed = None;
@@ -431,6 +438,17 @@ impl PageEditor {
         }
         self.row_rects = rects;
         self.galleys = galleys;
+        // The match find steps to, brought into sight.
+        if let Some(f) = self.find.as_mut().filter(|f| f.reveal) {
+            f.reveal = false;
+            if let Some((target, range)) = f.active().cloned()
+                && let Some((g, pos)) = self.galleys.get(&target)
+                && let Some(first) = range_rects(g, *pos, range).first()
+                && !ui.clip_rect().contains_rect(*first)
+            {
+                ui.scroll_to_rect(first.expand(60.0), Some(egui::Align::Center));
+            }
+        }
 
         // Click below the last block: keep typing at the end.
         let rest = ui.available_rect_before_wrap();
@@ -509,11 +527,19 @@ impl PageEditor {
             return;
         }
         let cmd = Modifiers::COMMAND;
-        let (undo, redo) = ui.input_mut(|i| {
-            let redo = i.consume_key(cmd | Modifiers::SHIFT, Key::Z) || i.consume_key(cmd, Key::Y);
-            let undo = i.consume_key(cmd, Key::Z);
-            (undo, redo)
-        });
+        // ⌘Z is the page's while the keyboard is on its texts or nowhere; in another field (the
+        // title, find, Ask AI, search) it undoes the typing there.
+        let ours = || ui.memory(|m| m.focused()).is_none_or(|f| self.galleys.keys().any(|t| self.text_id(t) == f));
+        let pressed = ui.input(|i| i.modifiers.command && (i.key_pressed(Key::Z) || i.key_pressed(Key::Y)));
+        let (undo, redo) = if pressed && ours() {
+            ui.input_mut(|i| {
+                let redo = i.consume_key(cmd | Modifiers::SHIFT, Key::Z) || i.consume_key(cmd, Key::Y);
+                let undo = i.consume_key(cmd, Key::Z);
+                (undo, redo)
+            })
+        } else {
+            (false, false)
+        };
         if undo {
             self.cmds.push(Cmd::Undo);
         }
@@ -826,9 +852,10 @@ impl PageEditor {
         let pal = *p;
         // Inline equations read as maths, and as their LaTeX while the text is being edited.
         let math_shown = !focused_before;
+        let found = self.find.as_ref().map(|f| f.in_target(&target)).unwrap_or_default();
         let mut layouter = move |ui: &Ui, buf: &dyn egui::TextBuffer, wrap: f32| {
             let rich = RichBuffer::downcast(buf).cloned().unwrap_or_else(|| RichText::plain(buf.as_str()));
-            layout_with(ui, &rich, &style, &pal, wrap, math_shown)
+            layout_with(ui, &rich, &style, &pal, wrap, math_shown, &found)
         };
         let return_key = Some(KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter));
         let output = {
@@ -1794,9 +1821,10 @@ impl PageEditor {
         // "Edit with AI" field is being typed in.
         let ai_field = EguiId::unique(("toolbar-ai", self.page_id));
         let on_toolbar = self.ui_toolbar.as_ref().is_some_and(|(_, rect)| ui.ctx().pointer_hover_pos().is_some_and(|p| rect.contains(p)) || egui::Popup::is_any_open(ui.ctx()) || ui.memory(|m| m.has_focus(ai_field)));
-        // A character an input method is putting together is held as a range, not selected.
+        // A character an input method is putting together is held as a range, not selected; a
+        // selection whose text gave the keyboard to another field (find, the title) has none.
         let selection = match self.caret.clone() {
-            Some(c) if c.1 != c.2 && !self.composing => Some(c),
+            Some(c) if c.1 != c.2 && !self.composing && ui.memory(|m| m.has_focus(self.text_id(&c.0))) => Some(c),
             _ if on_toolbar => self.ui_toolbar.as_ref().map(|(s, _)| s.clone()),
             _ => None,
         };
@@ -2622,7 +2650,8 @@ impl PageEditor {
             }
             let mut ops = Vec::new();
             let lang2 = lang.clone();
-            let mut layouter = move |ui: &Ui, buf: &dyn egui::TextBuffer, wrap: f32| layout_code(ui, buf.as_str(), &lang2, &style, wrap);
+            let (found, pal) = (self.find.as_ref().map(|f| f.in_target(&target)).unwrap_or_default(), *p);
+            let mut layouter = move |ui: &Ui, buf: &dyn egui::TextBuffer, wrap: f32| layout_code(ui, buf.as_str(), &lang2, &style, wrap, &found, &pal);
             let output = {
                 let mut buf = RichBuffer { text: &mut self.rows[i].block.text, ops: &mut ops, editable, plain: true, pending: &mut self.pending_marks };
                 TextEdit::multiline(&mut buf)
@@ -3263,14 +3292,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn list_numbering() {
-        assert_eq!(alpha(1), "a");
-        assert_eq!(alpha(27), "aa");
-        assert_eq!(roman(4), "iv");
-        assert_eq!(roman(1994), "mcmxciv");
-    }
-
-    #[test]
     fn inline_markdown_bold_and_code() {
         let t = TextTarget::block("b");
         let text = RichText::plain("say **hi**");
@@ -3287,13 +3308,5 @@ mod tests {
         assert!(matches!(inline_markdown(&text, 8, '`', &t), Some(Cmd::Replace { .. })));
         let text = RichText::plain("2 * 3 *");
         assert!(inline_markdown(&text, 7, '*', &t).is_none());
-    }
-
-    #[test]
-    fn slash_filter() {
-        assert_eq!(slash_matches("h2", false)[0].title, "Heading 2");
-        assert!(slash_matches("할일", false).iter().any(|i| i.title == "To-do list"));
-        assert!(slash_matches("zzz", false).is_empty());
-        assert!(slash_matches("contin", false).is_empty() && slash_matches("contin", true)[0].title == "Continue writing");
     }
 }

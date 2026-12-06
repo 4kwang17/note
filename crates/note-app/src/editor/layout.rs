@@ -1,6 +1,7 @@
 //! Formatted text to an egui galley: marks become fonts, colours, underlines and
 //! backgrounds; block types set the base size and style.
 
+use std::ops::Range;
 use std::sync::Arc;
 
 use egui::text::{LayoutJob, TextFormat};
@@ -113,13 +114,27 @@ pub fn format(marks: &Marks, style: &TextStyle, p: &Palette) -> TextFormat {
 
 /// Lays out formatted text for a `TextEdit`.
 pub fn layout(ui: &Ui, rich: &RichText, style: &TextStyle, p: &Palette, wrap_width: f32) -> Arc<Galley> {
-    layout_with(ui, rich, style, p, wrap_width, false)
+    layout_with(ui, rich, style, p, wrap_width, false, &[])
+}
+
+/// Shades what find found (char ranges, each with whether it's the one being looked at) in a
+/// job laid out a char per char of the text.
+fn shade_found(job: &mut LayoutJob, found: &[(Range<usize>, bool)], p: &Palette) {
+    if found.is_empty() {
+        return;
+    }
+    let bytes: Vec<usize> = job.text.char_indices().map(|(b, _)| b).chain([job.text.len()]).collect();
+    let at = |c: usize| bytes[c.min(bytes.len() - 1)];
+    let ranges: Vec<(usize, usize)> = found.iter().map(|(r, _)| (at(r.start), at(r.end))).collect();
+    let (all, active) = p.find_colors();
+    crate::ui::highlight::highlight_matches(job, &ranges, found.iter().position(|(_, a)| *a), all, active);
 }
 
 /// [`layout`], with `math_shown` drawing inline equations as readable Unicode instead of
-/// their LaTeX (for text not being edited). The galley keeps a glyph per character, the
-/// characters that show nothing drawn at no width, so positions in it are the text's.
-pub fn layout_with(ui: &Ui, rich: &RichText, style: &TextStyle, p: &Palette, wrap_width: f32, math_shown: bool) -> Arc<Galley> {
+/// their LaTeX (for text not being edited), and what find `found` shaded. The galley keeps a
+/// glyph per character, the characters that show nothing drawn at no width, so positions in it
+/// are the text's.
+pub fn layout_with(ui: &Ui, rich: &RichText, style: &TextStyle, p: &Palette, wrap_width: f32, math_shown: bool, found: &[(Range<usize>, bool)]) -> Arc<Galley> {
     let mut job = LayoutJob::default();
     job.wrap.max_width = wrap_width;
     job.keep_trailing_whitespace = true;
@@ -145,11 +160,12 @@ pub fn layout_with(ui: &Ui, rich: &RichText, style: &TextStyle, p: &Palette, wra
         }
         job.append(&run.0, 0.0, if run.1 { shown } else { hidden });
     }
+    shade_found(&mut job, found, p);
     ui.fonts_mut(|f| f.layout_job(job))
 }
 
-/// Lays out code with syntax highlighting (plain text, no marks).
-pub fn layout_code(ui: &Ui, code: &str, language: &str, style: &TextStyle, wrap_width: f32) -> Arc<Galley> {
+/// Lays out code with syntax highlighting (plain text, no marks), with what find `found` shaded.
+pub fn layout_code(ui: &Ui, code: &str, language: &str, style: &TextStyle, wrap_width: f32, found: &[(Range<usize>, bool)], p: &Palette) -> Arc<Galley> {
     let theme = egui_extras::syntax_highlighting::CodeTheme::from_style(ui.style());
     let lang = if language.is_empty() { "txt" } else { language };
     let mut job = egui_extras::syntax_highlighting::highlight(ui.ctx(), ui.style(), &theme, code, lang);
@@ -161,5 +177,6 @@ pub fn layout_code(ui: &Ui, code: &str, language: &str, style: &TextStyle, wrap_
     if job.sections.is_empty() {
         job.append("", 0.0, TextFormat { font_id: FontId::new(style.size, FontFamily::Monospace), color: style.color, ..Default::default() });
     }
+    shade_found(&mut job, found, p);
     ui.fonts_mut(|f| f.layout_job(job))
 }

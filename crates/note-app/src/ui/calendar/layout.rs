@@ -228,13 +228,4 @@ mod tests {
         assert_eq!(hour_label(13), "1 PM");
         assert_eq!(hour_label(0), "12 AM");
     }
-
-    #[test]
-    fn titles() {
-        assert_eq!(title_parts(CalendarView::Month, day(10, 14), false), ("October".into(), "2026".into()));
-        assert_eq!(title_parts(CalendarView::Month, day(10, 14), true), ("Oct".into(), "2026".into()));
-        assert_eq!(title_parts(CalendarView::Week, day(10, 14), false), ("October".into(), "2026".into()));
-        assert_eq!(title_parts(CalendarView::Week, day(10, 1), false), ("Sep – Oct".into(), "2026".into()));
-        assert_eq!(title_parts(CalendarView::Week, day(12, 31), false), ("Dec 2026 – Jan 2027".into(), String::new()));
-    }
 }

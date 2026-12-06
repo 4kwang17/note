@@ -18,6 +18,7 @@
 //! concurrent moves are broken the same way.
 
 pub mod extract;
+pub mod html;
 pub mod markdown;
 pub mod parse;
 
@@ -731,12 +732,17 @@ impl BlockDoc {
         self.write_block(txn, block, &parent, &pos)
     }
 
-    /// Inserts consecutive siblings; returns their ids in order.
+    /// Inserts consecutive siblings; returns their ids in order. Their places are worked out
+    /// once (placing each after the last read every block each time: a page's blocks cost the
+    /// square of their number).
     pub fn insert_many(&self, txn: &mut TransactionMut, blocks: &[NewBlock], at: &Placement) -> Vec<String> {
-        let mut ids: Vec<String> = Vec::with_capacity(blocks.len());
-        for (i, b) in blocks.iter().enumerate() {
-            let place = if i == 0 { at.clone() } else { Placement::After(ids[i - 1].clone()) };
-            ids.push(self.insert(txn, b, &place));
+        let Some((first, rest)) = blocks.split_first() else { return Vec::new() };
+        let (parent, pos) = self.place(txn, at, None);
+        let next = self.children_of(txn, &parent).into_iter().map(|(_, p)| p).find(|p| *p > pos);
+        let keys = crate::position::keys_between(Some(&pos), next.as_deref(), rest.len());
+        let mut ids = vec![self.write_block(txn, first, &parent, &pos)];
+        for (b, key) in rest.iter().zip(keys) {
+            ids.push(self.write_block(txn, b, &parent, &key));
         }
         ids
     }
@@ -980,7 +986,7 @@ mod tests {
     }
 
     #[test]
-    fn insert_read_and_order() {
+    fn insert_move_remove_and_order() {
         let doc = Doc::new();
         let bd = BlockDoc::new(&doc);
         let mut txn = doc.transact_mut();
@@ -994,10 +1000,9 @@ mod tests {
             texts(&view),
             vec![("first".into(), 0), ("a".into(), 0), ("b".into(), 0), ("c".into(), 0), ("child".into(), 1)]
         );
-    }
+        drop(txn);
 
-    #[test]
-    fn move_remove_and_cycles() {
+        // Moves, removes, and no moves into a block's own subtree.
         let doc = Doc::new();
         let bd = BlockDoc::new(&doc);
         let mut txn = doc.transact_mut();
@@ -1075,7 +1080,7 @@ mod tests {
     }
 
     #[test]
-    fn indent_is_kept_through_types_and_saved_blocks() {
+    fn indent_and_image_width_are_kept_in_range() {
         let doc = Doc::new();
         let bd = BlockDoc::new(&doc);
         let mut txn = doc.transact_mut();
@@ -1096,10 +1101,9 @@ mod tests {
         assert_eq!(old.indent, 0);
         // Markdown doesn't hold it.
         assert_eq!(markdown::blocks_to_markdown(&view.blocks).trim(), "- in");
-    }
+        drop(txn);
 
-    #[test]
-    fn image_width_is_set_kept_in_range_and_cleared() {
+        // An image's width is set, kept in range and cleared.
         let doc = Doc::new();
         let bd = BlockDoc::new(&doc);
         let mut txn = doc.transact_mut();

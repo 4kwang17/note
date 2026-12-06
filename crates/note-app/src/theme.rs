@@ -258,6 +258,8 @@ pub enum ThemePref {
     System,
     Light,
     Dark,
+    /// Light, in an e-ink reader's colours: soft grey paper and ink-black text.
+    Paper,
 }
 
 /// The app's look as a whole: its own, or the study site's (Geist, neutral greys, an indigo
@@ -335,9 +337,13 @@ impl Style {
 #[derive(Clone, Copy, Debug)]
 pub struct Palette {
     pub dark: bool,
+    /// The e-ink paper colours ([`ThemePref::Paper`]).
+    pub paper: bool,
     pub style: Style,
     pub bg: Color32,
     pub sidebar: Color32,
+    /// A surface a step above the page: popups, cards, the reading bar.
+    pub card: Color32,
     pub text: Color32,
     pub muted: Color32,
     pub faint: Color32,
@@ -356,23 +362,26 @@ pub struct Palette {
 }
 
 impl Palette {
-    pub fn new(dark: bool, accent: Accent, style: Style) -> Palette {
+    pub fn new(dark: bool, paper: bool, accent: Accent, style: Style) -> Palette {
         let accent_color = accent.color(dark);
         let selection = if accent == Accent::Neutral { Color32::from_rgb(35, 131, 226) } else { accent_color };
         let p = Palette::notes(dark, accent_color, selection);
-        match style {
+        let p = match style {
             Style::Notes => p,
             Style::Study => p.study(),
-        }
+        };
+        if paper && !dark { p.paper(accent == Accent::Neutral) } else { p }
     }
 
     fn notes(dark: bool, accent_color: Color32, selection: Color32) -> Palette {
         if dark {
             Palette {
                 dark,
+                paper: false,
                 style: Style::Notes,
                 bg: Color32::from_rgb(25, 25, 25),
                 sidebar: Color32::from_rgb(32, 32, 32),
+                card: Color32::from_rgb(32, 32, 32),
                 text: Color32::from_rgb(222, 222, 220),
                 muted: Color32::from_rgb(155, 155, 155),
                 faint: Color32::from_rgb(98, 98, 98),
@@ -392,9 +401,11 @@ impl Palette {
         } else {
             Palette {
                 dark,
+                paper: false,
                 style: Style::Notes,
                 bg: Color32::WHITE,
                 sidebar: Color32::from_rgb(248, 248, 247),
+                card: Color32::WHITE,
                 text: Color32::from_rgb(40, 40, 38),
                 muted: Color32::from_rgb(120, 119, 116),
                 faint: Color32::from_rgb(170, 169, 166),
@@ -423,6 +434,7 @@ impl Palette {
                 style: Style::Study,
                 bg: grey(10),
                 sidebar: grey(16),
+                card: grey(16),
                 text: grey(250),
                 muted: grey(171),
                 faint: grey(115),
@@ -440,6 +452,7 @@ impl Palette {
                 style: Style::Study,
                 bg: Color32::WHITE,
                 sidebar: grey(250),
+                card: Color32::WHITE,
                 text: grey(10),
                 muted: grey(99),
                 faint: grey(161),
@@ -452,6 +465,32 @@ impl Palette {
                 danger: Color32::from_rgb(220, 38, 38),
                 ..self
             }
+        }
+    }
+
+    /// An e-ink reader's colours: soft grey paper with a touch of warmth, ink-black text, greys
+    /// for the rest; selections in grey too unless an accent was picked.
+    fn paper(self, neutral: bool) -> Palette {
+        let tone = paper_tone;
+        let ink = Color32::from_rgb(30, 30, 29);
+        Palette {
+            paper: true,
+            bg: tone(233),
+            sidebar: tone(225),
+            card: tone(242),
+            text: ink,
+            muted: tone(98),
+            faint: tone(148),
+            border: tone(211),
+            hover: Color32::from_black_alpha(12),
+            selected: Color32::from_black_alpha(20),
+            link: Color32::from_rgb(55, 65, 78),
+            code_bg: tone(222),
+            code_text: ink,
+            danger: Color32::from_rgb(168, 52, 46),
+            selection: if neutral { Color32::from_black_alpha(46) } else { self.selection },
+            block_selection: if neutral { Color32::from_black_alpha(18) } else { self.block_selection },
+            ..self
         }
     }
 
@@ -498,6 +537,15 @@ impl Palette {
         };
         let (r, g, b) = if self.dark { dark } else { light };
         Color32::from_rgb(r, g, b)
+    }
+
+    /// Find's shading: every match, and the one being looked at.
+    pub fn find_colors(&self) -> (Color32, Color32) {
+        if self.dark {
+            (Color32::from_rgba_unmultiplied(234, 179, 8, 65), Color32::from_rgba_unmultiplied(249, 115, 22, 130))
+        } else {
+            (Color32::from_rgba_unmultiplied(253, 224, 71, 130), Color32::from_rgba_unmultiplied(251, 146, 60, 165))
+        }
     }
 
     /// A named background (highlight) colour.
@@ -578,7 +626,29 @@ pub fn visuals(p: &Palette) -> Visuals {
     if p.style == Style::Study {
         study_visuals(&mut v, p);
     }
+    if p.paper {
+        paper_visuals(&mut v, p);
+    }
     v
+}
+
+/// A grey of e-ink paper: a touch warm (red over green over blue), never greenish.
+fn paper_tone(v: u8) -> Color32 {
+    Color32::from_rgb(v, v - 1, v - 3)
+}
+
+/// Paper's surfaces: popups and fields a lighter sheet, buttons a step darker than the page.
+fn paper_visuals(v: &mut Visuals, p: &Palette) {
+    let tone = paper_tone;
+    v.window_fill = p.card;
+    v.extreme_bg_color = p.card;
+    v.window_shadow.color = Color32::from_black_alpha(22);
+    v.popup_shadow.color = Color32::from_black_alpha(22);
+    for (w, fill) in [(&mut v.widgets.inactive, tone(222)), (&mut v.widgets.hovered, tone(213)), (&mut v.widgets.active, tone(204))] {
+        w.bg_fill = fill;
+        w.weak_bg_fill = fill;
+    }
+    v.widgets.open.weak_bg_fill = tone(213);
 }
 
 /// The study site's surfaces: neutral button greys, popovers a step above the page, and rounder

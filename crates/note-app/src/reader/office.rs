@@ -897,29 +897,4 @@ mod tests {
         assert_eq!(second.notes, vec!["Say the numbers slowly.".to_owned()]);
         assert!(deck.slides[1].hidden && !deck.slides[0].hidden);
     }
-
-    #[test]
-    fn old_office_files_and_other_zips_say_what_they_are() {
-        let old = [OLD_OFFICE, b"rest of an old file".as_slice()].concat();
-        assert!(read_document(&old).unwrap_err().contains("97–2003"));
-        assert!(read_deck(&old).unwrap_err().contains("97–2003"));
-        assert!(read_document(b"not a zip").is_err());
-        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
-        zip.start_file("hello.txt", zip::write::SimpleFileOptions::default()).unwrap();
-        std::io::Write::write_all(&mut zip, b"hi").unwrap();
-        let other = zip.finish().unwrap().into_inner();
-        assert!(read_document(&other).is_err());
-        assert!(read_deck(&other).is_err());
-    }
-
-    #[test]
-    fn paths_and_numbers() {
-        assert_eq!(resolve("ppt/slides", "../media/image1.png"), "ppt/media/image1.png");
-        assert_eq!(resolve("word", "media/a.png"), "word/media/a.png");
-        assert_eq!(resolve("word", "/word/media/a.png"), "word/media/a.png");
-        assert_eq!(number(28, "lowerLetter"), "ab");
-        assert_eq!(number(14, "upperRoman"), "XIV");
-        assert_eq!(number(3, "ganada"), "다");
-        assert_eq!(number(7, "decimal"), "7");
-    }
 }

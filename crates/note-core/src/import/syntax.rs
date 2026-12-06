@@ -478,7 +478,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn reads_front_matter() {
+    fn reads_front_matter_and_notion_properties() {
         let (props, body) = front_matter("---\ntitle: \"My note\"\ntags: [a, b]\naliases:\n  - one\n  - two\nicon: 🌱\n---\n# Body\n");
         assert_eq!(props, vec![("title".into(), "My note".into()), ("tags".into(), "a, b".into()), ("aliases".into(), "one, two".into()), ("icon".into(), "🌱".into())]);
         assert_eq!(body, "# Body\n");
@@ -486,20 +486,25 @@ mod tests {
         assert!(props.is_empty());
         assert_eq!(body, "--- not yaml\ntext");
         assert!(front_matter("---\nunclosed: yes\n").0.is_empty());
+        // Notion's row properties, by the database's column names.
+        let names = vec!["Status".to_owned(), "Due".to_owned(), "Tags".to_owned()];
+        let (props, body) = notion_properties("\nStatus: Done\nDue: October 15, 2024\nTags:\n\nBody: text\n", &names);
+        assert_eq!(props, vec![("Status".into(), "Done".into()), ("Due".into(), "October 15, 2024".into()), ("Tags".into(), String::new())]);
+        assert_eq!(body, "Body: text\n");
+        let (props, body) = notion_properties("Just text: here\n", &names);
+        assert!(props.is_empty());
+        assert_eq!(body, "Just text: here\n");
     }
 
     #[test]
-    fn rewrites_wikilinks_and_embeds() {
+    fn rewrites_wikilinks_embeds_and_obsidian_syntax_outside_code() {
         let md = rewrite("See [[Other note]], [[Folder/Deep note#Part|the deep one]] and ![[pic one.png|300]]\n![[report.pdf]]\n`[[not a link]]`\n", true);
         assert_eq!(
             md,
             "See [Other note](wikilink:Other%20note), [the deep one](wikilink:Folder/Deep%20note) and ![](wikilink:pic%20one.png)\n\n[report.pdf](wikilink:report.pdf)\n\n`[[not a link]]`\n"
         );
         assert_eq!(rewrite("[[#Heading]]\n", true), "Heading\n");
-    }
-
-    #[test]
-    fn rewrites_obsidian_syntax_outside_code() {
+        // Obsidian's other syntax, outside code.
         let md = rewrite("> [!warning]- Careful now\n> body\n\na ==hot== b %%hidden%% c ^abc-1\n%%\nmulti\nline\n%%\n```\n==kept== [[kept]]\n```\nx == y\n", true);
         assert_eq!(md, "> ⚠️ Careful now\n> body\n\na <mark>hot</mark> b  c\n```\n==kept== [[kept]]\n```\nx == y\n");
         assert_eq!(rewrite("> [!NOTE]\n> text\n", true), "> 📌 Note\n> text\n");
@@ -524,16 +529,5 @@ mod tests {
             assert_eq!(rewrite(md, false), md);
         }
         assert_eq!(rewrite("$a_1\\ \\$ b ![c](d%20(e/f.png).\n", false), "$a_1$ b ![c](d%20%28e/f.png).\n");
-    }
-
-    #[test]
-    fn notion_row_properties() {
-        let names = vec!["Status".to_owned(), "Due".to_owned(), "Tags".to_owned()];
-        let (props, body) = notion_properties("\nStatus: Done\nDue: October 15, 2024\nTags:\n\nBody: text\n", &names);
-        assert_eq!(props, vec![("Status".into(), "Done".into()), ("Due".into(), "October 15, 2024".into()), ("Tags".into(), String::new())]);
-        assert_eq!(body, "Body: text\n");
-        let (props, body) = notion_properties("Just text: here\n", &names);
-        assert!(props.is_empty());
-        assert_eq!(body, "Just text: here\n");
     }
 }

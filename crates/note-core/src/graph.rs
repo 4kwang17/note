@@ -548,7 +548,7 @@ mod tests {
     }
 
     #[test]
-    fn links_plus_tree_edges_with_degrees() {
+    fn links_plus_tree_edges_with_degrees_and_neighbours() {
         let g = build_graph(&pages(), &links(), true, false);
         assert_eq!(
             g.edges,
@@ -563,10 +563,14 @@ mod tests {
             [(id('a'), 2), (id('b'), 1), (id('c'), 1), (id('d'), 0)]
         );
         assert_eq!(g.nodes[0].title, "A");
-    }
-
-    #[test]
-    fn without_tree_edges_and_hiding_orphans() {
+        // Neighbours in both directions.
+        assert_eq!(
+            neighbours(&g.edges, id('a')),
+            HashSet::from([id('b'), id('c')])
+        );
+        assert_eq!(neighbours(&g.edges, id('b')), HashSet::from([id('a')]));
+        assert!(neighbours(&g.edges, id('d')).is_empty());
+        // Without tree edges, hiding orphans.
         let g = build_graph(&pages(), &links(), false, true);
         assert_eq!(g.edges, [edge('a', 'c', EdgeKind::Link)]);
         assert_eq!(
@@ -576,13 +580,10 @@ mod tests {
     }
 
     #[test]
-    fn a_link_along_a_tree_edge_is_drawn_once_as_a_link() {
+    fn a_link_along_a_tree_edge_is_drawn_once_and_trashed_parents_not_at_all() {
         let g = build_graph(&pages(), &[link('b', 'a')], true, false);
         assert_eq!(g.edges, [edge('b', 'a', EdgeKind::Link)]);
-    }
-
-    #[test]
-    fn untitled_pages_and_trashed_parents() {
+        // A trashed parent gives no tree edge.
         let mut untitled = page('e', Some('t'), false);
         untitled.title.clear();
         let g = build_graph(&[page('t', None, true), untitled], &[], true, false);
@@ -591,17 +592,6 @@ mod tests {
             ("Untitled", 0)
         );
         assert!(g.edges.is_empty());
-    }
-
-    #[test]
-    fn neighbours_in_both_directions() {
-        let g = build_graph(&pages(), &links(), true, false);
-        assert_eq!(
-            neighbours(&g.edges, id('a')),
-            HashSet::from([id('b'), id('c')])
-        );
-        assert_eq!(neighbours(&g.edges, id('b')), HashSet::from([id('a')]));
-        assert!(neighbours(&g.edges, id('d')).is_empty());
     }
 
     /// Nodes 0..n with the given edges (as links).
@@ -663,7 +653,7 @@ mod tests {
     ];
 
     #[test]
-    fn layout_settles_in_about_300_ticks_and_then_stays_put() {
+    fn layout_settles_deterministically_with_linked_nodes_closer_until_reheated() {
         let mut layout = ForceLayout::new();
         assert!(!layout.step());
         layout.sync(&graph(12, &RINGS));
@@ -671,6 +661,10 @@ mod tests {
         assert!((295..=305).contains(&ticks), "{ticks}");
         let before: Vec<_> = layout.positions().collect();
         assert_eq!(before.len(), 12);
+        let mut again = ForceLayout::new();
+        again.sync(&graph(12, &RINGS));
+        settle(&mut again);
+        assert_eq!(again.positions().collect::<Vec<_>>(), before, "deterministic");
         assert!(
             before
                 .iter()
@@ -678,13 +672,8 @@ mod tests {
         );
         assert!(!layout.step());
         assert_eq!(layout.positions().collect::<Vec<_>>(), before);
-    }
 
-    #[test]
-    fn connected_nodes_end_closer_than_unconnected_ones() {
-        let mut layout = ForceLayout::new();
-        layout.sync(&graph(12, &RINGS));
-        settle(&mut layout);
+        // Connected nodes end closer than unconnected ones.
         let linked: f32 = RINGS
             .iter()
             .map(|&(a, b)| distance(&layout, a, b))
@@ -707,6 +696,11 @@ mod tests {
                 assert!(distance(&layout, a, b) > 20.0);
             }
         }
+
+        // Reheating wakes it.
+        layout.reheat();
+        let ticks = settle(&mut layout) + 1;
+        assert!((200..=300).contains(&ticks), "{ticks}");
     }
 
     #[test]
@@ -760,31 +754,5 @@ mod tests {
         layout.sync(&graph(4, &[(0, 1)]));
         assert_eq!(layout.positions().count(), 4);
         assert_eq!(layout.position(Uuid::from_u128(5)), None);
-    }
-
-    #[test]
-    fn layout_is_deterministic() {
-        let run = || {
-            let mut layout = ForceLayout::new();
-            layout.sync(&graph(
-                30,
-                &[(0, 1), (1, 2), (2, 0), (3, 4), (10, 20), (20, 29)],
-            ));
-            for _ in 0..50 {
-                layout.step();
-            }
-            layout.positions().collect::<Vec<_>>()
-        };
-        assert_eq!(run(), run());
-    }
-
-    #[test]
-    fn reheat_wakes_a_settled_layout() {
-        let mut layout = ForceLayout::new();
-        layout.sync(&graph(3, &[(0, 1)]));
-        settle(&mut layout);
-        layout.reheat();
-        let ticks = settle(&mut layout) + 1;
-        assert!((200..=300).contains(&ticks), "{ticks}");
     }
 }

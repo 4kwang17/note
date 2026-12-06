@@ -11,7 +11,7 @@ use egui_material_icons::MaterialIcon;
 use egui_material_icons::icons::*;
 use note_core::api::{CreateWorkspace, Id, Workspace};
 use note_core::position::key_between_lenient;
-use note_core::tree::{DropPlacement, TreeNode, can_drag_page, can_drop_on_parent, can_trash_page, compute_drop, live_children, move_into_shared_target};
+use note_core::tree::{DropPlacement, TreeNode, can_drag, can_drop_on_parent, can_trash_page, compute_drop, live_children, move_into_shared_target};
 
 use crate::app::{Route, State};
 use crate::theme::{Palette, bold, font};
@@ -39,6 +39,17 @@ pub struct SidebarState {
     pub file_target: Option<Id>,
     /// A file dragged from Files is over the Notes heading: a new page for it.
     pub file_to_top: bool,
+    /// Where the sidebar's edge was last frame.
+    pub edge: f32,
+    /// A drag started on that edge, and whether the sidebar was full then (dragging it in past
+    /// the rail hides it; ⌘\ brings it back as it was).
+    pub edge_drag: Option<bool>,
+}
+
+/// Hides the sidebar altogether (☰ in the top bar and ⌘\ bring it back).
+pub fn hide(st: &mut State) {
+    st.prefs.sidebar_open = false;
+    st.prefs.save();
 }
 
 pub fn show(ui: &mut Ui, st: &mut State) {
@@ -49,8 +60,12 @@ pub fn show(ui: &mut Ui, st: &mut State) {
     st.ui.sidebar.file_target = None;
     st.ui.sidebar.file_to_top = false;
     let vault = st.is_vault();
-    // A vault has no workspaces to switch between: its menu is on the Notes heading.
-    if !vault {
+    // A vault has no workspaces to switch between: its menu is on the Notes heading. A guest
+    // has one page, someone else's.
+    if st.is_guest() {
+        guest_header(ui, st);
+        ui.add_space(6.0);
+    } else if !vault {
         workspace_switcher(ui, st);
         ui.add_space(6.0);
     }
@@ -88,6 +103,22 @@ fn sections_but_files(ui: &mut Ui, st: &mut State) {
     }
     let favorites: Vec<Id> = st.tree.favorites.iter().copied().filter(|id| st.pages.get(id).is_some_and(|p| p.is_live())).collect();
     let groups = st.groups.clone();
+    if st.is_guest() {
+        // The hosted page and what's inside it, then what was put in the trash there.
+        if section(ui, st, "Hosted page", None) {
+            for s in &groups.shared_with_me {
+                tree_row(ui, st, &s.node, 0, "hosted");
+            }
+            if groups.shared_with_me.is_empty() {
+                ui.label(RichText::new("    It isn't there any more").size(12.5).color(p.faint));
+            }
+        }
+        if !groups.trash.is_empty() {
+            ui.add_space(12.0);
+            trash_section(ui, st, &groups.trash);
+        }
+        return;
+    }
     if !vault {
         if !favorites.is_empty() && section(ui, st, "Favorites", None) {
             for id in &favorites {
@@ -151,6 +182,10 @@ fn files_section(ui: &mut Ui, st: &mut State) {
 /// Calendar, Graph, Health and (in a vault) Gallery, under a heading that stays closed until
 /// it's opened.
 fn utility(ui: &mut Ui, st: &mut State) {
+    // A guest's page has no calendar, graph or health log of its own.
+    if st.is_guest() {
+        return;
+    }
     let open = st.prefs.utility_open;
     if heading(ui, st, "Utility", open, None, None).0 {
         st.prefs.utility_open = !open;
@@ -193,16 +228,23 @@ fn bottom_bar(ui: &mut Ui, st: &mut State) {
     let p = st.palette;
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
     let gear = Rect::from_min_max(pos2(rect.right() - ROW - 4.0, rect.top()), rect.max);
-    let fold = gear.translate(vec2(-(ROW + 6.0), 0.0));
-    let search = ui.interact(Rect::from_min_max(rect.min, pos2(fold.left() - 4.0, rect.bottom())), EguiId::unique("sidebar-search"), Sense::click());
-    paint_row(ui, &p, &search, ICON_SEARCH, "Search", false);
-    ui.painter().text(pos2(search.rect.right() - 8.0, search.rect.center().y), Align2::RIGHT_CENTER, "⌘K", font(11.5), p.faint);
-    if search.clicked() {
-        st.ui.search = Some(crate::ui::search::Search::new(st));
+    let close = gear.translate(vec2(-(ROW + 6.0), 0.0));
+    let fold = close.translate(vec2(-(ROW + 6.0), 0.0));
+    // Search is the notes' own: a guest's page is searched in its host's Notes.
+    if !st.is_guest() {
+        let search = ui.interact(Rect::from_min_max(rect.min, pos2(fold.left() - 4.0, rect.bottom())), EguiId::unique("sidebar-search"), Sense::click());
+        paint_row(ui, &p, &search, ICON_SEARCH, "Search", false);
+        ui.painter().text(pos2(search.rect.right() - 8.0, search.rect.center().y), Align2::RIGHT_CENTER, "⌘K", font(11.5), p.faint);
+        if search.clicked() {
+            st.ui.search = Some(crate::ui::search::Search::new(st));
+        }
     }
-    if icon_at(ui, &p, fold, ICON_LEFT_PANEL_CLOSE, "Icons only", false).clicked() {
+    if icon_at(ui, &p, fold, ICON_LEFT_PANEL_CLOSE, "Icons only", false).on_hover_text("Icons only").clicked() {
         st.prefs.sidebar_icons = true;
         st.prefs.save();
+    }
+    if icon_at(ui, &p, close, ICON_KEYBOARD_DOUBLE_ARROW_LEFT, "Hide sidebar", false).on_hover_text("Hide sidebar  ⌘\\").clicked() {
+        hide(st);
     }
     let settings = ui.interact(gear, EguiId::unique("sidebar-settings"), Sense::click());
     settings.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Settings"));
@@ -274,12 +316,15 @@ pub fn rail(ui: &mut Ui, st: &mut State) {
     st.ui.sidebar.file_to_top = false;
     egui::Panel::bottom("rail-bottom").resizable(false).show_separator_line(false).frame(Frame::NONE).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 2.0;
-        if rail_button(ui, &p, ICON_SEARCH, "Search", false).on_hover_text("Search  ⌘K").clicked() {
+        if !st.is_guest() && rail_button(ui, &p, ICON_SEARCH, "Search", false).on_hover_text("Search  ⌘K").clicked() {
             st.ui.search = Some(crate::ui::search::Search::new(st));
         }
         if rail_button(ui, &p, ICON_LEFT_PANEL_OPEN, "Full sidebar", false).on_hover_text("Full sidebar").clicked() {
             st.prefs.sidebar_icons = false;
             st.prefs.save();
+        }
+        if rail_button(ui, &p, ICON_KEYBOARD_DOUBLE_ARROW_LEFT, "Hide sidebar", false).on_hover_text("Hide sidebar  ⌘\\").clicked() {
+            hide(st);
         }
         if rail_button(ui, &p, ICON_SETTINGS, "Settings", st.route == Route::Settings).on_hover_text("Settings").clicked() {
             st.navigate(Route::Settings);
@@ -288,6 +333,9 @@ pub fn rail(ui: &mut Ui, st: &mut State) {
     let mut utilities = vec![(ICON_CALENDAR_MONTH, "Calendar", Route::Calendar), (ICON_HUB, "Graph", Route::Graph), (ICON_FAVORITE, "Health", Route::Health)];
     if st.is_vault() {
         utilities.push((ICON_PHOTO_LIBRARY, "Gallery", Route::Gallery));
+    }
+    if st.is_guest() {
+        utilities.clear();
     }
     for (icon, name, route) in utilities {
         if rail_button(ui, &p, icon, name, st.route == route).on_hover_text(name).clicked() {
@@ -456,6 +504,31 @@ fn nav_row(ui: &mut Ui, st: &mut State, icon: MaterialIcon, label: &str, shortcu
     }
 }
 
+/// A guest's heading: the page someone hosts, who hosts it, and leaving it.
+fn guest_header(ui: &mut Ui, st: &mut State) {
+    let p = st.palette;
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::hover());
+    ui.painter().text(pos2(rect.left() + 14.0, rect.center().y), Align2::CENTER_CENTER, ICON_WIFI_TETHERING.codepoint, egui::FontId::new(18.0, ICON_WIFI_TETHERING.font_family()), p.accent);
+    let leave = Rect::from_min_max(pos2(rect.right() - 58.0, rect.center().y - 13.0), pos2(rect.right() - 4.0, rect.center().y + 13.0));
+    let max = (leave.left() - rect.left() - 40.0).max(20.0);
+    let title = parts_one_line(ui, &st.guest_title(), bold(14.0), p.text, max);
+    ui.painter().galley(pos2(rect.left() + 30.0, rect.top() + 4.0), title, p.text);
+    let by = parts_one_line(ui, &format!("Hosted by {}", st.guest_host()), font(12.0), p.muted, max);
+    ui.painter().galley(pos2(rect.left() + 30.0, rect.top() + 24.0), by, p.muted);
+    let resp = ui.interact(leave, EguiId::unique("leave-hosted"), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Leave"));
+    ui.painter().rect_stroke(leave, CornerRadius::same(6), Stroke::new(1.0, if resp.hovered() { p.faint } else { p.border }), egui::StrokeKind::Inside);
+    ui.painter().text(leave.center(), Align2::CENTER_CENTER, "Leave", font(12.5), if resp.hovered() { p.text } else { p.muted });
+    if resp.on_hover_text("Back to your own notes").clicked() {
+        st.leave_hosted(None);
+    }
+}
+
+/// Text cut to one line of `width`.
+fn parts_one_line(ui: &Ui, text: &str, font: egui::FontId, color: egui::Color32, width: f32) -> std::sync::Arc<egui::Galley> {
+    crate::ui::settings::parts::one_line(ui, text, font, color, width)
+}
+
 fn workspace_switcher(ui: &mut Ui, st: &mut State) {
     let p = st.palette;
     let ws = st.current_workspace().cloned();
@@ -547,6 +620,14 @@ fn vault_menu(ui: &mut Ui, st: &mut State, path: &std::path::Path) {
         ui.close();
         crate::ui::import::open(st, None);
     }
+    // One Notes is in one place at a time: the vault closes (and stops hosting its pages) and
+    // opens again on leaving.
+    let about = if st.hosting.is_empty() { "Closes this vault, then opens the link someone sent you. Leaving brings you back here." } else { "Stops hosting your pages and closes this vault, then opens the link someone sent you. Leaving brings you back here." };
+    if ui.button("Join a hosted page…").on_hover_text(about).clicked() {
+        ui.close();
+        st.close_vault();
+        st.phase = crate::app::Phase::Welcome(Box::new(crate::ui::welcome::Welcome::connect()));
+    }
     ui.separator();
     if ui.button("Close vault").clicked() {
         ui.close();
@@ -593,7 +674,7 @@ fn tree_row(ui: &mut Ui, st: &mut State, node: &TreeNode, depth: usize, section:
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click_and_drag());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, page.display_title()));
     let me_email = st.me.as_ref().map(|m| m.email.clone()).unwrap_or_default();
-    let draggable = can_drag_page(id, &st.tree, &me_email);
+    let draggable = can_drag(page, &st.tree, &me_email);
 
     // Background.
     let dragging_this = st.ui.sidebar.drag == Some(id);
@@ -665,7 +746,9 @@ fn tree_row(ui: &mut Ui, st: &mut State, node: &TreeNode, depth: usize, section:
         }
         let color = if page.title.is_empty() { p.muted } else { p.text };
         ui.painter().text(pos2(text_x, rect.center().y), Align2::LEFT_CENTER, title, font(14.0), color);
-        if shared_icon && actions_w == 0.0 {
+        if st.hosting.contains_key(&id) && actions_w == 0.0 {
+            ui.painter().text(pos2(rect.right() - 10.0, rect.center().y), Align2::RIGHT_CENTER, ICON_WIFI_TETHERING.codepoint, egui::FontId::new(15.0, ICON_WIFI_TETHERING.font_family()), p.accent);
+        } else if shared_icon && actions_w == 0.0 {
             ui.painter().text(pos2(rect.right() - 10.0, rect.center().y), Align2::RIGHT_CENTER, ICON_GROUP.codepoint, egui::FontId::new(15.0, ICON_GROUP.font_family()), p.faint);
         }
     }
@@ -815,23 +898,29 @@ fn page_menu(ui: &mut Ui, st: &mut State, id: Id) {
             st.create_page(Some(id), true);
             ui.close();
         }
-        if ui.button("Import into this page…").clicked() {
+        if !st.is_guest() && ui.button("Import into this page…").clicked() {
             crate::ui::import::open(st, Some(id));
             ui.close();
         }
     }
-    if ui.button("Share…").clicked() {
+    if !st.is_vault() && !st.is_guest() && ui.button("Share…").clicked() {
         st.ui.share = Some(crate::ui::share::ShareDialog::new(st, id));
         ui.close();
     }
-    ui.separator();
-    if ui.button("Export as Markdown").clicked() {
-        crate::ui::page::export(st, Some(id), note_core::api::ExportScope::Page);
+    if st.can_host(id) && ui.button(if st.hosting.contains_key(&id) { "Hosted on Wi-Fi…" } else { "Host on Wi-Fi…" }).clicked() {
+        st.ui.host = Some(crate::ui::host::HostDialog::new(st, id));
         ui.close();
     }
-    if ui.button("Export with sub-pages").clicked() {
-        crate::ui::page::export(st, Some(id), note_core::api::ExportScope::Tree);
-        ui.close();
+    if !st.is_guest() {
+        ui.separator();
+        if ui.button("Export as Markdown").clicked() {
+            crate::ui::page::export(st, Some(id), note_core::api::ExportScope::Page);
+            ui.close();
+        }
+        if ui.button("Export with sub-pages").clicked() {
+            crate::ui::page::export(st, Some(id), note_core::api::ExportScope::Tree);
+            ui.close();
+        }
     }
     if can_trash_page(id, &st.tree, &me_email) {
         ui.separator();

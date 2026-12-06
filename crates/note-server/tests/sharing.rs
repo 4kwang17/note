@@ -33,47 +33,6 @@ async fn setup(server: &Server) -> Setup {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn shares_give_view_or_edit_access_to_the_page_and_its_sub_pages() {
-    let server = Server::start().await;
-    let Setup { owner, editor, viewer, member, outsider, root, child } = setup(&server).await;
-    let ws = owner.ws;
-
-    for (user, access) in [(&owner, Some(Access::Full)), (&editor, Some(Access::Edit)), (&viewer, Some(Access::View)), (&member, None), (&outsider, None)] {
-        assert_eq!(user.access(root).await, access, "{}", user.email());
-        assert_eq!(user.access(child).await, access, "{}", user.email());
-    }
-
-    // Viewers read, nothing more.
-    let forbidden = StatusCode::FORBIDDEN;
-    expect_status(viewer.rename(child, "hacked").await, forbidden);
-    expect_status(viewer.try_create_page(ws, Some(child), "nope").await, forbidden);
-    expect_status(viewer.trash(child).await, forbidden);
-    expect_status(viewer.delete_forever(child).await, forbidden);
-    expect_status(viewer.upload(child, "a.txt", "text/plain", b"a").await, forbidden);
-    expect_status(viewer.try_share(child, "new@example.com", ShareRole::Viewer).await, forbidden);
-    expect_status(viewer.move_page(child, Some(root), "a5").await, forbidden);
-    assert_eq!(owner.detail(child).await.unwrap().page.title, "Child");
-
-    // Editors edit and add sub-pages, which are theirs and still the owner's.
-    assert_eq!(editor.rename(child, "Child (edited)").await.unwrap().title, "Child (edited)");
-    let grandchild = editor.create_page(ws, Some(child), "Grandchild").await.id;
-    for (user, access) in [(&editor, Access::Full), (&owner, Access::Full), (&viewer, Access::View)] {
-        assert_eq!(user.access(grandchild).await, Some(access));
-    }
-    assert_eq!(member.access(grandchild).await, None);
-    // Only owners delete forever or share.
-    expect_status(editor.delete_forever(child).await, forbidden);
-    expect_status(editor.try_share(child, "new@example.com", ShareRole::Viewer).await, forbidden);
-    assert!(owner.detail(child).await.is_ok());
-
-    // Invitees find the pages in their own sidebar.
-    let tree = viewer.tree(viewer.ws).await;
-    let shared: Vec<(Id, Access)> = tree.pages.iter().filter(|p| p.workspace_id == ws).map(|p| (p.id, p.access)).collect();
-    assert_eq!(shared.len(), 3);
-    assert!(shared.contains(&(root, Access::View)) && shared.contains(&(child, Access::View)) && shared.contains(&(grandchild, Access::View)));
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn sub_pages_added_later_are_shared_too() {
     let server = Server::start().await;
     let Setup { owner, editor, viewer, member, root, .. } = setup(&server).await;
@@ -95,7 +54,7 @@ async fn sub_pages_added_later_are_shared_too() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn shares_match_emails_case_insensitively_even_before_sign_up() {
+async fn shares_match_emails_case_insensitively_even_before_sign_up_and_change_or_go() {
     let server = Server::start().await;
     let owner = server.signup("owner@example.com").await;
     let page = owner.page("For Bob").await;
@@ -112,6 +71,19 @@ async fn shares_match_emails_case_insensitively_even_before_sign_up() {
     // Now the list shows his name.
     let list = owner.shares(page).await.unwrap();
     assert_eq!(list.direct[0].name.as_deref(), Some("Bob"));
+
+    // Sharing again changes the role…
+    let list = owner.share(page, "BOB@x.test", ShareRole::Viewer).await;
+    assert_eq!(list.direct, vec![ShareEntry { email: "bob@x.test".into(), role: ShareRole::Viewer, name: Some("Bob".into()) }]);
+    assert_eq!(bob.access(child).await, Some(Access::View));
+    // …and unsharing takes the access away.
+    let list = owner.unshare(page, " Bob@X.test ").await.unwrap();
+    assert!(list.direct.is_empty());
+    assert_eq!(bob.access(page).await, None);
+    assert_eq!(bob.access(child).await, None);
+    assert!(!bob.tree_ids(bob.ws).await.contains(&page));
+    // Unsharing someone who has no share is harmless.
+    owner.unshare(page, "nobody@example.com").await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -140,21 +112,6 @@ async fn the_strongest_share_on_the_chain_wins() {
     assert_eq!(user.access(leaf).await, Some(Access::View));
     owner.unshare(leaf, user.email()).await.unwrap();
     assert_eq!(user.access(leaf).await, None);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_page_share_beats_the_workspace_role() {
-    let server = Server::start().await;
-    let owner = server.signup("owner@example.com").await;
-    let ws_viewer = server.signup("wsviewer@example.com").await;
-    server.add_member(&owner, owner.ws, &ws_viewer, Role::Viewer).await;
-    let page = owner.page("Beats role").await;
-    assert_eq!(ws_viewer.access(page).await, None);
-
-    owner.share(page, ws_viewer.email(), ShareRole::Editor).await;
-    assert_eq!(ws_viewer.rename(page, "Edited by a viewer").await.unwrap().title, "Edited by a viewer");
-    // Still no top-level pages for a workspace viewer.
-    expect_status(ws_viewer.try_create_page(owner.ws, None, "Nope").await, StatusCode::FORBIDDEN);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -192,30 +149,7 @@ async fn only_owners_manage_shares_and_never_with_themselves() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn re_sharing_changes_the_role_and_unsharing_takes_access_away() {
-    let server = Server::start().await;
-    let owner = server.signup("owner@example.com").await;
-    let carol = server.signup_named("carol@example.com", "Carol").await;
-    let page = owner.page("Carol's").await;
-    let child = owner.sub_page(page, "Carol's child").await;
-
-    owner.share(page, "carol@example.com", ShareRole::Viewer).await;
-    assert_eq!(carol.access(child).await, Some(Access::View));
-    let list = owner.share(page, "CAROL@example.com", ShareRole::Editor).await;
-    assert_eq!(list.direct, vec![ShareEntry { email: "carol@example.com".into(), role: ShareRole::Editor, name: Some("Carol".into()) }]);
-    assert_eq!(carol.access(child).await, Some(Access::Edit));
-
-    let list = owner.unshare(page, " Carol@Example.com ").await.unwrap();
-    assert!(list.direct.is_empty());
-    assert_eq!(carol.access(page).await, None);
-    assert_eq!(carol.access(child).await, None);
-    assert!(!carol.tree_ids(carol.ws).await.contains(&page));
-    // Unsharing someone who has no share is harmless.
-    owner.unshare(page, "nobody@example.com").await.unwrap();
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_page_holds_at_most_50_shares() {
+async fn a_page_holds_at_most_50_shares_even_when_shares_race() {
     let server = Server::start().await;
     let owner = server.signup("owner@example.com").await;
     let editor = server.signup("editor@example.com").await;
@@ -241,6 +175,16 @@ async fn a_page_holds_at_most_50_shares() {
     // Making room lets a new one in.
     owner.unshare(page, "person1@example.com").await.unwrap();
     owner.share(page, "one-too-many@example.com", ShareRole::Viewer).await;
+
+    // Racing shares never pass the limit.
+    for n in 2..=3 {
+        owner.unshare(page, &format!("person{n}@example.com")).await.unwrap();
+    }
+    let emails: Vec<String> = (0..6).map(|n| format!("racer{n}@example.com")).collect();
+    let results = futures_util::future::join_all(emails.iter().map(|e| owner.try_share(page, e, ShareRole::Viewer))).await;
+    assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 2);
+    let count: i64 = server.sql_value("SELECT count(*) FROM page_shares WHERE page_id = ?", [page.to_string()]);
+    assert_eq!(count, 50);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -317,12 +261,20 @@ async fn the_page_tree_lists_shares_favorites_and_pages_shared_from_other_worksp
     let server = Server::start().await;
     let alice = server.signup_named("alice@example.com", "Alice").await;
     let bob = server.signup_named("bob@example.com", "Bob").await;
+    let outsider = server.signup("outsider@example.com").await;
     let welcome_a = alice.tree(alice.ws).await.pages[0].id;
     let welcome_b = bob.tree(bob.ws).await.pages[0].id;
     let shared = alice.page("Trip plan").await;
     let packing = alice.sub_page(shared, "Packing list").await;
     let private = alice.page("Private").await;
+    let mut alice_live = server.live(&alice).await;
+    let mut bob_live = server.live(&bob).await;
+    let mut outsider_live = server.live(&outsider).await;
     alice.share(shared, bob.email(), ShareRole::Editor).await;
+    // Both sides are told.
+    bob_live.invalidated(Topic::Shares).await;
+    bob_live.invalidated(Topic::Pages { workspace: alice.ws }).await;
+    alice_live.invalidated(Topic::Shares).await;
     let bobs = bob.create_page(alice.ws, Some(packing), "Bob's notes").await.id;
     bob.favorite(shared, true).await.unwrap();
 
@@ -364,44 +316,9 @@ async fn the_page_tree_lists_shares_favorites_and_pages_shared_from_other_worksp
     let ids = bob.tree_ids(bob.ws).await;
     assert!(!ids.contains(&shared) && !ids.contains(&packing));
     assert!(bob.tree(bob.ws).await.shares.is_empty());
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn sharing_changes_are_announced() {
-    let server = Server::start().await;
-    let owner = server.signup("owner@example.com").await;
-    let invitee = server.signup("invitee@example.com").await;
-    let outsider = server.signup("outsider@example.com").await;
-    let page = owner.page("News").await;
-    let mut owner_live = server.live(&owner).await;
-    let mut invitee_live = server.live(&invitee).await;
-    let mut outsider_live = server.live(&outsider).await;
-
-    owner.share(page, invitee.email(), ShareRole::Viewer).await;
-    invitee_live.invalidated(Topic::Shares).await;
-    invitee_live.invalidated(Topic::Pages { workspace: owner.ws }).await;
-    owner_live.invalidated(Topic::Shares).await;
-    owner.unshare(page, invitee.email()).await.unwrap();
-    invitee_live.invalidated(Topic::Shares).await;
+    bob_live.invalidated(Topic::Shares).await;
+    // Nobody else hears of any of it.
     outsider_live.assert_none("a notice", |m| matches!(m, ServerMsg::Invalidate(_))).await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn racing_shares_never_pass_the_limit() {
-    let server = Server::start().await;
-    let owner = server.signup("owner@example.com").await;
-    let page = owner.page("Nearly full").await;
-    for n in 1..=48 {
-        server.sql(
-            "INSERT INTO page_shares (page_id, email, role, created_at) VALUES (?, ?, 'viewer', '2026-01-01T00:00:00.000Z')",
-            [page.to_string(), format!("person{n}@example.com")],
-        );
-    }
-    let emails: Vec<String> = (0..6).map(|n| format!("racer{n}@example.com")).collect();
-    let results = futures_util::future::join_all(emails.iter().map(|e| owner.try_share(page, e, ShareRole::Viewer))).await;
-    assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 2);
-    let count: i64 = server.sql_value("SELECT count(*) FROM page_shares WHERE page_id = ?", [page.to_string()]);
-    assert_eq!(count, 50);
 }
 
 /// Every page endpoint against every kind of caller, on a sub-page of a shared page

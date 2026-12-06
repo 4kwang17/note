@@ -601,7 +601,7 @@ mod tests {
     const MCQ: &str = "[mcq]\nWhich region answers this?\n\n- [ ] The topic-to-activity mapping\n- [x] The rating for assumed and target mastery\n- [ ] The classification of component types\n\nExplanation: The red region, \"Knowledge level {1..3} or n.a.\", has one column for the end.";
 
     #[test]
-    fn reads_a_multiple_choice_question() {
+    fn reads_single_and_multiple_choice_questions() {
         let q = parse(MCQ).unwrap();
         assert_eq!(q.kind, Kind::Mcq);
         assert_eq!(q.stem, "Which region answers this?");
@@ -611,10 +611,8 @@ mod tests {
         assert!(grade(&q, &Response::Choices(vec![1])));
         assert!(!grade(&q, &Response::Choices(vec![0])));
         assert!(!answered(&q, &Response::Choices(vec![])));
-    }
 
-    #[test]
-    fn reads_the_sites_heading_and_a_multi_line_stem_with_a_list_inside() {
+        // The site's heading, and a multi-line stem with a list inside.
         let src = "### Q6 [multi]\nWhich are entries? Select all that apply.\n\n```\n- [x] not an option, inside a fence\n```\n\n- [x] Question setters\n- [x] People affected\n- [ ] Inferred data\n\nExplanation: The people column lists data owners and others.";
         let q = parse(src).unwrap();
         assert_eq!(q.kind, Kind::Multi);

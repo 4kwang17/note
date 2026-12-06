@@ -143,7 +143,10 @@ fn files_copied_into_the_notes() {
     h.get_by_label("Import into Notes…").click();
     wait(&mut h, "the import dialog", |st| st.ui.import.is_some());
     shot(&mut h, "copy-04-import");
-    // The files themselves are in the vault now.
-    wait(&mut h, "the vault's copies", |_| std::fs::read_dir(vault.join("assets")).is_ok_and(|d| d.flatten().filter(|e| e.file_name().to_string_lossy().ends_with("report.pdf")).count() >= 3));
+    // The files themselves are in the vault now, each in its page's folder.
+    fn named(dir: &Path, name: &str) -> Vec<String> {
+        std::fs::read_dir(dir).into_iter().flatten().flatten().filter(|e| !e.file_name().to_string_lossy().starts_with('.')).flat_map(|e| if e.path().is_dir() { named(&e.path(), name) } else if e.file_name().to_string_lossy().ends_with(name) { vec![e.path().display().to_string()] } else { vec![] }).collect()
+    }
+    wait(&mut h, "the vault's copies", |_| named(&vault, "report.pdf").len() >= 3 && named(&vault.join("assets"), "report.pdf").is_empty());
     h.state_mut().state.shutdown();
 }

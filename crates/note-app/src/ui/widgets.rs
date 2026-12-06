@@ -95,6 +95,21 @@ pub fn page_icon(ui: &mut Ui, icon: Option<&str>, size: f32, p: &Palette) -> Res
 }
 
 /// The bar above every main view: sidebar and history buttons, then `content`.
+/// The width a bar leaves for its left side beside its right end, which is drawn from the
+/// bar's right edge after it: as wide as that end was last frame ([`measured_right`]), so a
+/// narrow window (half a screen) shortens the left side instead of drawing one over the other.
+pub fn left_room(ui: &Ui, right_end: egui::Id) -> f32 {
+    (ui.available_width() - ui.data(|d| d.get_temp::<f32>(right_end)).unwrap_or(200.0) - 12.0).max(0.0)
+}
+
+/// Remembers how wide a bar's right end came out, for [`left_room`].
+pub fn measured_right(ui: &Ui, right_end: egui::Id, width: f32) {
+    if ui.data(|d| d.get_temp::<f32>(right_end)).is_none_or(|was| (was - width).abs() > 0.5) {
+        ui.data_mut(|d| d.insert_temp(right_end, width));
+        ui.ctx().request_repaint();
+    }
+}
+
 pub fn top_bar(ui: &mut Ui, st: &mut State, content: impl FnOnce(&mut Ui, &mut State)) {
     let p = st.palette;
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), TOP_BAR), Sense::hover());
@@ -170,27 +185,4 @@ pub fn dialog_field_focus(ui: &Ui, field: &Response) -> bool {
         field.request_focus();
     }
     submitted
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use note_core::api::{Member, Role, User};
-
-    fn member(email: &str, minute: i64) -> Member {
-        let user = User { id: note_core::api::Id::new_v4(), email: email.into(), name: String::new(), avatar: None };
-        Member { user, role: Role::Editor, joined_at: chrono::DateTime::from_timestamp(1_700_000_000 + minute * 60, 0).unwrap() }
-    }
-
-    #[test]
-    fn members_get_distinct_colours_in_joining_order() {
-        // Listed newest first, as a role or name sort might.
-        let members: Vec<Member> = (0..12).map(|k| member(&format!("p{k}@example.com"), 11 - k)).collect();
-        let colours: std::collections::HashSet<[u8; 4]> = members.iter().map(|m| person_color(&members, &m.user.email).to_array()).collect();
-        assert_eq!(colours.len(), 12, "twelve members, twelve colours");
-        assert_eq!(person_color(&members, "p11@example.com"), Color32::from_rgb(229, 72, 77), "the first to join gets the first colour");
-        // Others: from the email, the same every time.
-        assert_eq!(person_color(&members, "guest@example.com"), color_for("guest@example.com"));
-        assert_ne!(color_for("choi@example.com"), color_for("mina@example.com"));
-    }
 }

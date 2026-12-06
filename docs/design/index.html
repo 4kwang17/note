@@ -1,0 +1,454 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How Notes is built</title>
+<meta name="description" content="Design notes for Notes, a desktop notes app in Rust: the vault, the server inside the app, page bodies and sync, the editor, the reader, hosting, voice and the look.">
+<link rel="icon" href="../images/icon.png">
+<link rel="stylesheet" href="style.css">
+<script>
+  // Before the first paint, so the page doesn't flash in the wrong colours.
+  (function () {
+    var pref = localStorage.getItem("notes-design-theme") || "system";
+    var dark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+    document.documentElement.dataset.theme = pref === "system" ? (dark ? "dark" : "light") : pref;
+  })();
+</script>
+</head>
+<body>
+<a class="skip" href="#content">Skip to the notes</a>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-page" viewBox="0 0 16 16"><path d="M4 1.5h5.2L12.5 4.8V14a.5.5 0 0 1-.5.5H4a.5.5 0 0 1-.5-.5V2a.5.5 0 0 1 .5-.5Z" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/><path d="M9 1.7V5h3.3M5.6 8h4.8M5.6 10.5h4.8" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 16 16"><path d="M1.8 4.2c0-.6.4-1 1-1h3.4l1.5 1.6h5.5c.6 0 1 .4 1 1v6.9c0 .6-.4 1-1 1H2.8c-.6 0-1-.4-1-1Z" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/></symbol>
+  <symbol id="i-image" viewBox="0 0 16 16"><rect x="1.8" y="2.8" width="12.4" height="10.4" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.2"/><circle cx="10.6" cy="6" r="1.2" fill="currentColor"/><path d="m2.4 11.6 3.6-3.8 2.8 2.8 1.6-1.5 3.2 3" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 16 16"><path d="M2.5 4h11M6.2 4V2.6h3.6V4M3.8 4l.7 9.4c0 .3.3.6.6.6h5.8c.3 0 .6-.3.6-.6l.7-9.4" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 16 16"><circle cx="8" cy="8" r="2.1" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M8 1.6v2M8 12.4v2M1.6 8h2M12.4 8h2M3.5 3.5l1.4 1.4M11.1 11.1l1.4 1.4M3.5 12.5l1.4-1.4M11.1 4.9l1.4-1.4" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></symbol>
+  <symbol id="i-caret" viewBox="0 0 16 16"><path d="m5 6.5 3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-caret-right" viewBox="0 0 16 16"><path d="m6.5 5 3 3-3 3" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-link" viewBox="0 0 16 16"><path d="M6.8 9.2a2.6 2.6 0 0 0 3.7 0l2.2-2.2a2.6 2.6 0 0 0-3.7-3.7l-.8.8M9.2 6.8a2.6 2.6 0 0 0-3.7 0L3.3 9a2.6 2.6 0 0 0 3.7 3.7l.8-.8" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></symbol>
+  <symbol id="i-menu" viewBox="0 0 16 16"><path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></symbol>
+  <symbol id="i-pin" viewBox="0 0 20 20"><path d="M10 2.5v3M10 14.5v3M5.4 9.5h9.2M7 9.5V5.8a3 3 0 0 1 6 0v3.7l1.6 1.6c.3.3.1.9-.4.9H5.8c-.5 0-.7-.6-.4-.9Z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" stroke-linecap="round"/></symbol>
+  <symbol id="i-arrow" viewBox="0 0 16 16"><path d="M2.5 8h10.5M9.5 4.5 13 8l-3.5 3.5" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+</svg>
+
+<div class="window">
+
+  <nav class="sidebar" id="sidebar" aria-label="Sections">
+    <div class="sidebar-head"><img src="../images/icon.png" alt="">Notes</div>
+    <div class="section-label">Design notes</div>
+    <ul class="tree">
+      <li><a href="#top"><svg class="glyph"><use href="#i-page"/></svg>How Notes is built</a>
+        <ul>
+          <li><a href="#principles">Principles</a></li>
+          <li><a href="#architecture">Architecture</a></li>
+          <li><a href="#pages">Pages and live sync</a></li>
+          <li><a href="#vault">The vault</a>
+            <ul>
+              <li><a href="#vault-reading">Reading</a></li>
+              <li><a href="#vault-writing">Writing</a></li>
+              <li><a href="#trash">The Trash</a></li>
+              <li><a href="#elsewhere">Changes made elsewhere</a></li>
+              <li><a href="#speed">Speed</a></li>
+            </ul>
+          </li>
+          <li><a href="#editor">The editor</a></li>
+          <li><a href="#reader">Reading files</a></li>
+          <li><a href="#hosting">Hosting on the Wi-Fi</a></li>
+          <li><a href="#voice">Reading aloud</a></li>
+          <li><a href="#look">Look and feel</a></li>
+          <li><a href="#limits">Known limitations</a></li>
+        </ul>
+      </li>
+    </ul>
+    <div class="sidebar-foot">
+      The guides for using Notes: <a href="../README.en.md">English</a>, <a href="../README.ko.md" lang="ko">한국어</a>, <a href="../README.ja.md" lang="ja">日本語</a>.
+    </div>
+  </nav>
+
+  <div class="main">
+    <header class="topbar">
+      <button class="icon-button menu-button" id="menu" aria-label="Show sections" aria-controls="sidebar" aria-expanded="false"><svg><use href="#i-menu"/></svg></button>
+      <nav class="crumbs" aria-label="You are here">
+        <a href="#top">How Notes is built</a>
+        <span class="sep" aria-hidden="true">/</span>
+        <span class="here" id="here">The vault, both ways</span>
+      </nav>
+      <div class="theme-switch" role="group" aria-label="Colours">
+        <button type="button" data-theme-pref="system">System</button>
+        <button type="button" data-theme-pref="light">Light</button>
+        <button type="button" data-theme-pref="dark">Dark</button>
+        <button type="button" data-theme-pref="paper">Paper</button>
+      </div>
+    </header>
+
+    <main class="page" id="content">
+      <img class="page-icon" id="top" src="../images/icon.png" alt="">
+      <h1>How Notes is built</h1>
+      <p class="lead">Notes keeps every note twice: as a page you edit in the app, and as a Markdown file in a folder you own. These notes explain how the two stay in step, and why the rest of the app is shaped the way it is.</p>
+      <p class="byline">Written from the code in this repository, 6 December 2026. The colours on this page are the app's own; switch them at the top.</p>
+
+      <!-- The vault, both ways: a small model of what crates/note-server/src/vault/write.rs does. -->
+      <section class="both" aria-labelledby="both-title">
+        <h2 id="both-title">The vault, both ways</h2>
+        <p class="both-intro">Each button does one thing in Notes or in the file manager. Watch the other side: the rows that moved are marked in both.</p>
+        <div class="stage">
+        <div class="panes">
+          <div class="pane pane-notes">
+            <div class="pane-title"><strong>In Notes</strong><span>the sidebar, and the open page</span></div>
+            <ul class="rows" id="notes-rows" aria-label="Pages in Notes"></ul>
+            <div class="preview" id="preview" aria-live="off"></div>
+          </div>
+          <div class="pane pane-files">
+            <div class="pane-title"><strong>In the folder</strong><span class="mono">NOTE/</span></div>
+            <ul class="rows files" id="file-rows" aria-label="Files in the vault folder"></ul>
+          </div>
+        </div>
+        <div class="actions">
+          <span class="where">In Notes</span>
+          <div class="buttons">
+            <button class="button" type="button" data-act="attach"></button>
+            <button class="button" type="button" data-act="rename"></button>
+            <button class="button" type="button" data-act="trash"></button>
+            <button class="button" type="button" data-act="restore"></button>
+            <button class="button" type="button" data-act="delete"></button>
+          </div>
+          <span class="where">In the file manager</span>
+          <div class="buttons">
+            <button class="button" type="button" data-act="other"></button>
+            <button class="button quiet" type="button" data-act="reset">Start over</button>
+          </div>
+        </div>
+        <p class="status" id="status" role="status" aria-live="polite"></p>
+        </div>
+      </section>
+
+      <!-- ================================================================ -->
+      <h2 id="principles">Principles<a class="anchor" href="#principles" aria-label="Link to Principles"><svg><use href="#i-link"/></svg></a></h2>
+      <p>Six decisions shape most of the code. When two parts of the app disagree, these say which one wins.</p>
+      <ul>
+        <li><strong>Files are the source of truth.</strong> A vault is an ordinary folder of Markdown. The SQLite database beside it is a cache: delete it and the vault is read in again.</li>
+        <li><strong>One app, always one server.</strong> The app only ever talks to note-server code. For a vault that server runs inside the app with no port open, so it works on a computer with no network.</li>
+        <li><strong>Notes never deletes a note's file.</strong> The Trash is a folder, <code>.trash/</code>. Deleting from the Trash moves the file on to <code>.deleted/</code>, which only you empty.</li>
+        <li><strong>Leave other apps' writing alone.</strong> A file is rewritten only when the Markdown Notes would write for it differs from what it wrote or read last time. Text written in another editor keeps its form until you edit that page in Notes.</li>
+        <li><strong>Desktop only, with one exception.</strong> There is no web or phone app. A page hosted on the Wi-Fi is the exception: any browser on the same network can read it.</li>
+        <li><strong>Your keys, your requests.</strong> Asking AI uses your own Claude or Gemini key, from the environment or a <code>.env</code> file. The app calls the provider directly, only when you ask, and never stores the key.</li>
+      </ul>
+
+      <!-- ================================================================ -->
+      <h2 id="architecture">Architecture<a class="anchor" href="#architecture" aria-label="Link to Architecture"><svg><use href="#i-link"/></svg></a></h2>
+      <p>Three crates. <code>note-core</code> holds the rules and does no I/O. <code>note-server</code> stores and serves. <code>note-app</code> draws everything with egui.</p>
+
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Crate</th><th>What it holds</th></tr></thead>
+          <tbody>
+            <tr><td><code>note-core</code></td><td>Page bodies as Yjs documents, rich text, Markdown in and out, fractional ordering keys, access rules (<code>tree.rs</code>), import planning, export, vault layout and sidecars, calendar, health and graph rules, API types.</td></tr>
+            <tr><td><code>note-server</code></td><td>Axum and SQLite. Pages, sharing, live sync over a WebSocket, search (FTS5 trigram), files, import and export, calendar, health, keeping a vault in step (<code>vault/</code>), and hosted pages (<code>hosted/</code>). Access checks sit in the handlers.</td></tr>
+            <tr><td><code>note-app</code></td><td>eframe and egui. The block editor, the screens, the client (<code>net.rs</code>), the file reader, reading aloud and dictation, asking AI, and the one-window rule.</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3 id="modes">Where the server runs</h3>
+      <p>The same server code runs in one of four places. <code>prefs::ServerChoice</code> records which.</p>
+
+      <div class="arch" role="img" aria-label="note-app talks to note-server in four ways: in memory for a vault, or over HTTP and a WebSocket for a server on this computer, a server elsewhere, or a page hosted on the Wi-Fi. Only a vault keeps Markdown files.">
+        <div class="box arch-app"><strong>note-app</strong><span>editor, screens, <code>net.rs</code></span></div>
+        <ul class="lanes">
+          <li><span class="wire"><em>in memory</em></span><div class="box"><strong>Vault</strong><span>embedded server, no port, one user</span></div><span class="join" aria-hidden="true">⇄</span><div class="box files"><strong>Markdown folder</strong><span>SQLite as a cache</span></div></li>
+          <li class="short"><span class="wire"><em>HTTP + WS</em></span><div class="box"><strong>Local</strong><span>this computer, with accounts, for others to join</span></div></li>
+          <li class="short"><span class="wire"><em>HTTP + WS</em></span><div class="box"><strong>Remote</strong><span>a note-server on another computer</span></div></li>
+          <li class="short"><span class="wire"><em>HTTP + WS</em></span><div class="box"><strong>Guest</strong><span>one page someone hosts on their Wi-Fi</span></div></li>
+        </ul>
+      </div>
+
+      <ul>
+        <li><strong>Vault</strong> is the default. A first run opens <code>NOTE/</code> in the Notes folder. Requests go straight to the router (<code>note_server::embedded</code>) and live editing runs over in-memory channels. There is one implicit user, so sign-in, sharing, members and invites are hidden.</li>
+        <li><strong>Local</strong> hosts a server on this computer for other people, with email and password accounts. Network sharing binds it to every interface after a restart.</li>
+        <li><strong>Remote</strong> connects to someone else's note-server.</li>
+        <li><strong>Guest</strong> is a single hosted page joined from the start screen. Search, utilities, sharing, export and import are off, and <strong>Leave</strong> returns to the vault you came from.</li>
+      </ul>
+
+      <div class="callout">
+        <svg><use href="#i-pin"/></svg>
+        <div>
+          <p>One Notes per vault, and one window. The app holds an OS lock on <code>open.lock</code> in the vault's cache folder; a second Notes is told the vault is open elsewhere. A Notes started while another runs hands its file to the running one over a local port named, with a secret, in <code>&lt;NOTES_HOME&gt;/instance</code>, and ends.</p>
+        </div>
+      </div>
+
+      <!-- ================================================================ -->
+      <h2 id="pages">Pages and live sync<a class="anchor" href="#pages" aria-label="Link to Pages and live sync"><svg><use href="#i-link"/></svg></a></h2>
+      <p>A page's body is a Yjs document (the <a href="https://github.com/y-crdt/y-crdt">yrs</a> crate). All of its blocks live in one map keyed by block id. Each block stores its type, its parent, a sort key, its text as a <code>Y.Text</code> whose formatting attributes are the marks, and its properties.</p>
+      <p>Moving a block rewrites only its parent and its sort key. Its text is untouched, so if one person moves a paragraph while another edits it, both changes survive.</p>
+
+      <h3 id="keys">Fractional ordering keys</h3>
+      <p>Sort keys are strings that sort byte by byte and always leave room between two neighbours (<code>position::key_between</code>, a base-62 port of the <code>fractional-indexing</code> algorithm). A block dropped between <code>a0</code> and <code>a1</code> gets <code>a0V</code>; nothing else is renumbered, so nothing else conflicts.</p>
+      <pre><code>a0    Packing list
+a0V   ← the block you just dropped here
+a1    Flights</code></pre>
+
+      <h3 id="sync">Live sync</h3>
+      <ul>
+        <li>One WebSocket per session. Subscribing to a page exchanges state vectors, so each side sends exactly what the other lacks; after that, edits travel as Yjs updates.</li>
+        <li>The server keeps open pages in memory, saves them every second, and derives search text and <code>[[link]]</code> rows from them.</li>
+        <li>Change notices on the same socket ("pages changed", "calendar changed") keep sidebars and views fresh. Edits made offline are sent when the connection returns.</li>
+        <li>Who may view, edit or share a page is decided in <code>note_core::tree</code>. The server applies it on every request and every subscription, and re-checks open pages the moment a share changes.</li>
+      </ul>
+
+      <!-- ================================================================ -->
+      <h2 id="vault">The vault<a class="anchor" href="#vault" aria-label="Link to The vault"><svg><use href="#i-link"/></svg></a></h2>
+      <p>A vault is a folder. Each page is a Markdown file named after its title, and a page with sub-pages, pictures or files has a folder of the same name beside it.</p>
+<pre><code>NOTE/
+├── Trip plan.md          a page
+├── Trip plan/            its sub-pages, and the pictures and files added to it
+│   ├── Packing list.md
+│   └── map.png
+├── Calendar.md           the calendar, month by month
+├── Health/               Sleep.md, Diet.md and Workouts.md, as tables
+├── .gallery/             pictures and videos for the Gallery (not pages)
+├── .notes/               what Markdown can't hold: exact blocks, icons, order, ids
+├── .trash/               pages in the Trash, each with its folder
+└── .deleted/             pages deleted from the Trash, until you empty it</code></pre>
+      <ul>
+        <li><strong>Sidecars.</strong> Markdown has no colours, toggles, underline, icons or page order, so <code>.notes/pages/&lt;id&gt;.json</code> keeps each page's exact blocks, its id, position and the hashes of its file. A fresh cache is rebuilt from them exactly.</li>
+        <li><strong>The cache</strong> lives in <code>&lt;NOTES_HOME&gt;/vaults/&lt;hash&gt;/</code>, where <code>NOTES_HOME</code> is <code>home/</code> in the Notes folder unless set (it used to be the platform data directory; <code>prefs::move_old_home</code> moves it once). A vault the cache already knows opens from it at once, every level of the tree, and is read again in the background before anything is written. A fresh cache is filled before the app shows the vault, so it never opens empty.</li>
+        <li><strong>Watching.</strong> A file-system watcher plus a 30-second poll trigger a read. The vault's own writes are recognised by the modified time and length recorded for each path, so they don't trigger one.</li>
+      </ul>
+
+      <h3 id="vault-reading">Reading</h3>
+      <p>In <code>vault/ingest.rs</code>, whenever a file changes:</p>
+      <ol class="steps">
+        <li>Walk the folder and compare each file's modified time and length with what was seen last time. Hidden folders (<code>.notes</code>, <code>.trash</code>, <code>.deleted</code>, <code>.gallery</code>) aren't walked.</li>
+        <li>Plan the whole vault with <code>plan_import</code>, the same planner the importer uses. Only <code>.md</code> files are pages. A folder of pictures or PDFs that no note shows becomes a page showing them, so a second pass plans with those loose files, reusing the first pass's parsing.</li>
+        <li>Match planned pages to existing ones: by path, by content after a rename, and a file put back where a page lost its file gets that same page back.</li>
+        <li>Merge changed files with <code>vault::merge</code>, which keeps every top-level block whose Markdown didn't change exactly as it was (colours, toggles, ids).</li>
+        <li>Write the tree to the cache in one transaction and update the search index.</li>
+      </ol>
+      <p>New pages go among their siblings by name (<code>position::name_order</code>): numbers by value, then A to Z ignoring case, then Hangul, Japanese kana and Han. A position in the sidecar wins, so dragging still orders them.</p>
+
+      <h3 id="vault-writing">Writing</h3>
+      <p>In <code>vault/write.rs</code>, after each change notice and each body save:</p>
+      <ol class="steps">
+        <li>Lay out the tree (<code>vault::layout</code>). A page keeps its file name while it still fits the title; <code>Title/Title.md</code> layouts found on disk are kept.</li>
+        <li>Move pages going to the Trash into <code>.trash/</code> with their folders, first, so a page taking a trashed page's place can't write over its file.</li>
+        <li>Move restored pages back from <code>.trash/</code> to their places.</li>
+        <li>Move renamed and moved pages with their whole folder (<code>write::move_tree</code>), when the new place is free. Sidecars, seen files and upload rows under it are rebased, so files no note shows don't stay behind.</li>
+        <li>Put new uploads into their page's folder under their own names.</li>
+        <li>Render every page that may have changed, on every core.</li>
+        <li>Write a file only when its rendering differs from the hash recorded at the last read or write, through a temporary file renamed over it.</li>
+        <li>Move pages deleted from the Trash on to <code>.deleted/</code>, and save the sidecars that changed.</li>
+      </ol>
+
+      <div class="callout">
+        <svg><use href="#i-pin"/></svg>
+        <div>
+          <p class="when">Decided 6 December 2026</p>
+          <p>Every page gets a file, folders' pages too. Uploads live in their page's folder, not in a shared <code>assets/</code> (that's only where a brand-new page's upload waits until it has a folder, and where <code>.md</code> uploads go, since they'd read as sub-pages). Notes never deletes a note's file.</p>
+        </div>
+      </div>
+
+      <h3 id="trash">The Trash</h3>
+      <p>A page's file has three places to be, and only you ever take it out of the last one.</p>
+      <div class="life" role="img" aria-label="A page's file moves from the page tree to .trash when moved to the Trash, back again when restored, and on to .deleted when deleted from the Trash.">
+        <div class="box"><strong>On the page tree</strong><p><code>Hotel.md</code> <code>Hotel/</code></p></div>
+        <div class="step"><span>Move to Trash</span><span class="line"></span><span class="line back"></span><span>Restore</span></div>
+        <div class="box"><strong>In the Trash</strong><p><code>.trash/Hotel.md</code> <code>.trash/Hotel/</code></p></div>
+        <div class="step"><span>Delete from Trash</span><span class="line"></span></div>
+        <div class="box files"><strong>Deleted</strong><p><code>.deleted/Hotel.md</code> <code>.deleted/Hotel/</code></p></div>
+      </div>
+      <ul>
+        <li>A trashed page's folder goes with it, so its sub-pages and pictures stay together. A name already taken in <code>.trash/</code> or <code>.deleted/</code> gets a number, <code>Hotel (2).md</code>.</li>
+        <li>Sub-pages trashed separately keep their own place in the Trash: restoring the parent leaves them there, because each trash carries its own time.</li>
+        <li>When a deleted page's folder still holds a live page, only its file moves on.</li>
+      </ul>
+
+      <h3 id="elsewhere">Changes made elsewhere</h3>
+      <p>People add, edit, rename and delete files in the vault with other apps. Notes treats each as something the user meant.</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>In the file manager or another editor</th><th>What Notes does</th></tr></thead>
+          <tbody>
+            <tr><td>Add a Markdown file</td><td>A new page, placed among its siblings by name.</td></tr>
+            <tr><td>Edit a file</td><td>Merges it block by block; untouched blocks keep their colours and ids.</td></tr>
+            <tr><td>Rename or move a file</td><td>The same page, found by its content, in its new place.</td></tr>
+            <tr><td>Delete a file</td><td>Sends its page to the Trash, with no file. Its blocks stay in the cache and the sidecar.</td></tr>
+            <tr><td>Put the deleted file back</td><td>Brings back that same page, with its id and links, not a copy (<code>put_back</code>).</td></tr>
+            <tr><td>Delete a file from <code>.trash/</code></td><td>Nothing until you restore the page; then Notes writes the file again.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>A page trashed in Notes whose file hasn't been moved yet is never taken in again by a read meanwhile.</p>
+
+      <h3 id="speed">Speed</h3>
+      <p>Every change still re-reads and re-plans every Markdown file, so this work has to be fast. Measured on 6 December 2026 on a vault of 5,489 notes, release build, 20 cores:</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th></th><th class="num">Before</th><th class="num">After</th></tr></thead>
+          <tbody>
+            <tr><td>First open, with a fresh cache</td><td class="num">54 s</td><td class="num after">11.5 s</td></tr>
+            <tr><td>Reopen, reading again in the background</td><td class="num">5.5 s</td><td class="num after">1.9 s</td></tr>
+            <tr><td>A change to one file</td><td class="num">2.4 s</td><td class="num after">0.57 s</td></tr>
+            <tr><td>Renaming a top-level page</td><td class="num">0.52 s</td><td class="num after">0.16 s</td></tr>
+            <tr><td>A check that finds nothing changed</td><td class="num">0.27 s</td><td class="num after">0.06 s</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <ul>
+        <li><strong>The search index</strong> was 34 of the 54 seconds. FTS5 can't look rows up by page id, so every update scanned the table. A small table, <code>page_search_rows</code>, now maps each page to its row.</li>
+        <li><strong>Every core.</strong> Reading, parsing, planning, building bodies and rendering run in parallel with rayon; the database work stays on one connection.</li>
+        <li><strong>Less repeated work.</strong> The second planning pass reuses the first's parsing, quadratic lookups became maps, and a file's type is sniffed from 16 bytes instead of reading the whole file.</li>
+      </ul>
+      <p>Large changes, measured on 7 December 2026 on 3,000 generated notes (release build, 20 cores):</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th></th><th class="num">Before</th><th class="num">After</th></tr></thead>
+          <tbody>
+            <tr><td>Every file edited in another app</td><td class="num">7.6 s</td><td class="num after">2.3 s</td></tr>
+            <tr><td>Quitting during such a change</td><td class="num">10 s</td><td class="num after">1.1 s</td></tr>
+            <tr><td>Memory after a few of them</td><td class="num">2 GB</td><td class="num after">0.5 GB</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <ul>
+        <li><strong>No room per page.</strong> Changed files went into each page's live room, one at a time, and each room was saved on its own and stayed in memory for two minutes. <code>Docs::edit_many</code> now builds, changes and encodes the bodies nobody has open on every core and saves them in one transaction; pages open in a room still go through it. A room asked for meanwhile waits until they are saved.</li>
+        <li><strong>Off the async threads.</strong> Old bodies are read in one query (<code>Docs::read_states</code>), and the sidecars are rendered and written on every core; before, both ran one page at a time on one of the app's two async threads. The app's runtime and rayon's pool now take every core but one (<code>net::workers</code>), which the window keeps.</li>
+        <li><strong>Memory handed back.</strong> glibc keeps freed memory in each thread's arena, so the sync task calls <code>malloc_trim</code> after each round.</li>
+        <li><strong>Stopping first.</strong> A stop now wins over a pending change: a read under way finishes, but none starts after it. Changes not read yet are read at the next start, unless there's something to write that could go over them.</li>
+      </ul>
+      <p>Big vaults, measured on 7 December 2026 on 36,000 generated notes (release build, 20 cores):</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th></th><th class="num">Before</th><th class="num">After</th></tr></thead>
+          <tbody>
+            <tr><td>First open, with a fresh cache</td><td class="num">50 s</td><td class="num after">11 s</td></tr>
+            <tr><td>Reopen, reading again in the background</td><td class="num">3.8 s</td><td class="num after">0.4 s</td></tr>
+            <tr><td>A change to one file</td><td class="num">2.0 s</td><td class="num after">1.2 s</td></tr>
+            <tr><td>The database's write log</td><td class="num">1.6 GB</td><td class="num after">0</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <ul>
+        <li><strong>No time squared.</strong> Each new page asked the database for its siblings to find its place, and each sub-page block searched its parent's blocks. Now each parent's children are read once and kept up to date, a parent's new sub-page blocks go in together (<code>insert_many</code> places a run of blocks in one pass), and the statements for page rows, links and search are prepared once.</li>
+        <li><strong>Picking up where it stopped.</strong> A clean stop keeps the files as seen in the cache (<code>vault_state</code>). The next start takes the sidecars of the files unchanged since and reads only what changed, instead of reading and rendering every page. The record is taken out when read, so after a crash the next start reads everything.</li>
+        <li><strong>A small write log.</strong> SQLite's WAL only shrinks at a checkpoint, and with readers always open it had grown to 1.6 GB. It is now checkpointed after each round and at stop.</li>
+        <li><strong>Tried and dropped.</strong> Reusing the parsed pages of unchanged notes across syncs saved little: planning with all of them reused took 0.56 s against 0.72 s, since most of the time goes to the tree and the links, not to reading.</li>
+      </ul>
+
+      <!-- ================================================================ -->
+      <h2 id="editor">The editor<a class="anchor" href="#editor" aria-label="Link to The editor"><svg><use href="#i-link"/></svg></a></h2>
+      <figure>
+        <img class="shot" src="../images/editor.png" alt="A page in Notes: a sidebar of pages on the left, and a page with headings, a bulleted list, to-dos, a toggle and a callout." width="1280" height="820" loading="lazy">
+        <figcaption>Blocks are headings, lists, to-dos, toggles, quotes, callouts, code, tables, equations, pictures, files and sub-pages. Type <kbd>/</kbd> for them, or Markdown as you go.</figcaption>
+      </figure>
+      <ul>
+        <li><strong>Tab goes one step in per press.</strong> Inside the block above (Markdown nesting) when that block is as far in or less; otherwise by an indent kept only in the sidecar, up to 8 steps. <kbd>⇧Tab</kbd> and <kbd>⌫</kbd> at the start of a block take the indent off first, then un-nest.</li>
+        <li><strong>Equation blocks</strong> are typeset by the app itself (<code>editor/math.rs</code>) as TeX-style boxes in KaTeX's fonts, bundled. Inline equations stay in the text font and show as Unicode, because egui sets each font's baseline from its own ascent and descent and KaTeX's would sit off the line.</li>
+        <li><strong>Find in a page</strong> shades matches inside the text layout rather than painting boxes over it, so they wrap and scroll with the text.</li>
+        <li><strong>Undo</strong> belongs to the page only while the keyboard is on the page. Typing in the title, the find bar or Ask AI and pressing <kbd>⌘Z</kbd> undoes that field, not the page.</li>
+        <li><strong>Files dropped on a page</strong> become its blocks; notes, tables and calendars go to the Import dialog instead. Wayland reports no file drops to winit, so the app listens on winit's own connection for them.</li>
+      </ul>
+
+      <!-- ================================================================ -->
+      <h2 id="reader">Reading files<a class="anchor" href="#reader" aria-label="Link to Reading files"><svg><use href="#i-link"/></svg></a></h2>
+      <p>The sidebar's <strong>Files</strong> is the computer's home folder. A file picked there opens in the main view like a page, with back, forward and the window title, and a vault's Markdown file opens as its page.</p>
+      <ul>
+        <li><strong>PDFs</strong> are drawn by <a href="https://github.com/LaurenzV/hayro">hayro</a>, pure Rust, on a thread per document, asked only for the pages in view at the scale they're shown.</li>
+        <li><strong>Word, OpenDocument and slides</strong> are zips of XML read with roxmltree; <strong>spreadsheets</strong> by calamine and the csv crate. They show content, not layout: documents in one column, slides as outlines, sheets as values.</li>
+        <li><strong>Text and code</strong> are edited in place like a code editor: line numbers, auto-indent, line comments, moving lines, Find and Replace, colours from syntect a line at a time. <kbd>⌘S</kbd> writes the file back with the encoding, byte order mark and line breaks it was read with.</li>
+        <li>Every reader runs off the UI thread, with size limits, and a reader's panic becomes a message instead of a crash.</li>
+        <li>Programs, scripts and shortcuts are never handed to the computer to open. On a page they're only downloaded.</li>
+      </ul>
+
+      <!-- ================================================================ -->
+      <h2 id="hosting">Hosting on the Wi-Fi<a class="anchor" href="#hosting" aria-label="Link to Hosting on the Wi-Fi"><svg><use href="#i-link"/></svg></a></h2>
+      <p><strong>Host on Wi-Fi…</strong> in a page's menu shares that page, and only that page, with anyone on the same network. Each hosted page is its own container: its own listener at the first free port of 47360 to 47379, its own 128-bit key in the link, its own guests.</p>
+      <p>Every request to that listener passes three checks, in order, before the server's usual router and access rules see it:</p>
+      <div class="flow" role="img" aria-label="A request is checked: is its route on the allow-list, is every page in it inside the hosted page, and does its token belong to one of this page's guests. Only then does it reach the router and the access rules.">
+        <div class="box"><strong>Route allowed?</strong><span>on this host's allow-list</span></div>
+        <span class="arrow" aria-hidden="true"><svg><use href="#i-arrow"/></svg></span>
+        <div class="box"><strong>Inside the page?</strong><span>every page id in its subtree</span></div>
+        <span class="arrow" aria-hidden="true"><svg><use href="#i-arrow"/></svg></span>
+        <div class="box"><strong>This page's guest?</strong><span>no other tokens, not even the owner's</span></div>
+        <span class="arrow" aria-hidden="true"><svg><use href="#i-arrow"/></svg></span>
+        <div class="box files"><strong>The usual router</strong><span>and its access rules</span></div>
+      </div>
+      <ul>
+        <li><strong>Browsers</strong> get the page rendered on the server, under a strict Content-Security-Policy with a script nonce, read-only, checked again every two seconds with ETags.</li>
+        <li><strong>Notes</strong> joins from the start screen as a guest account (<code>guest-…@hosted.invalid</code>; signing up with that domain is refused), shared the page as an editor or viewer, which the host can change while people are in.</li>
+        <li><strong>Read aloud</strong> in the browser uses the host's voices: the app makes each piece with its own engine and settings, and the page plays it.</li>
+        <li><strong>Stopping</strong> removes the guests and their shares and keeps the listener three more seconds so guests' apps hear a 401 and leave. Guests left behind by a crash are removed the next time the server opens.</li>
+      </ul>
+      <div class="callout">
+        <svg><use href="#i-pin"/></svg>
+        <div>
+          <p class="when">Decided 6 December 2026</p>
+          <p>A fixed range of ports instead of a random one per page. With Ubuntu's firewall on, phones timed out, and a random port can't be allowed in advance. When the firewall is on, the dialog shows the command that allows the range for this network.</p>
+        </div>
+      </div>
+
+      <!-- ================================================================ -->
+      <h2 id="voice">Reading aloud<a class="anchor" href="#voice" aria-label="Link to Reading aloud"><svg><use href="#i-link"/></svg></a></h2>
+      <p>Notes reads pages aloud in English, Korean, Japanese and Chinese, and takes dictation with Whisper. The voices run in a separate program, <code>voice/server.py</code>, as a child of the app, talking JSON lines.</p>
+      <ul>
+        <li><strong>Language by runs.</strong> Words are grouped by script within each sentence. Han alone is Japanese on a page with kana, otherwise Chinese.</li>
+        <li><strong>One engine on the GPU at a time.</strong> English (Kokoro) and the other languages (Qwen3-TTS) share 8 GB, and every switch reloads models for about ten seconds. So equations, single letters, acronyms and names have no language of their own: they join the words around them.</li>
+        <li><strong>Equations in words</strong>, in the language of the sentence: Korean and Japanese read by the app's own walk of the parse, the way classes read them aloud; English and Chinese by MathCAT.</li>
+        <li><strong>English is tidied first</strong> (<code>voice/english.rs</code>): Roman numerals, dates, times, ranges, units and powers of ten are written out where the reader got them wrong. Each fix was checked by synthesising before and after and transcribing with Whisper.</li>
+        <li><strong>Saved audio.</strong> Each clip is stored under a SHA-256 of voice, language, speed, accent and text, up to 1 GiB, least recently used first out. Cached pages play offline.</li>
+      </ul>
+
+      <!-- ================================================================ -->
+      <h2 id="look">Look and feel<a class="anchor" href="#look" aria-label="Link to Look and feel"><svg><use href="#i-link"/></svg></a></h2>
+      <p>Quiet greys, black text, and one accent. Three palettes, chosen in Settings → Appearance and drawn from <code>theme::Palette</code>. This page uses the same values.</p>
+
+      <h3 id="palettes">Palettes</h3>
+      <div class="table-wrap">
+        <table class="palette">
+          <thead><tr><th>Field</th><th>Light</th><th>Dark</th><th>Paper</th></tr></thead>
+          <tbody id="palette-rows"></tbody>
+        </table>
+      </div>
+      <ul>
+        <li><strong>Paper</strong> is an e-ink reader's colours: warm-neutral greys (<code>paper_tone(v)</code> is <code>(v, v−1, v−3)</code>), ink text, and grey selections unless an accent is picked.</li>
+        <li><strong>Surfaces a step above the page</strong> (popups, cards, the reading bar) are <code>Palette::card</code>, never a hard-coded white, so Paper has no bright patches. Only the hosting QR code, PDF pages and the space behind transparent pictures stay white.</li>
+      </ul>
+      <p>Accents, for buttons and selections; Neutral is the default:</p>
+      <div class="accents" id="accents"></div>
+
+      <h3 id="type">Type</h3>
+      <ul>
+        <li><strong>Text</strong> uses the system's faces with full Hangul: Apple SD Gothic Neo, Malgun Gothic, Noto Sans CJK or Nanum Gothic. The Sharp style puts Geist first; this page is set in Geist too.</li>
+        <li><strong>Equations</strong> use KaTeX's fonts, bundled, falling back on a system maths font for symbols they lack.</li>
+        <li><strong>Emoji</strong> use the bundled monochrome Noto Emoji, because egui can't draw colour fonts.</li>
+      </ul>
+
+      <h3 id="small">Small windows and slow frames</h3>
+      <ul>
+        <li>The smallest window is 480 × 360 points, sent again whenever the zoom changes. egui multiplies minimum sizes by the zoom, and GNOME only tiles a window to half the screen when its minimum fits.</li>
+        <li>At half a screen the page's side margins shrink to 12 points, and top bars give the path what their buttons leave, measured on the frame before.</li>
+        <li>Notes draws on the low-power GPU. On a laptop with two GPUs, drawing on the fast one while the desktop runs on the other stalled frames whenever that GPU was busy or the window was covered.</li>
+      </ul>
+
+      <!-- ================================================================ -->
+      <h2 id="limits">Known limitations<a class="anchor" href="#limits" aria-label="Link to Known limitations"><svg><use href="#i-link"/></svg></a></h2>
+      <ul>
+        <li>A page changed in another app and in Notes at the same moment keeps the other app's version of the changed blocks.</li>
+        <li>Every change re-reads and re-plans all Markdown files: about 0.6 s for 5,500 notes. Only <code>.md</code> files are pages.</li>
+        <li>Hosted pages go over plain HTTP on the local network, and a link works until hosting stops. Networks that isolate their clients keep the link from opening.</li>
+        <li>Sessions on a server never expire, and accounts are email and password only.</li>
+        <li>The reader shows content, not layout. PDF text can't be selected; <code>.doc</code>, <code>.ppt</code> and password-protected PDFs aren't read.</li>
+        <li>Dragging a calendar event changes only its day.</li>
+      </ul>
+
+      <footer class="page-foot">
+        <p>These notes are plain HTML, CSS and JavaScript in <code>docs/design/</code>: open <code>index.html</code> in a browser. They describe the code as of 6 December 2026; where they disagree with the code, the code is right. The decisions in full, with their dates, are in <code>CLAUDE.md</code> at the top of the repository. Geist is used under the SIL Open Font License (<a href="fonts/Geist-OFL.txt">licence</a>).</p>
+      </footer>
+    </main>
+  </div>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>

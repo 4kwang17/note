@@ -7,6 +7,7 @@
 //! afterwards, then the rows are rebuilt from the document.
 
 pub mod buffer;
+pub mod find;
 pub mod layout;
 pub mod math;
 pub mod quiz;
@@ -40,6 +41,27 @@ pub struct Row {
     /// Position in a run of numbered items (1-based).
     pub number: usize,
     pub has_children: bool,
+}
+
+/// A page's blocks as rows, in order, leaving out what's inside closed toggles (`open` are the
+/// open ones).
+pub fn rows(blocks: &[Block], open: &HashSet<String>) -> Vec<Row> {
+    fn walk(list: &[Block], parent: &str, depth: usize, open: &HashSet<String>, rows: &mut Vec<Row>) {
+        let mut number = 0;
+        for b in list {
+            number = if b.kind == BlockType::Numbered { number + 1 } else { 0 };
+            let mut block = b.clone();
+            let children = std::mem::take(&mut block.children);
+            let depth = depth + b.props.indent as usize;
+            rows.push(Row { block, parent: parent.to_owned(), depth, number, has_children: !children.is_empty() });
+            if b.kind != BlockType::Toggle || open.contains(&b.id) {
+                walk(&children, &b.id, depth + 1, open, rows);
+            }
+        }
+    }
+    let mut rows = Vec::new();
+    walk(blocks, ROOT, 0, open, &mut rows);
+    rows
 }
 
 /// Where to put the caret when focusing a text.
@@ -251,6 +273,8 @@ pub struct PageEditor {
     pub(crate) ui_pick_after: Option<(String, bool)>,
     /// A block to scroll into view (table of contents).
     pub scroll_to: Option<String>,
+    /// Find in the page (⌘F), while its bar is open.
+    pub find: Option<find::PageFind>,
     /// An image being resized and its width so far.
     pub(crate) ui_resizing: Option<String>,
     pub(crate) ui_resize_width: Option<f32>,
@@ -346,6 +370,7 @@ impl PageEditor {
             ui_to_title: false,
             ui_blur: false,
             scroll_to: None,
+            find: None,
         }
     }
 
@@ -515,24 +540,7 @@ impl PageEditor {
             return;
         }
         self.dirty = false;
-        let view = self.view();
-        let mut rows = Vec::new();
-        fn walk(list: &[Block], parent: &str, depth: usize, open: &HashSet<String>, rows: &mut Vec<Row>) {
-            let mut number = 0;
-            for b in list {
-                number = if b.kind == BlockType::Numbered { number + 1 } else { 0 };
-                let mut block = b.clone();
-                let children = std::mem::take(&mut block.children);
-                let depth = depth + b.props.indent as usize;
-                rows.push(Row { block, parent: parent.to_owned(), depth, number, has_children: !children.is_empty() });
-                let hidden = b.kind == BlockType::Toggle && !open.contains(&b.id);
-                if !hidden {
-                    walk(&children, &b.id, depth + 1, open, rows);
-                }
-            }
-        }
-        walk(&view.blocks, ROOT, 0, &self.open_toggles, &mut rows);
-        self.rows = rows;
+        self.rows = rows(&self.view().blocks, &self.open_toggles);
         let ids: HashSet<&str> = self.rows.iter().map(|r| r.block.id.as_str()).collect();
         self.selected.retain(|id| ids.contains(id.as_str()));
         if let Some((t, _, _)) = &self.caret
@@ -713,6 +721,13 @@ impl PageEditor {
     pub fn subpage_block(&self, page: Id) -> Option<String> {
         let page = page.to_string();
         self.rows.iter().find(|r| r.block.kind == BlockType::Subpage && r.block.props.page == page).map(|r| r.block.id.clone())
+    }
+
+    /// The text selected in a block or cell, if any.
+    pub fn selected_text(&self) -> Option<String> {
+        let (target, a, b) = self.caret.as_ref()?;
+        let (a, b) = (*a.min(b), *a.max(b));
+        (a < b).then(|| self.text_of(target).as_str().chars().skip(a).take(b - a).collect())
     }
 
     pub fn focus(&mut self, id: &str, at: CursorReq) {

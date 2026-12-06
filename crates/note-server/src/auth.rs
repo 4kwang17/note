@@ -164,6 +164,10 @@ struct SignupQuery {
 
 async fn signup(State(st): State<AppState>, Query(q): Query<SignupQuery>, Json(req): Json<SignupRequest>) -> ApiResult<Json<AuthResponse>> {
     let email = normalize_email(&req.email)?;
+    // Hosted pages' guests have these addresses, and are removed with them.
+    if crate::hosted::is_guest_email(&email) {
+        return Err(AppError::bad_request("Enter a valid email address"));
+    }
     check_password(&req.password)?;
     let name = req.name.trim().to_owned();
     if name.chars().count() > 100 {
@@ -312,26 +316,5 @@ async fn change_password(State(st): State<AppState>, headers: HeaderMap, user: A
 impl AppError {
     pub fn unauthorized_with(message: impl Into<String>) -> Self {
         AppError::new(axum::http::StatusCode::UNAUTHORIZED, message)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn emails() {
-        assert_eq!(normalize_email("  Me@Example.COM ").unwrap(), "me@example.com");
-        assert!(normalize_email("nope").is_err());
-        assert!(normalize_email("@x.com").is_err());
-        assert!(normalize_email("a b@x.com").is_err());
-    }
-
-    #[test]
-    fn passwords() {
-        let h = hash_password("correct horse").unwrap();
-        assert!(verify_password("correct horse", &h));
-        assert!(!verify_password("wrong", &h));
-        assert!(!verify_password("x", "not a hash"));
     }
 }

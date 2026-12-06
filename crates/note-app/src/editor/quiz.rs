@@ -128,7 +128,7 @@ pub fn show(ui: &mut Ui, id: &str, question: &Question, source: &str, number: us
         state.speech_parts = narration(question, id, source, Some(state)).1;
     }
     let mut edit = false;
-    let card = if p.dark { p.sidebar } else { Color32::WHITE };
+    let card = p.card;
     // The block's row lays out sideways; the card goes down.
     Frame::new().fill(card).stroke(Stroke::new(1.0, p.border)).corner_radius(CornerRadius::same(12)).inner_margin(Margin::symmetric(18, 16)).show(ui, |ui| ui.vertical(|ui| {
         let inner = width - 36.0;
@@ -186,7 +186,7 @@ fn check_button(ui: &mut Ui, p: &Palette, enabled: bool) -> egui::Response {
 /// Right or wrong, the answer when wrong, the explanation, and "Try again".
 fn feedback(ui: &mut Ui, id: &str, q: &Question, state: &mut QuizState, right: bool, width: f32, p: &Palette) {
     let color = if right { good(p) } else { bad(p) };
-    let fill = if p.dark { p.sidebar } else { Color32::WHITE }.lerp_to_gamma(color, if p.dark { 0.14 } else { 0.07 });
+    let fill = p.card.lerp_to_gamma(color, if p.dark { 0.14 } else { 0.07 });
     Frame::new().fill(fill).stroke(Stroke::new(1.0, p.border.lerp_to_gamma(color, 0.35))).corner_radius(CornerRadius::same(10)).inner_margin(Margin::symmetric(14, 12)).show(ui, |ui| {
         ui.set_width(width - 28.0);
         ui.spacing_mut().item_spacing.y = 6.0;
@@ -327,7 +327,7 @@ fn option_row(ui: &mut Ui, key: impl std::hash::Hash + std::fmt::Debug, letter: 
         None if chosen => (p.accent, Some(p.accent)),
         None => (p.border, None),
     };
-    let base = if p.dark { p.sidebar } else { Color32::WHITE };
+    let base = p.card;
     let bg = fill.map_or(base, |c| base.lerp_to_gamma(c, if p.dark { 0.16 } else { 0.07 }));
     let bg_shape = ui.painter().add(egui::Shape::Noop);
     let resp = Frame::new().inner_margin(Margin::symmetric(12, 9)).show(ui, |ui| {
@@ -508,7 +508,7 @@ fn blocks_ui(ui: &mut Ui, blocks: &[NewBlock], width: f32, size: f32, p: &Palett
                 Frame::new().fill(p.code_bg).corner_radius(CornerRadius::same(8)).inner_margin(Margin::symmetric(12, 10)).show(ui, |ui| {
                     ui.set_width(width - 24.0);
                     let code = TextStyle { size: 13.0, mono: true, ..style };
-                    let g = layout::layout_code(ui, b.text.as_str(), &b.props.language, &code, width - 24.0);
+                    let g = layout::layout_code(ui, b.text.as_str(), &b.props.language, &code, width - 24.0, &[], p);
                     label(ui, g);
                 });
             }

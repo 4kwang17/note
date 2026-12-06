@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use note_core::api::{
-    Access, CopyPage, CreatePage, Crumb, Id, Me, Member, MovePage, Page, PageDetail, PageTree, Role, ServerMsg, SetFavorite, Topic, UpdatePage, User, Workspace,
+    Access, CopyPage, CreatePage, Crumb, Id, Me, Member, MovePage, Page, PageDetail, PageTree, Role, ServerMsg, SetFavorite, ShareRole, Topic, UpdatePage, User, Workspace,
 };
 use note_core::tree::{PageGroups, group_pages};
 
@@ -120,6 +120,8 @@ pub struct State {
     /// Reading aloud and dictation.
     pub voice: crate::voice::Voice,
     ai_client: reqwest::Client,
+    /// Pages hosted on the Wi-Fi, each on its own port behind its own link (`ui::host`).
+    pub hosting: HashMap<Id, note_server::hosted::Hosted>,
 }
 
 /// How many bodies of pages open lately are kept.
@@ -128,7 +130,7 @@ const PAGE_CACHE: usize = 32;
 impl State {
     pub fn new(ctx: egui::Context, prefs: Prefs) -> State {
         let dark = Self::dark_for(&ctx, prefs.theme);
-        let palette = Palette::new(dark, prefs.accent, prefs.style);
+        let palette = Palette::new(dark, prefs.theme == ThemePref::Paper, prefs.accent, prefs.style);
         let files = ui::files::Browser::new(&prefs.files_expanded, prefs.files_hidden);
         State {
             net: Net::new(ctx),
@@ -171,12 +173,13 @@ impl State {
             voice: crate::voice::Voice::default(),
             // Answers that think for a while take time; the default would cut them off.
             ai_client: reqwest::Client::builder().timeout(Duration::from_secs(300)).build().unwrap_or_default(),
+            hosting: HashMap::new(),
         }
     }
 
     fn dark_for(ctx: &egui::Context, pref: ThemePref) -> bool {
         match pref {
-            ThemePref::Light => false,
+            ThemePref::Light | ThemePref::Paper => false,
             ThemePref::Dark => true,
             ThemePref::System => ctx.system_theme().unwrap_or(egui::Theme::Light) == egui::Theme::Dark,
         }
@@ -190,7 +193,7 @@ impl State {
     pub fn apply_theme(&mut self) {
         let ctx = self.ctx();
         let dark = Self::dark_for(&ctx, self.prefs.theme);
-        self.palette = Palette::new(dark, self.prefs.accent, self.prefs.style);
+        self.palette = Palette::new(dark, self.prefs.theme == ThemePref::Paper, self.prefs.accent, self.prefs.style);
         if self.fonts != self.prefs.style {
             theme::set_fonts(&ctx, self.prefs.style);
             self.fonts = self.prefs.style;
@@ -244,7 +247,7 @@ impl State {
                     self.error(format!("Couldn't start the built-in server: {e}"));
                 }
             },
-            ServerChoice::Remote { url } => {
+            ServerChoice::Remote { url } | ServerChoice::Guest { url, .. } => {
                 self.net.api.set_base(&url);
                 self.resume();
             }
@@ -549,6 +552,7 @@ impl State {
 
     /// Stops the built-in server, which writes what it has left.
     fn stop_local(&mut self) {
+        self.stop_all_hosting();
         if let Some(mut local) = self.local.take()
             && let Some(running) = local.running.take()
         {
@@ -561,8 +565,23 @@ impl State {
         self.vault_lock = None;
     }
 
-    /// With a saved token, signs straight in; otherwise shows the sign-in form.
+    /// With a saved token, signs straight in; otherwise shows the sign-in form (a guest whose
+    /// page isn't hosted any more goes back to their vault).
     fn resume(&mut self) {
+        if self.is_guest() {
+            let Some(token) = self.prefs.token.clone() else { return self.leave_hosted(None) };
+            self.net.api.set_token(Some(token));
+            self.phase = Phase::Loading;
+            let api = self.net.api.clone();
+            self.net.spawn(async move { api.get::<Me>("/api/me").await }, |st, res| match res {
+                Ok(me) => st.signed_in(me),
+                Err(_) => {
+                    let title = st.guest_title();
+                    st.leave_hosted(Some(format!("\u{201c}{title}\u{201d} isn't hosted any more.")));
+                }
+            });
+            return;
+        }
         match self.prefs.token.clone() {
             Some(token) => {
                 self.net.api.set_token(Some(token));
@@ -614,7 +633,10 @@ impl State {
 
     /// After signing in or creating an account.
     pub fn signed_in(&mut self, me: Me) {
-        self.prefs.email = Some(me.user.email.clone());
+        // A guest's address is made up for the hosted page: the sign-in form keeps the user's own.
+        if !self.is_guest() {
+            self.prefs.email = Some(me.user.email.clone());
+        }
         self.prefs.token = self.net.api.token();
         self.prefs.save();
         self.me = Some(me.user);
@@ -639,6 +661,7 @@ impl State {
     }
 
     fn clear_session(&mut self) {
+        self.stop_all_hosting();
         self.close_editor();
         self.net.disconnect_live();
         self.net.api.set_token(None);
@@ -660,6 +683,11 @@ impl State {
 
     pub fn on_session_expired(&mut self) {
         if self.me.is_none() {
+            return;
+        }
+        if self.is_guest() {
+            let title = self.guest_title();
+            self.leave_hosted(Some(format!("\u{201c}{title}\u{201d} isn't hosted any more.")));
             return;
         }
         self.clear_session();
@@ -698,8 +726,10 @@ impl State {
         self.close_editor();
         self.switches += 1;
         self.workspace = Some(id);
-        self.prefs.last_workspace = Some(id);
-        self.prefs.save();
+        if !self.is_guest() {
+            self.prefs.last_workspace = Some(id);
+            self.prefs.save();
+        }
         self.tree = PageTree::default();
         self.pages.clear();
         self.groups = PageGroups::default();
@@ -736,6 +766,10 @@ impl State {
     }
 
     pub fn load_workspaces(&mut self) {
+        // A guest has the one page, for as long as it's hosted.
+        if self.is_guest() {
+            return;
+        }
         let api = self.net.api.clone();
         let switches = self.switches;
         self.net.spawn(async move { api.get::<Vec<Workspace>>("/api/workspaces").await }, move |st, res| match res {
@@ -1130,6 +1164,8 @@ impl State {
             {
                 p.deleted_at = Some(now);
             }
+            // Nothing in the trash stays on the Wi-Fi.
+            self.stop_hosting(*pid);
         }
         self.regroup();
         if self.route == Route::Page(id) || matches!(self.route, Route::Page(open) if subtree.contains(&open)) {
@@ -1452,6 +1488,116 @@ impl State {
         }
     }
 
+    // -----------------------------------------------------------------------
+    // Hosting pages on the Wi-Fi, and joining one as a guest
+    // -----------------------------------------------------------------------
+
+    /// The server in this app whose pages can be hosted: a vault's, or the one hosted for others.
+    fn server_state(&self) -> Option<note_server::AppState> {
+        self.embedded.as_ref().map(|e| e.state.clone()).or_else(|| self.local.as_ref()?.running.as_ref().map(|r| r.state.clone()))
+    }
+
+    /// Whether this Notes can host `page`: it keeps the notes itself, and the page is the user's.
+    pub fn can_host(&self, page: Id) -> bool {
+        self.server_state().is_some() && self.access(page) == Some(Access::Full) && self.pages.get(&page).is_some_and(|p| p.is_live())
+    }
+
+    /// Hosts a page on the Wi-Fi (all of this computer's networks), on a port of its own (the first
+    /// free one of `HOST_PORTS`, else any); people joining from Notes get `role`.
+    pub fn start_hosting(&mut self, page: Id, role: ShareRole) {
+        if self.hosting.contains_key(&page) {
+            return;
+        }
+        let (Some(state), Some(me)) = (self.server_state(), self.me.as_ref().map(|u| u.id)) else { return };
+        let port = HOST_PORTS.into_iter().find(|&port| std::net::TcpListener::bind(("0.0.0.0", port)).is_ok()).unwrap_or(0);
+        let bind = std::net::SocketAddr::from(([0, 0, 0, 0], port));
+        match self.net.rt.block_on(note_server::hosted::start(state, page, me, role, bind)) {
+            Ok(hosted) => {
+                if let Some(speech) = crate::voice::for_hosting(self) {
+                    hosted.read_aloud(speech);
+                }
+                self.hosting.insert(page, hosted);
+            }
+            Err(e) => self.error(format!("Couldn't host the page: {e}")),
+        }
+    }
+
+    /// Lets people who joined from Notes view or edit from now on.
+    pub fn set_hosting_role(&mut self, page: Id, role: ShareRole) {
+        let Some(hosted) = self.hosting.get(&page) else { return };
+        if let Err(e) = self.net.rt.block_on(hosted.set_role(role)) {
+            self.error(e.message);
+        }
+    }
+
+    /// Stops hosting a page: its link opens nothing any more, and its guests leave.
+    pub fn stop_hosting(&mut self, page: Id) {
+        if let Some(hosted) = self.hosting.remove(&page) {
+            self.net.rt.block_on(hosted.stop());
+        }
+    }
+
+    fn stop_all_hosting(&mut self) {
+        for page in self.hosting.keys().copied().collect::<Vec<_>>() {
+            self.stop_hosting(page);
+        }
+    }
+
+    /// Whether the notes are a page someone hosts, joined as a guest.
+    pub fn is_guest(&self) -> bool {
+        matches!(self.prefs.server, ServerChoice::Guest { .. })
+    }
+
+    /// The hosted page's title, when joined as a guest: as it is now, or as it was on joining.
+    pub fn guest_title(&self) -> String {
+        if let Some(root) = self.groups.shared_with_me.first() {
+            return if root.node.page.title.trim().is_empty() { "Untitled".into() } else { root.node.page.title.clone() };
+        }
+        match &self.prefs.server {
+            ServerChoice::Guest { title, .. } if !title.trim().is_empty() => title.clone(),
+            _ => "The page".into(),
+        }
+    }
+
+    /// Leaves a hosted page: back to the vault open before (or the start screen), with `why`.
+    pub fn leave_hosted(&mut self, why: Option<String>) {
+        let back = match &self.prefs.server {
+            ServerChoice::Guest { back, .. } => back.clone(),
+            _ => None,
+        };
+        if self.me.is_some() {
+            let api = self.net.api.clone();
+            let _ = self.net.rt.block_on(async move { tokio::time::timeout(Duration::from_secs(1), api.post::<_, ()>("/api/auth/logout", &())).await });
+        }
+        self.clear_session();
+        self.prefs.server = ServerChoice::Unset;
+        self.prefs.save();
+        self.phase = Phase::Welcome(Box::new(ui::welcome::Welcome::start()));
+        if let Some(why) = why {
+            self.error(why);
+        }
+        if let Some(path) = back.filter(|p| std::path::Path::new(p).is_dir())
+            && let Err(e) = self.open_vault(path.into())
+        {
+            self.error(format!("Couldn't open the vault: {e}"));
+        }
+    }
+
+    /// Who hosts the page, when joined as a guest.
+    pub fn guest_host(&self) -> String {
+        match &self.prefs.server {
+            ServerChoice::Guest { host, .. } if !host.trim().is_empty() => host.clone(),
+            _ => "Someone".into(),
+        }
+    }
+
+    /// Joined a hosted page from the start screen: signed in as its guest at `url`.
+    pub fn joined_hosted(&mut self, url: String, title: String, host: String, me: Me) {
+        let back = self.prefs.recent_vaults.first().cloned();
+        self.prefs.server = ServerChoice::Guest { url, title, host, back };
+        self.signed_in(me);
+    }
+
     /// The caller's access to a page (`None` when unknown).
     pub fn access(&self, id: Id) -> Option<Access> {
         self.pages.get(&id).map(|p| p.access)
@@ -1465,6 +1611,13 @@ impl State {
         self.prefs.save();
         self.voice.stop_reading();
         self.voice.stop_server();
+        // People in a hosted page are let go first, and their Notes gets a moment to hear it
+        // (it reconnects within a second): they go back to their own notes instead of waiting.
+        let guests = self.hosting.values().any(|h| !h.guests().is_empty());
+        self.stop_all_hosting();
+        if guests {
+            self.net.rt.block_on(tokio::time::sleep(Duration::from_millis(1500)));
+        }
         self.stop_local();
     }
 
@@ -1492,7 +1645,7 @@ impl State {
 }
 
 /// The name on a vault owner's health logs: the account's user name, capitalised.
-fn owner_name() -> String {
+pub(crate) fn owner_name() -> String {
     let user = std::env::var("USER").or_else(|_| std::env::var("USERNAME")).unwrap_or_default();
     let mut chars = user.chars();
     chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_else(|| "Me".into())
@@ -1527,8 +1680,19 @@ fn vault_lock(cache: &std::path::Path) -> anyhow::Result<std::fs::File> {
 }
 
 /// The eframe application.
+/// The smallest the window gets, in the screen's own (logical) pixels whatever the zoom:
+/// small enough to fill half of a laptop screen, which window managers only tile a window
+/// into when it fits.
+/// The ports hosted pages listen on, so one firewall rule lets them all through (a random port
+/// each time couldn't be allowed; with ufw on, phones got "The request timed out").
+pub const HOST_PORTS: std::ops::RangeInclusive<u16> = 47360..=47379;
+
+pub const MIN_WINDOW: egui::Vec2 = egui::vec2(480.0, 360.0);
+
 pub struct NotesApp {
     pub state: State,
+    /// The zoom the window's smallest size was last set for.
+    min_size_zoom: f32,
     #[cfg(target_os = "linux")]
     drops: Option<crate::wayland_drop::Drops>,
 }
@@ -1549,6 +1713,7 @@ impl NotesApp {
         }
         NotesApp {
             state,
+            min_size_zoom: 0.0,
             #[cfg(target_os = "linux")]
             drops: crate::wayland_drop::Drops::start(cc),
         }
@@ -1564,6 +1729,13 @@ impl eframe::App for NotesApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        // egui scales a window's smallest size by the zoom (130% made 640 wide 832, more than
+        // half a 1536-wide screen, so it wouldn't tile): set it again for each zoom.
+        let zoom = ui.ctx().zoom_factor();
+        if self.min_size_zoom != zoom {
+            self.min_size_zoom = zoom;
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::MinInnerSize(MIN_WINDOW / zoom));
+        }
         ui::show(ui, &mut self.state);
     }
 

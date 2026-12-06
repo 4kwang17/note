@@ -15,6 +15,7 @@ path = "src/main.rs"
 [dependencies]
 note-core.workspace = true
 note-server.workspace = true
+rayon.workspace = true
 
 anyhow.workspace = true
 base64.workspace = true
@@ -47,6 +48,8 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 uuid.workspace = true
 webbrowser = "1"
+# The QR code of a page hosted on Wi-Fi, for phones.
+qrcode = { version = "0.15", default-features = false, features = ["std"] }
 yrs.workspace = true
 iana-time-zone = "0.1"
 # The file reader (reader/): PDFs drawn in pure Rust, spreadsheets, and the XML inside Word,

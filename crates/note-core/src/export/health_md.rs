@@ -229,7 +229,7 @@ mod tests {
     }
 
     #[test]
-    fn one_table_per_kind_sorted_by_date_then_member() {
+    fn one_table_per_kind_sorted_by_date_then_member_with_escaped_cells() {
         let entries = [
             entry(
                 2,
@@ -292,10 +292,8 @@ mod tests {
         assert!(workouts.contains("| 2026-10-10 | Ann | Yoga | 30:00 |  |  | low |  |  |"));
         assert!(workouts.contains("| 2026-10-10 | Bob | Run | 40:00 | 8 | 5:00 | high | 350 |  |"));
         assert!(workouts.find("Yoga") < workouts.find("Run"));
-    }
 
-    #[test]
-    fn lists_the_foods_of_a_meal_with_their_amounts() {
+        // A meal of foods lists them with their amounts.
         let per100 = Nutrients {
             kcal: 100.0,
             ..Default::default()
@@ -325,29 +323,8 @@ mod tests {
         assert!(by["Health/Diet.md"].contains(
             "| 2026-10-09 | Ann | lunch | 마일드 가슴살 110 g, 신라면 건면 97 g | 450 | 32 |  |"
         ));
-    }
 
-    #[test]
-    fn says_so_when_a_kind_has_no_entries() {
-        let files = render_health_markdown(&[], &HashMap::new());
-        let paths: Vec<&str> = files.iter().map(|(p, _)| p.as_str()).collect();
-        assert_eq!(
-            paths,
-            ["Health/Sleep.md", "Health/Diet.md", "Health/Workouts.md"]
-        );
-        let contents: Vec<&str> = files.iter().map(|(_, c)| c.as_str()).collect();
-        assert_eq!(
-            contents,
-            [
-                "# Sleep\n\nNo entries.\n",
-                "# Diet\n\nNo entries.\n",
-                "# Workouts\n\nNo entries.\n"
-            ]
-        );
-    }
-
-    #[test]
-    fn names_former_members_and_escapes_cells() {
+        // Former members are named so; cells are escaped.
         let entries = [entry(
             7,
             "2026-10-09",

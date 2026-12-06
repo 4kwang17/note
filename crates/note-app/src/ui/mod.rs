@@ -2,12 +2,14 @@
 
 pub mod ask;
 pub mod calendar;
+pub mod code_edit;
 pub mod emoji;
 pub mod files;
 pub mod gallery;
 pub mod graph;
 pub mod highlight;
 pub mod health;
+pub mod host;
 pub mod icons;
 pub mod images;
 pub mod import;
@@ -44,6 +46,7 @@ pub struct UiState {
     pub focus_title: Option<Id>,
     pub search: Option<search::Search>,
     pub share: Option<share::ShareDialog>,
+    pub host: Option<host::HostDialog>,
     pub import: Option<import::ImportDialog>,
     pub sidebar: sidebar::SidebarState,
     pub calendar: calendar::CalendarState,
@@ -189,9 +192,21 @@ fn shell(ui: &mut Ui, st: &mut State) -> egui::Rect {
     if st.prefs.sidebar_open {
         let rail = egui::Panel::left("sidebar-icons").resizable(true).exact_size(sidebar::RAIL).frame(frame);
         let was_full = !st.prefs.sidebar_icons;
+        // A press on the edge starts a drag that may carry the sidebar in past the rail.
+        let (pressed, down, pointer) = ui.input(|i| (i.pointer.primary_pressed().then(|| i.pointer.press_origin()).flatten(), i.pointer.primary_down(), i.pointer.latest_pos()));
+        let grab = ui.style().interaction.resize_grab_radius_side + 2.0;
+        if let Some(at) = pressed
+            && (at.x - st.ui.sidebar.edge).abs() <= grab
+        {
+            st.ui.sidebar.edge_drag = Some(was_full);
+        }
+        if !down {
+            st.ui.sidebar.edge_drag = None;
+        }
         let mut full = was_full;
         let r = egui::Panel::show_switched(ui, &mut full, rail, full_panel, |ui, full| if full { sidebar::show(ui, st) } else { sidebar::rail(ui, st) });
         sidebar_right = r.response.rect.right();
+        st.ui.sidebar.edge = sidebar_right;
         let w = r.response.rect.width();
         if full && !st.prefs.sidebar_icons && w >= 200.0 && (w - st.prefs.sidebar_width).abs() > 1.0 {
             st.prefs.sidebar_width = w;
@@ -200,6 +215,16 @@ fn shell(ui: &mut Ui, st: &mut State) -> egui::Rect {
         if full != was_full {
             st.prefs.sidebar_icons = !full;
             st.prefs.save();
+        }
+        // Dragged on in past half the rail: hidden altogether, to come back as it was when the
+        // drag started (dragging the window's edge out again opens it in the same gesture).
+        if let (Some(from_full), Some(at)) = (st.ui.sidebar.edge_drag, pointer)
+            && !full
+            && at.x < r.response.rect.left() + sidebar::RAIL / 2.0
+        {
+            st.ui.sidebar.edge_drag = None;
+            st.prefs.sidebar_icons = !from_full;
+            sidebar::hide(st);
         }
     } else {
         let mut open = false;
@@ -223,6 +248,7 @@ fn shell(ui: &mut Ui, st: &mut State) -> egui::Rect {
     files::drag_ui(ui, st, sidebar_right);
     search::show(ui, st);
     share::show(ui, st);
+    host::show(ui, st);
     import::show(ui, st);
     // While a file is shown, one dropped on the window is shown in its place (not imported).
     if matches!(st.route, Route::File(_)) {
@@ -305,7 +331,7 @@ fn shortcuts(ui: &mut Ui, st: &mut State) {
             i.consume_key(cmd, Key::Num0),
         )
     });
-    if search {
+    if search && !st.is_guest() {
         st.ui.search = if st.ui.search.is_some() { None } else { Some(search::Search::new(st)) };
     }
     if sidebar {

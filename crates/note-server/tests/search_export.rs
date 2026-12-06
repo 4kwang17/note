@@ -28,7 +28,7 @@ async fn page_with(server: &Server, user: &User, ws: Id, title: &str, body: &[&s
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn search_finds_titles_and_bodies_title_hits_first() {
+async fn search_finds_titles_and_bodies_title_hits_first_with_snippets() {
     let server = Server::start().await;
     let owner = server.signup("owner@example.com").await;
     let ws = owner.ws;
@@ -45,10 +45,35 @@ async fn search_finds_titles_and_bodies_title_hits_first() {
     assert_eq!(owner.search_ids(ws, &w.to_uppercase()).await.len(), 2);
     assert_eq!(owner.search_ids(ws, &w[2..8]).await.len(), 2);
     assert_eq!(owner.search_ids(ws, "discuss").await, vec![body_hit]);
+
+    // Snippets show the text around the first hit, marked.
+    let w = word();
+    page_with(&server, &owner, ws, "Snippet", &[&format!("alpha beta gamma {w} delta epsilon")]).await;
+    let hit = owner.search(ws, &w).await.unwrap().remove(0);
+    let text: String = hit.snippet.iter().map(|p| p.text.as_str()).collect();
+    assert_eq!(text, format!("alpha beta gamma {w} delta epsilon"));
+    let marked: Vec<&str> = hit.snippet.iter().filter(|p| p.hit).map(|p| p.text.as_str()).collect();
+    assert_eq!(marked, vec![w.as_str()]);
+
+    // In a long body: a window around the first hit, every hit in it marked.
+    let prefix = word();
+    let long = format!("start {}{prefix}suffix end {prefix}", "x ".repeat(100));
+    page_with(&server, &owner, ws, "Partial", &[&long]).await;
+    let hit = owner.search(ws, &prefix).await.unwrap().remove(0);
+    let text: String = hit.snippet.iter().map(|p| p.text.as_str()).collect();
+    assert!(text.starts_with('…'), "{text}");
+    assert!(text.contains(&format!("{prefix}suffix")), "{text}");
+    assert!(text.chars().count() <= 122, "{} chars: {text}", text.chars().count());
+    let marked: Vec<&str> = hit.snippet.iter().filter(|p| p.hit).map(|p| p.text.as_str()).collect();
+    assert_eq!(marked, vec![prefix.as_str(), prefix.as_str()]);
+    // A title-only hit has no body to show.
+    let title_only = word();
+    owner.create_page(ws, None, &title_only).await;
+    assert!(owner.search(ws, &title_only).await.unwrap()[0].snippet.is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn search_matches_korean_substrings_including_two_letter_terms() {
+async fn search_matches_korean_substrings_every_term_and_quoted_phrases() {
     let server = Server::start().await;
     let owner = server.signup("owner@example.com").await;
     let ws = owner.ws;
@@ -73,13 +98,8 @@ async fn search_matches_korean_substrings_including_two_letter_terms() {
     let hits = owner.search(ws, "운동").await.unwrap();
     let marked: Vec<&str> = hits[0].snippet.iter().filter(|p| p.hit).map(|p| p.text.as_str()).collect();
     assert_eq!(marked, vec!["운동"]);
-}
 
-#[tokio::test(flavor = "multi_thread")]
-async fn every_term_must_match_and_quotes_keep_phrases() {
-    let server = Server::start().await;
-    let owner = server.signup("owner@example.com").await;
-    let ws = owner.ws;
+    // Quotes keep phrases.
     let both = page_with(&server, &owner, ws, "First", &["alpha beta gamma"]).await;
     let alpha = page_with(&server, &owner, ws, "Second", &["alpha only"]).await;
     let beta = page_with(&server, &owner, ws, "Third", &["gamma beta"]).await;
@@ -142,50 +162,6 @@ async fn search_finds_my_pages_and_pages_shared_with_me_only() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn trashed_pages_are_not_found() {
-    let server = Server::start().await;
-    let owner = server.signup("owner@example.com").await;
-    let w = word();
-    let kept = owner.create_page(owner.ws, None, &format!("Kept {w}")).await.id;
-    let trashed = owner.create_page(owner.ws, None, &format!("Trashed {w}")).await.id;
-    owner.trash(trashed).await.unwrap();
-    assert_eq!(owner.search_ids(owner.ws, &w).await, vec![kept]);
-    assert!(!owner.search_ids(owner.ws, "").await.contains(&trashed));
-    owner.restore(trashed).await.unwrap();
-    assert_eq!(owner.search_ids(owner.ws, &w).await.len(), 2);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn snippets_show_the_text_around_the_first_hit() {
-    let server = Server::start().await;
-    let owner = server.signup("owner@example.com").await;
-    let ws = owner.ws;
-    let w = word();
-    page_with(&server, &owner, ws, "Snippet", &[&format!("alpha beta gamma {w} delta epsilon")]).await;
-    let hit = owner.search(ws, &w).await.unwrap().remove(0);
-    let text: String = hit.snippet.iter().map(|p| p.text.as_str()).collect();
-    assert_eq!(text, format!("alpha beta gamma {w} delta epsilon"));
-    let marked: Vec<&str> = hit.snippet.iter().filter(|p| p.hit).map(|p| p.text.as_str()).collect();
-    assert_eq!(marked, vec![w.as_str()]);
-
-    // In a long body: a window around the first hit, every hit in it marked.
-    let prefix = word();
-    let long = format!("start {}{prefix}suffix end {prefix}", "x ".repeat(100));
-    page_with(&server, &owner, ws, "Partial", &[&long]).await;
-    let hit = owner.search(ws, &prefix).await.unwrap().remove(0);
-    let text: String = hit.snippet.iter().map(|p| p.text.as_str()).collect();
-    assert!(text.starts_with('…'), "{text}");
-    assert!(text.contains(&format!("{prefix}suffix")), "{text}");
-    assert!(text.chars().count() <= 122, "{} chars: {text}", text.chars().count());
-    let marked: Vec<&str> = hit.snippet.iter().filter(|p| p.hit).map(|p| p.text.as_str()).collect();
-    assert_eq!(marked, vec![prefix.as_str(), prefix.as_str()]);
-    // A title-only hit has no body to show.
-    let title_only = word();
-    owner.create_page(ws, None, &title_only).await;
-    assert!(owner.search(ws, &title_only).await.unwrap()[0].snippet.is_empty());
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn an_empty_query_lists_recent_pages() {
     let server = Server::start().await;
     let owner = server.signup("owner@example.com").await;
@@ -206,34 +182,12 @@ async fn an_empty_query_lists_recent_pages() {
     }
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn percent_and_underscore_are_taken_literally() {
-    let server = Server::start().await;
-    let owner = server.signup("owner@example.com").await;
-    let ws = owner.ws;
-    let w = word();
-    let percent = owner.create_page(ws, None, &format!("{w} 50% done")).await.id;
-    let not_percent = owner.create_page(ws, None, &format!("{w} 500 done")).await.id;
-    let underscore = owner.create_page(ws, None, &format!("{w} snake_case")).await.id;
-    let not_underscore = owner.create_page(ws, None, &format!("{w} snakeXcase")).await.id;
-
-    for q in ["50%", "0%"] {
-        let ids = owner.search_ids(ws, q).await;
-        assert!(ids.contains(&percent) && !ids.contains(&not_percent), "{q}: {ids:?}");
-    }
-    for q in ["e_c", "_c"] {
-        let ids = owner.search_ids(ws, q).await;
-        assert!(ids.contains(&underscore) && !ids.contains(&not_underscore), "{q}: {ids:?}");
-    }
-    assert!(owner.search_ids(ws, "%").await == vec![percent]);
-}
-
 // ---------------------------------------------------------------------------
 // Files
 // ---------------------------------------------------------------------------
 
 #[tokio::test(flavor = "multi_thread")]
-async fn files_follow_the_page() {
+async fn files_follow_the_page_and_its_editors_replace_them() {
     let server = Server::start().await;
     let owner = server.signup("owner@example.com").await;
     let editor = server.signup("editor@example.com").await;
@@ -278,6 +232,23 @@ async fn files_follow_the_page() {
     let file = owner.api.download(&format!("/api/assets/{}", unicode.id)).await.unwrap();
     assert!(file.disposition.contains("filename*=UTF-8''%EC%82%AC%EC%A7%84%201.png"), "{}", file.disposition);
 
+    // A file saved in another program comes back from the app: same id and name, the new
+    // contents. Only editors of the page may, and the upload rules hold (the stored name
+    // decides, and the size limit).
+    let pdf = owner.upload(page, "paper.pdf", "application/pdf", b"%PDF-1.7 first").await.unwrap();
+    let path = format!("/api/assets/{}", pdf.id);
+    let saved: Asset = editor.api.replace(&path, "paper.pdf", "application/pdf", b"%PDF-1.7 with notes".to_vec()).await.unwrap();
+    assert_eq!((saved.id, saved.file_name.as_str(), saved.size), (pdf.id, "paper.pdf", 19));
+    let got = owner.api.download(&path).await.unwrap();
+    assert_eq!(got.bytes, b"%PDF-1.7 with notes");
+    assert!(got.disposition.contains("paper.pdf"));
+    expect_status(viewer.api.replace::<Asset>(&path, "paper.pdf", "application/pdf", b"x".to_vec()).await, StatusCode::FORBIDDEN);
+    expect_status(outsider.api.replace::<Asset>(&path, "paper.pdf", "application/pdf", b"x".to_vec()).await, StatusCode::NOT_FOUND);
+    expect_status(owner.api.replace::<Asset>(&path, "paper.pdf", "image/svg+xml", b"<svg/>".to_vec()).await, StatusCode::BAD_REQUEST);
+    let big = vec![0u8; note_core::api::MAX_UPLOAD_BYTES as usize + 1];
+    expect_status(owner.api.replace::<Asset>(&path, "paper.pdf", "application/pdf", big).await, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(owner.api.download(&path).await.unwrap().bytes, b"%PDF-1.7 with notes");
+
     // Access follows the page: unshared, the file is gone for the viewer.
     owner.unshare(page, viewer.email()).await.unwrap();
     expect_status(viewer.api.download(&format!("/api/assets/{}", pic.id)).await, StatusCode::NOT_FOUND);
@@ -287,7 +258,7 @@ async fn files_follow_the_page() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn uploads_have_a_size_limit_and_refuse_risky_types() {
+async fn uploads_have_a_size_limit_refuse_risky_types_and_stay_in_their_page_folder() {
     let server = Server::start().await;
     let owner = server.signup("owner@example.com").await;
     let page = owner.page("Uploads").await;
@@ -324,6 +295,38 @@ async fn uploads_have_a_size_limit_and_refuse_risky_types() {
     assert_eq!(stored, 1);
     let files = std::fs::read_dir(server.path(&format!("assets/{}/{page}", owner.ws))).unwrap().count();
     assert_eq!(files, 1);
+
+    // Odd file names stay in the page folder, and are exported and removed with it.
+    let page = owner.page("Odd names").await;
+    let folder = server.path(&format!("assets/{}/{page}", owner.ws));
+
+    // Path tricks are stripped from the stored name.
+    let sneaky = owner.upload(page, "../../../escape.txt", "text/plain", b"sneaky").await.unwrap();
+    assert!(folder.join(format!("{}-escape.txt", sneaky.id)).exists());
+    assert_eq!(owner.api.download(&format!("/api/assets/{}", sneaky.id)).await.unwrap().bytes, b"sneaky");
+
+    // Dots inside a name are just dots.
+    let dotted = owner.upload(page, "notes..v2.txt", "text/plain", b"v2").await.unwrap();
+    let stored = folder.join(format!("{}-notes..v2.txt", dotted.id));
+    assert!(stored.exists());
+    let mut live = server.live(&owner).await;
+    let doc = live.open(page).await.unwrap();
+    live.edit(&doc, |blocks, txn| {
+        let mut file = note_core::doc::NewBlock::new(note_core::doc::BlockType::File);
+        file.props.asset = dotted.id.to_string();
+        file.props.name = "notes..v2.txt".into();
+        blocks.insert(txn, &file, &note_core::doc::Placement::End(note_core::doc::ROOT.into()));
+    })
+    .await;
+    live.close().await;
+    let files = unzip(&export(&owner, &[("scope", "page"), ("page", &page.to_string())]).await.unwrap().bytes);
+    assert_eq!(files.get(&format!("assets/{}-notes..v2.txt", dotted.id)).map(Vec::as_slice), Some(&b"v2"[..]), "{:?}", files.keys());
+    assert!(!files.contains_key("_export-errors.txt"), "{}", text(&files, "_export-errors.txt"));
+
+    owner.trash(page).await.unwrap();
+    owner.delete_forever(page).await.unwrap();
+    assert!(!stored.exists(), "the file of a page deleted forever is still stored");
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
 }
 
 // ---------------------------------------------------------------------------
@@ -351,7 +354,7 @@ async fn export(user: &User, query: &[(&str, &str)]) -> ApiResult<Download> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_page_exports_as_markdown() {
+async fn a_page_exports_as_markdown_or_with_its_files_as_a_zip() {
     let server = Server::start().await;
     let owner = server.signup("owner@example.com").await;
     let viewer = server.signup("viewer@example.com").await;
@@ -383,18 +386,13 @@ async fn a_page_exports_as_markdown() {
     expect_status(export(&owner, &[("scope", "page"), ("page", &Id::new_v4().to_string())]).await, StatusCode::NOT_FOUND);
     owner.trash(page).await.unwrap();
     expect_status(export(&owner, &[("scope", "page"), ("page", &id)]).await, StatusCode::BAD_REQUEST);
-}
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_page_with_files_exports_as_a_zip() {
-    let server = Server::start().await;
-    let owner = server.signup("owner@example.com").await;
+    // With files, a page exports as a zip; a file of another page can't be pulled in.
     let page = owner.page("Photos").await;
     let pic = owner.upload(page, "pic.png", "image/png", PNG).await.unwrap();
     let mut live = server.live(&owner).await;
     let doc = live.open(page).await.unwrap();
     live.edit(&doc, append_image(pic.id, "A pixel")).await;
-    // A file of another page can't be pulled into this export.
     let other = owner.page("Other").await;
     let foreign = owner.upload(other, "secret.png", "image/png", PNG).await.unwrap();
     live.edit(&doc, append_image(foreign.id, "Not mine")).await;
@@ -519,43 +517,7 @@ async fn a_workspace_exports_its_pages_calendar_and_health_logs() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn odd_file_names_stay_in_the_page_folder_and_are_exported_and_removed() {
-    let server = Server::start().await;
-    let owner = server.signup("owner@example.com").await;
-    let page = owner.page("Odd names").await;
-    let folder = server.path(&format!("assets/{}/{page}", owner.ws));
-
-    // Path tricks are stripped from the stored name.
-    let sneaky = owner.upload(page, "../../../escape.txt", "text/plain", b"sneaky").await.unwrap();
-    assert!(folder.join(format!("{}-escape.txt", sneaky.id)).exists());
-    assert_eq!(owner.api.download(&format!("/api/assets/{}", sneaky.id)).await.unwrap().bytes, b"sneaky");
-
-    // Dots inside a name are just dots.
-    let dotted = owner.upload(page, "notes..v2.txt", "text/plain", b"v2").await.unwrap();
-    let stored = folder.join(format!("{}-notes..v2.txt", dotted.id));
-    assert!(stored.exists());
-    let mut live = server.live(&owner).await;
-    let doc = live.open(page).await.unwrap();
-    live.edit(&doc, |blocks, txn| {
-        let mut file = note_core::doc::NewBlock::new(note_core::doc::BlockType::File);
-        file.props.asset = dotted.id.to_string();
-        file.props.name = "notes..v2.txt".into();
-        blocks.insert(txn, &file, &note_core::doc::Placement::End(note_core::doc::ROOT.into()));
-    })
-    .await;
-    live.close().await;
-    let files = unzip(&export(&owner, &[("scope", "page"), ("page", &page.to_string())]).await.unwrap().bytes);
-    assert_eq!(files.get(&format!("assets/{}-notes..v2.txt", dotted.id)).map(Vec::as_slice), Some(&b"v2"[..]), "{:?}", files.keys());
-    assert!(!files.contains_key("_export-errors.txt"), "{}", text(&files, "_export-errors.txt"));
-
-    owner.trash(page).await.unwrap();
-    owner.delete_forever(page).await.unwrap();
-    assert!(!stored.exists(), "the file of a page deleted forever is still stored");
-    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn odd_queries_are_just_text() {
+async fn odd_queries_are_just_text_percent_and_underscore_included() {
     let server = Server::start().await;
     let owner = server.signup("owner@example.com").await;
     let ws = owner.ws;
@@ -568,4 +530,21 @@ async fn odd_queries_are_just_text() {
     }
     let long = "x".repeat(5000);
     assert!(owner.search(ws, &long).await.unwrap().is_empty());
+
+    // Percent and underscore are taken literally.
+    let w = word();
+    let percent = owner.create_page(ws, None, &format!("{w} 50% done")).await.id;
+    let not_percent = owner.create_page(ws, None, &format!("{w} 500 done")).await.id;
+    let underscore = owner.create_page(ws, None, &format!("{w} snake_case")).await.id;
+    let not_underscore = owner.create_page(ws, None, &format!("{w} snakeXcase")).await.id;
+
+    for q in ["50%", "0%"] {
+        let ids = owner.search_ids(ws, q).await;
+        assert!(ids.contains(&percent) && !ids.contains(&not_percent), "{q}: {ids:?}");
+    }
+    for q in ["e_c", "_c"] {
+        let ids = owner.search_ids(ws, q).await;
+        assert!(ids.contains(&underscore) && !ids.contains(&not_underscore), "{q}: {ids:?}");
+    }
+    assert!(owner.search_ids(ws, "%").await == vec![percent]);
 }

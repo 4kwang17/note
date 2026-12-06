@@ -243,12 +243,16 @@ fn files() {
         assert!(start.elapsed() < Duration::from_secs(20), "the vault's slides never showed in Search");
     }
     shot(&mut h, "files-08-search");
-    h.key_press(egui::Key::Enter);
+    // The folder's page shows the slides too, and comes first: the file's own row opens it.
+    h.get_by_role_and_label(Role::Button, "Week 10 slides.pptx").click();
     wait(&mut h, "the slides from Search", move |st| st.route == Route::File(slides.clone()) && shown(st).is_some());
     assert!(h.state().state.ui.search.is_none());
 
     // The vault's Markdown files are its pages: one picked in Files opens as the page.
     let page = h.state().state.pages.values().find(|p| p.title == "Getting started").map(|p| p.id).expect("the welcome page");
+    // Below the fold now (the vault's folders have notes of their own): scrolled to first.
+    h.get_by_role_and_label(Role::Button, "Getting started.md").scroll_to_me();
+    h.run_steps(3);
     h.get_by_role_and_label(Role::Button, "Getting started.md").click();
     wait(&mut h, "the page", move |st| st.route == Route::Page(page));
     assert!(matches!(h.state().state.files.view, View::Nothing), "the reader let the file go");

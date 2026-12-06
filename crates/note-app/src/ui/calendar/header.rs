@@ -28,6 +28,8 @@ pub(super) fn show(ui: &mut Ui, st: &mut State, today: NaiveDate, view: Calendar
         let narrow = bar.available_width() < 600.0;
         let tiny = bar.available_width() < 420.0;
         let (months, year) = layout::title_parts(view, anchor, narrow);
+        // Half a screen leaves no room for the year beside the buttons.
+        let year = if bar.available_width() < 300.0 { String::new() } else { year };
         let mut job = LayoutJob::default();
         job.append(&months, 0.0, TextFormat::simple(bold(19.0), p.text));
         if !year.is_empty() {

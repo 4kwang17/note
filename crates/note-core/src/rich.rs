@@ -560,7 +560,7 @@ mod tests {
     }
 
     #[test]
-    fn marks_for_insert_continue_styles_not_links() {
+    fn marks_for_insert_continue_styles_not_links_and_ranges_share_marks() {
         let mut t = RichText::plain("ab");
         t.format(0..2, &MarkPatch::Link(Some("https://x".into())));
         t.format(0..2, &MarkPatch::Bold(true));
@@ -569,10 +569,7 @@ mod tests {
         assert_eq!(m.link, None);
         let inside = t.marks_for_insert(1);
         assert_eq!(inside.link.as_deref(), Some("https://x"));
-    }
-
-    #[test]
-    fn slice_and_common_marks() {
+        // Slices and the marks a range has in common.
         let t = RichText::from_segments([("ab", bold()), ("cd", Marks::default())]);
         assert_eq!(t.slice(1..3).runs().len(), 2);
         assert!(t.all_have(0..2, &MarkPatch::Bold(true)));

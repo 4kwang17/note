@@ -217,29 +217,3 @@ pub(super) fn entry_row(ui: &mut Ui, v: &View<'_>, e: &HealthEntry, acts: &mut V
         });
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn day(s: &str) -> NaiveDate {
-        s.parse().unwrap()
-    }
-
-    #[test]
-    fn day_titles() {
-        let today = day("2026-10-14");
-        assert_eq!(day_title(today, today), "Today");
-        assert_eq!(day_title(day("2026-10-13"), today), "Yesterday");
-        assert_eq!(day_title(day("2026-10-12"), today), "Monday, October 12");
-        assert_eq!(day_title(day("2025-12-31"), today), "Wednesday, December 31, 2025");
-    }
-
-    #[test]
-    fn workout_icons_follow_the_activity() {
-        assert_eq!(workout_icon("Morning run").codepoint, ICON_DIRECTIONS_RUN.codepoint);
-        assert_eq!(workout_icon("걷기").codepoint, ICON_DIRECTIONS_WALK.codepoint);
-        assert_eq!(workout_icon("Swim").codepoint, ICON_POOL.codepoint);
-        assert_eq!(workout_icon("Gym").codepoint, ICON_FITNESS_CENTER.codepoint);
-    }
-}

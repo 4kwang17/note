@@ -2,15 +2,16 @@
 
 use std::sync::Arc;
 
-use egui::{Align, Align2, CornerRadius, Id as EguiId, Key, Layout, Margin, RichText, ScrollArea, Sense, TextEdit, Ui, pos2, vec2};
+use egui::{Align, Align2, CornerRadius, Frame, Id as EguiId, Key, Layout, Margin, Modifiers, RichText, Role, ScrollArea, Sense, Stroke, TextEdit, Ui, WidgetInfo, pos2, vec2};
 use egui_material_icons::icons::*;
 use note_core::api::{Access, Asset, CreatePage, Crumb, ExportScope, Id, Page};
 use note_core::doc::{BlockProps, BlockType, NewBlock, TextTarget};
 
 use crate::app::{Route, State};
 use crate::editor::view::COLUMN;
-use crate::editor::{Cmd, EditorCtx, EditorEvent};
-use crate::theme::{bold, font};
+use crate::editor::find::{self, PageFind};
+use crate::editor::{Cmd, CursorReq, EditorCtx, EditorEvent};
+use crate::theme::{bold, font, mono};
 use crate::ui::emoji::{IconPick, page_icon_popup};
 use crate::ui::images::ImageState;
 use crate::ui::widgets::{self, icon_button};
@@ -35,15 +36,19 @@ pub fn show(ui: &mut Ui, st: &mut State, id: Id) {
     };
     let editable_page = page.access.can_edit() && page.is_live();
     let mut events = Vec::new();
+    find_keys(ui, st, id);
+    find_bar(ui, st, id);
 
     ScrollArea::vertical().id_salt(("page-scroll", id)).auto_shrink([false, false]).show(ui, |ui| {
         // Behind everything else: a drag from empty space selects blocks.
         if let Some(editor) = st.editor.as_mut().filter(|e| e.page_id == id && e.synced) {
             editor.marquee_ui(ui, ui.clip_rect(), &p);
         }
+        // The sides hold the gutter (＋ and ⋮⋮) and give way in a narrow window (half a screen).
         let full = ui.available_width();
-        let column = COLUMN.min(full - 96.0).max(320.0);
-        let side = ((full - column) / 2.0).max(48.0);
+        let gutter = ((full - 200.0) / 4.0).clamp(12.0, 48.0);
+        let column = COLUMN.min(full - 2.0 * gutter).max(200.0);
+        let side = ((full - column) / 2.0).max(gutter);
         ui.horizontal(|ui| {
             ui.add_space(side);
             ui.vertical(|ui| {
@@ -112,6 +117,127 @@ pub fn show(ui: &mut Ui, st: &mut State, id: Id) {
     table_of_contents(ui, st, id);
     for e in events {
         handle_event(st, id, e);
+    }
+}
+
+/// ⌘F opens find in the page (with the text selected, if any), ⌘G and ⇧⌘G (F3, ⇧F3) step
+/// through what it found, Esc closes it and leaves the match it was on selected.
+fn find_keys(ui: &mut Ui, st: &mut State, id: Id) {
+    let Some(editor) = st.editor.as_mut().filter(|e| e.page_id == id && e.synced) else { return };
+    let open = editor.find.is_some();
+    // Esc closes a menu over the page first.
+    let menu = editor.slash.is_some() || editor.picker.is_some() || editor.menu_for.is_some();
+    // Most specific modifiers first (`consume_key` ignores an extra Shift).
+    let (start, prev, next, close) = ui.input_mut(|i| {
+        (
+            i.consume_key(Modifiers::COMMAND, Key::F),
+            open && (i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::G) || i.consume_key(Modifiers::SHIFT, Key::F3)),
+            open && (i.consume_key(Modifiers::COMMAND, Key::G) || i.consume_key(Modifiers::NONE, Key::F3)),
+            open && !menu && i.consume_key(Modifiers::NONE, Key::Escape),
+        )
+    });
+    if start {
+        let selected = editor.selected_text().filter(|t| !t.contains('\n') && t.chars().count() <= 120);
+        let f = editor.find.get_or_insert_with(PageFind::default);
+        if let Some(text) = selected {
+            f.query = text;
+        }
+        f.focus_query = true;
+        let texts = find::texts(&editor.rows, &editor.galleys);
+        if let Some(f) = editor.find.as_mut() {
+            f.sync(texts);
+            f.look_from_caret(&editor.rows);
+        }
+    } else if prev || next {
+        if let Some(f) = editor.find.as_mut() {
+            f.step(if next { 1 } else { -1 });
+        }
+    } else if close {
+        close_find(editor);
+    }
+    // A new query looks from where the caret was last.
+    if let (Some(f), Some((target, a, b))) = (editor.find.as_mut(), &editor.caret) {
+        f.from = Some((target.clone(), *a.min(b)));
+    }
+}
+
+/// Closes find, selecting the match it was on (or putting the caret back where it was).
+fn close_find(editor: &mut crate::editor::PageEditor) {
+    let Some(f) = editor.find.take() else { return };
+    editor.pending_focus = match (f.active().filter(|_| !f.query.is_empty()), &f.from) {
+        (Some((target, r)), _) => Some((target.clone(), CursorReq::Range(r.start, r.end))),
+        (None, Some((target, at))) => Some((target.clone(), CursorReq::At(*at))),
+        _ => None,
+    };
+}
+
+/// The find bar over the page while find is open: what to find, how many there are, match
+/// case, previous and next, close.
+fn find_bar(ui: &mut Ui, st: &mut State, id: Id) {
+    let p = st.palette;
+    let Some(editor) = st.editor.as_mut().filter(|e| e.page_id == id) else { return };
+    let Some(f) = editor.find.as_mut() else { return };
+    let (mut step, mut close, mut changed) = (0isize, false, false);
+    Frame::new().fill(p.sidebar).inner_margin(Margin::symmetric(12, 6)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let width = (ui.available_width() - 190.0).clamp(120.0, 240.0);
+            let query = ui.add(TextEdit::singleline(&mut f.query).id_salt("page-find-query").hint_text("Find in page…").desired_width(width));
+            query.widget_info(|| WidgetInfo::labeled(Role::TextInput, true, "Find in page"));
+            if std::mem::take(&mut f.focus_query) {
+                query.request_focus();
+                // Typing replaces what was looked for before.
+                let mut state = egui::text_edit::TextEditState::load(ui.ctx(), query.id).unwrap_or_default();
+                state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(f.query.chars().count()))));
+                state.store(ui.ctx(), query.id);
+            }
+            changed = query.changed();
+            if query.has_focus() || query.lost_focus() {
+                // A single line gives up the keyboard on Enter: it stays for the next Enter.
+                let enter = ui.input_mut(|i| if i.consume_key(Modifiers::SHIFT, Key::Enter) { -1 } else if i.consume_key(Modifiers::NONE, Key::Enter) { 1 } else { 0 });
+                if enter != 0 {
+                    step = enter;
+                    query.request_focus();
+                }
+            }
+            let count = f.count();
+            if !count.is_empty() {
+                ui.label(RichText::new(count).size(12.0).color(p.muted));
+            }
+            if ui.add(egui::Button::new(RichText::new("Aa").font(mono(12.0))).selected(f.case_sensitive)).on_hover_text("Match case").clicked() {
+                f.case_sensitive = !f.case_sensitive;
+                changed = true;
+            }
+            let labeled = |resp: egui::Response, label: &str| {
+                resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
+                resp
+            };
+            if labeled(icon_button(ui, ICON_CHEVRON_LEFT, "Previous match  ⇧⌘G", &p), "Previous match").clicked() {
+                step = -1;
+            }
+            if labeled(icon_button(ui, ICON_CHEVRON_RIGHT, "Next match  ⌘G", &p), "Next match").clicked() {
+                step = 1;
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if labeled(icon_button(ui, ICON_CLOSE, "Close find  Esc", &p), "Close find").clicked() {
+                    close = true;
+                }
+            });
+        });
+    });
+    let y = ui.min_rect().bottom();
+    ui.painter().hline(ui.max_rect().x_range(), y, Stroke::new(1.0, p.border));
+    if close {
+        close_find(editor);
+    } else if changed {
+        let texts = find::texts(&editor.rows, &editor.galleys);
+        if let Some(f) = editor.find.as_mut() {
+            f.sync(texts);
+            f.look_from_caret(&editor.rows);
+        }
+    } else if step != 0 {
+        f.step(step);
     }
 }
 
@@ -243,13 +369,24 @@ fn header(ui: &mut Ui, st: &mut State, id: Id) {
         if let Some(page) = st.page(id) {
             crumbs.push(Crumb { id, title: page.title.clone(), icon: page.icon.clone() });
         }
-        let right_w = 200.0;
-        let avail = (ui.available_width() - right_w).max(80.0);
+        // The path gets what the buttons on the right leave (as wide as they were last frame:
+        // a share button and people here make them wider), and never draws under them.
+        let right_id = EguiId::unique(("page-header-right", id));
+        let avail = widgets::left_room(ui, right_id);
         ui.allocate_ui_with_layout(vec2(avail, 28.0), Layout::left_to_right(Align::Center), |ui| {
+            ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
             ui.spacing_mut().item_spacing.x = 0.0;
             let n = crumbs.len();
-            // Long paths collapse their middle.
-            let shown: Vec<(usize, Crumb)> = if n > 4 { crumbs.iter().cloned().enumerate().filter(|(i, _)| *i == 0 || *i >= n - 2).collect() } else { crumbs.iter().cloned().enumerate().collect() };
+            // Long paths collapse their middle, and a narrow window shows only the page.
+            let shown: Vec<(usize, Crumb)> = if avail < 220.0 {
+                crumbs.iter().cloned().enumerate().skip(n.saturating_sub(1)).collect()
+            } else if n > 4 {
+                crumbs.iter().cloned().enumerate().filter(|(i, _)| *i == 0 || *i >= n - 2).collect()
+            } else {
+                crumbs.iter().cloned().enumerate().collect()
+            };
+            // Each name gets a share of the room, shortened to fit it.
+            let share = (avail - (shown.len() as f32 - 1.0) * 24.0) / shown.len().max(1) as f32 - 12.0;
             for (k, (i, c)) in shown.iter().enumerate() {
                 if k > 0 {
                     let gap = if n > 4 && k == 1 { "  /  …  /  " } else { "  /  " };
@@ -260,13 +397,14 @@ fn header(ui: &mut Ui, st: &mut State, id: Id) {
                 let has_emoji = c.icon.as_deref().is_some_and(|i| !i.starts_with("ms:"));
                 text = if has_emoji { format!("{text} ") } else { String::new() };
                 let title = if c.title.is_empty() { "Untitled".to_owned() } else { crate::editor::view::truncate(&c.title, 28) };
+                let title = fit(ui, &text, &title, share);
                 let label = RichText::new(format!("{text}{title}")).font(font(13.5)).color(if last { p.text } else { p.muted });
                 if ui.add(egui::Button::new(label).frame_when_inactive(false)).clicked() && !last {
                     st.open_page(c.id);
                 }
             }
         });
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        let right = ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             // ⋯ menu.
             let more = icon_button(ui, ICON_MORE_HORIZ, "More", &p);
@@ -277,19 +415,25 @@ fn header(ui: &mut Ui, st: &mut State, id: Id) {
             let editable = st.access(id).is_some_and(|a| a.can_edit());
             crate::ui::voice::top_buttons(ui, st, id, editable);
             egui::Popup::menu(&more).width(220.0).show(|ui| {
-                if ui.button("Export as Markdown").clicked() {
+                // A guest's page is someone else's, on their computer: read and edited only.
+                let guest = st.is_guest();
+                if !guest && ui.button("Export as Markdown").clicked() {
                     export(st, Some(id), ExportScope::Page);
                     ui.close();
                 }
-                if ui.button("Export with sub-pages").clicked() {
+                if !guest && ui.button("Export with sub-pages").clicked() {
                     export(st, Some(id), ExportScope::Tree);
                     ui.close();
                 }
-                if st.access(id).is_some_and(|a| a.can_edit()) && ui.button("Import into this page…").clicked() {
+                if !guest && st.access(id).is_some_and(|a| a.can_edit()) && ui.button("Import into this page…").clicked() {
                     crate::ui::import::open(st, Some(id));
                     ui.close();
                 }
-                if ui.button("Copy page link").clicked() {
+                if st.can_host(id) && ui.button(if st.hosting.contains_key(&id) { "Hosted on Wi-Fi…" } else { "Host on Wi-Fi…" }).clicked() {
+                    st.ui.host = Some(crate::ui::host::HostDialog::new(st, id));
+                    ui.close();
+                }
+                if !st.is_guest() && ui.button("Copy page link").clicked() {
                     ui.ctx().copy_text(format!("{}/shared/{id}", st.net.api.base()));
                     st.toast("Link copied");
                     ui.close();
@@ -315,10 +459,11 @@ fn header(ui: &mut Ui, st: &mut State, id: Id) {
             if resp.on_hover_text(if fav { "Remove from favorites" } else { "Add to favorites" }).clicked() {
                 st.set_favorite(id, !fav);
             }
-            // Share (a vault is one person's).
-            if !st.is_vault() && ui.button(RichText::new("Share").font(font(13.5))).clicked() {
+            // Share (a vault is one person's; a guest's page is someone else's).
+            if !st.is_vault() && !st.is_guest() && ui.button(RichText::new("Share").font(font(13.5))).clicked() {
                 st.ui.share = Some(crate::ui::share::ShareDialog::new(st, id));
             }
+            crate::ui::host::badge(ui, st, id);
             widgets::connection_dot(ui, st);
             // Who else is here.
             if let Some(ed) = &st.editor {
@@ -333,7 +478,19 @@ fn header(ui: &mut Ui, st: &mut State, id: Id) {
                 }
             }
         });
+        widgets::measured_right(ui, right_id, right.response.rect.width());
     });
+}
+
+/// `title`, shortened with … until it fits `width` after `lead` (nothing when not even a
+/// letter does), in the breadcrumbs' font.
+fn fit(ui: &Ui, lead: &str, title: &str, width: f32) -> String {
+    let wide = |s: &str| ui.fonts_mut(|f| f.layout_no_wrap(format!("{lead}{s}"), font(13.5), egui::Color32::WHITE).size().x);
+    if wide(title) <= width {
+        return title.to_owned();
+    }
+    let chars: Vec<char> = title.chars().collect();
+    (1..chars.len()).rev().map(|n| format!("{}…", chars[..n].iter().collect::<String>().trim_end())).find(|s| wide(s) <= width).unwrap_or_default()
 }
 
 fn title_block(ui: &mut Ui, st: &mut State, page: &Page, editable: bool) {
@@ -385,7 +542,14 @@ fn title_block(ui: &mut Ui, st: &mut State, page: &Page, editable: bool) {
         .hint_text(RichText::new("Untitled").font(bold(38.0)).color(p.faint))
         .interactive(editable)
         .return_key(None);
-    let resp = ui.add(te);
+    // Read aloud from the top, the title is said first (an utterance of no block): shaded behind.
+    let shade = ui.painter().add(egui::Shape::Noop);
+    let out = te.show(ui);
+    if let Some((_, Some(range))) = st.editor.as_ref().filter(|e| e.page_id == id).and_then(|e| e.reading.clone()).filter(|(block, _)| block.is_empty()) {
+        let rects = crate::editor::view::range_rects(&out.galley, out.galley_pos, range);
+        ui.painter().set(shade, egui::Shape::Vec(rects.iter().map(|r| egui::Shape::rect_filled(r.expand2(vec2(2.0, 1.0)), CornerRadius::same(3), p.selection)).collect()));
+    }
+    let resp = out.response.response;
     let header = egui::Rect::from_min_max(egui::pos2(resp.rect.left(), title_top - 40.0), resp.rect.right_bottom());
     ui.ctx().data_mut(|d| d.insert_temp(EguiId::unique(("page-header-rect", id)), header));
     if st.ui.focus_title == Some(id) && editable {

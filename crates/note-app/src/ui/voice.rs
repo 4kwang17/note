@@ -193,7 +193,7 @@ pub fn bar(ui: &mut Ui, st: &mut State, main: egui::Rect) {
         return;
     }
     let p = st.palette;
-    let card = if p.dark { p.sidebar } else { Color32::WHITE };
+    let card = p.card;
     egui::Area::new(egui::Id::unique("voice-bar")).pivot(Align2::CENTER_BOTTOM).fixed_pos(egui::pos2(main.center().x, main.bottom() - 24.0)).order(egui::Order::Foreground).show(ui.ctx(), |ui| {
         Frame::new()
             .fill(card)

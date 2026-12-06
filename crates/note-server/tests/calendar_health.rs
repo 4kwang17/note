@@ -84,9 +84,9 @@ async fn team(server: &Server) -> (User, User, User, User, User) {
 // ---------------------------------------------------------------------------
 
 #[tokio::test(flavor = "multi_thread")]
-async fn editors_manage_events_and_members_list_them_by_range() {
+async fn editors_manage_events_and_only_members_list_them() {
     let server = Server::start().await;
-    let (owner, editor, _, viewer, _) = team(&server).await;
+    let (owner, editor, _, viewer, outsider) = team(&server).await;
     let ws = owner.ws;
 
     let standup = create_event(&editor, ws, &timed("  Standup ", "2026-10-09T09:00:00Z", "2026-10-09T09:15:00Z")).await.unwrap();
@@ -118,24 +118,18 @@ async fn editors_manage_events_and_members_list_them_by_range() {
     assert_eq!(titles, vec!["Spans the start", "Ends at the start", "Standup day"]);
     expect_status(delete_event(&editor, offsite.id).await, StatusCode::NOT_FOUND);
     expect_status(update_event(&editor, offsite.id, &moved).await, StatusCode::NOT_FOUND);
-}
 
-#[tokio::test(flavor = "multi_thread")]
-async fn viewers_cannot_change_events_and_outsiders_cannot_see_them() {
-    let server = Server::start().await;
-    let (owner, _, _, viewer, outsider) = team(&server).await;
-    let ws = owner.ws;
-    let event = create_event(&owner, ws, &all_day("Private", "2026-10-15", "2026-10-15")).await.unwrap();
+    // Viewers can't change events, and outsiders can't see them.
     let nope = all_day("Nope", "2026-10-15", "2026-10-15");
-
     expect_status(create_event(&viewer, ws, &nope).await, StatusCode::FORBIDDEN);
-    expect_status(update_event(&viewer, event.id, &nope).await, StatusCode::FORBIDDEN);
-    expect_status(delete_event(&viewer, event.id).await, StatusCode::FORBIDDEN);
+    expect_status(update_event(&viewer, standup.id, &nope).await, StatusCode::FORBIDDEN);
+    expect_status(delete_event(&viewer, standup.id).await, StatusCode::FORBIDDEN);
     expect_status(october(&outsider, ws).await, StatusCode::NOT_FOUND);
     expect_status(create_event(&outsider, ws, &nope).await, StatusCode::NOT_FOUND);
-    expect_status(update_event(&outsider, event.id, &nope).await, StatusCode::NOT_FOUND);
-    expect_status(delete_event(&outsider, event.id).await, StatusCode::NOT_FOUND);
-    assert_eq!(october(&viewer, ws).await.unwrap(), vec![event]);
+    expect_status(update_event(&outsider, standup.id, &nope).await, StatusCode::NOT_FOUND);
+    expect_status(delete_event(&outsider, standup.id).await, StatusCode::NOT_FOUND);
+    let titles: Vec<String> = october(&viewer, ws).await.unwrap().into_iter().map(|e| e.title).collect();
+    assert_eq!(titles, vec!["Spans the start", "Ends at the start", "Standup day"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -187,7 +181,7 @@ async fn events_are_checked() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn event_changes_are_announced_to_the_members() {
+async fn calendar_and_health_changes_are_announced_to_the_members() {
     let server = Server::start().await;
     let (owner, editor, _, viewer, outsider) = team(&server).await;
     let ws = owner.ws;
@@ -202,6 +196,15 @@ async fn event_changes_are_announced_to_the_members() {
     delete_event(&owner, event.id).await.unwrap();
     viewer_live.invalidated(topic.clone()).await;
     outsider_live.not_invalidated(topic).await;
+
+    let topic = Topic::Health { workspace: ws };
+    let entry = log(&editor, ws, &meal_entry("2026-10-09", "Soup", None)).await.unwrap();
+    viewer_live.invalidated(topic.clone()).await;
+    update_entry(&editor, entry.id, &meal_entry("2026-10-09", "Stew", None)).await.unwrap();
+    viewer_live.invalidated(topic.clone()).await;
+    delete_entry(&owner, entry.id).await.unwrap();
+    viewer_live.invalidated(topic.clone()).await;
+    outsider_live.not_invalidated(topic).await;
 }
 
 // ---------------------------------------------------------------------------
@@ -211,7 +214,7 @@ async fn event_changes_are_announced_to_the_members() {
 #[tokio::test(flavor = "multi_thread")]
 async fn daily_notes_are_one_per_person_and_date() {
     let server = Server::start().await;
-    let (owner, editor, _, _, _) = team(&server).await;
+    let (owner, editor, _, viewer, outsider) = team(&server).await;
     let ws = owner.ws;
 
     // Concurrent opens of the same day make one note.
@@ -252,30 +255,22 @@ async fn daily_notes_are_one_per_person_and_date() {
     // And per workspace.
     let other_ws = owner.workspace("Other").await;
     assert_ne!(daily_note(&owner, other_ws, "2026-10-09").await.unwrap().page_id, oct9);
-}
 
-#[tokio::test(flavor = "multi_thread")]
-async fn viewers_and_outsiders_get_no_daily_notes() {
-    let server = Server::start().await;
-    let (owner, _, _, viewer, outsider) = team(&server).await;
-    let ws = owner.ws;
+    // Viewers and outsiders get none. Sharing the owner's note with the viewer gives access to
+    // that page, but it isn't the viewer's note for the day.
     expect_status(daily_note(&viewer, ws, "2026-10-09").await, StatusCode::NOT_FOUND);
-
-    // Sharing the owner's note with the viewer gives access to that page, but it isn't the
-    // viewer's note for the day.
-    let note = daily_note(&owner, ws, "2026-10-09").await.unwrap();
-    owner.share(note.page_id, viewer.email(), ShareRole::Viewer).await;
+    owner.share(oct9, viewer.email(), ShareRole::Viewer).await;
     expect_status(daily_note(&viewer, ws, "2026-10-09").await, StatusCode::NOT_FOUND);
     expect_status(daily_note(&viewer, ws, "2030-01-01").await, StatusCode::NOT_FOUND);
     expect_status(daily_note(&outsider, ws, "2026-10-09").await, StatusCode::NOT_FOUND);
-    assert_eq!(viewer.access(note.page_id).await, Some(note_core::api::Access::View));
+    assert_eq!(viewer.access(oct9).await, Some(note_core::api::Access::View));
     // Dates must be real.
     let bad = owner.api.post::<DailyNote>(&format!("/api/workspaces/{ws}/daily-notes"), &serde_json::json!({ "date": "2026-02-30" })).await;
     assert!(bad.unwrap_err().0.is_client_error());
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_trashed_note_is_replaced_and_restoring_it_drops_its_date() {
+async fn trashed_daily_notes_are_replaced_and_come_back_without_a_clashing_date() {
     let server = Server::start().await;
     let owner = server.signup("owner@example.com").await;
     let ws = owner.ws;
@@ -297,13 +292,9 @@ async fn a_trashed_note_is_replaced_and_restoring_it_drops_its_date() {
     assert_eq!(owner.restore(third).await.unwrap().daily_date, Some(date("2026-11-02")));
     let found = daily_note(&owner, ws, "2026-11-02").await.unwrap();
     assert_eq!((found.page_id, found.created), (third, false));
-}
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_trashed_daily_notes_page_is_replaced() {
-    let server = Server::start().await;
-    let owner = server.signup("owner@example.com").await;
-    let ws = owner.ws;
+    // A trashed "Daily notes" page is replaced too (in a workspace of its own here).
+    let ws = owner.workspace("Second").await;
     let old_note = daily_note(&owner, ws, "2026-12-24").await.unwrap().page_id;
     let old_root = owner.detail(old_note).await.unwrap().page.parent_id.unwrap();
     owner.trash(old_root).await.unwrap();
@@ -322,6 +313,22 @@ async fn a_trashed_daily_notes_page_is_replaced() {
     let roots: Vec<Id> = owner.tree(ws).await.pages.iter().filter(|p| p.daily_root && p.is_live()).map(|p| p.id).collect();
     assert_eq!(roots, vec![new_root]);
     assert_eq!(daily_note(&owner, ws, "2026-12-24").await.unwrap().page_id, again.page_id);
+
+    // An editor of a shared "Daily notes" page may restore a note, and it loses its date.
+    let invitee = server.signup("invitee@example.com").await;
+    let note = daily_note(&owner, owner.ws, "2030-05-05").await.unwrap().page_id;
+    let root = owner.detail(note).await.unwrap().page.parent_id.unwrap();
+    owner.share(root, invitee.email(), ShareRole::Editor).await;
+    owner.trash(note).await.unwrap();
+    let replacement = daily_note(&owner, owner.ws, "2030-05-05").await.unwrap();
+    assert!(replacement.created);
+    let restored = invitee.restore(note).await.unwrap();
+    assert_eq!((restored.deleted_at, restored.daily_date, restored.parent_id), (None, None, Some(root)));
+    // The note is still the owner's, whose lookup still finds the replacement.
+    assert_eq!(restored.created_by, Some(owner.id()));
+    assert_eq!(daily_note(&owner, owner.ws, "2030-05-05").await.unwrap().page_id, replacement.page_id);
+    // The invitee can't make daily notes in the owner's workspace.
+    expect_status(daily_note(&invitee, owner.ws, "2030-05-05").await, StatusCode::NOT_FOUND);
 }
 
 // ---------------------------------------------------------------------------
@@ -369,9 +376,9 @@ async fn entries(user: &User, ws: Id, from: &str, to: &str) -> ApiResult<Vec<Hea
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn editors_log_entries_and_every_member_sees_them() {
+async fn editors_log_entries_and_only_members_see_them() {
     let server = Server::start().await;
-    let (owner, editor, editor2, viewer, _) = team(&server).await;
+    let (owner, editor, editor2, viewer, outsider) = team(&server).await;
     let ws = owner.ws;
     let sleep = log(&editor, ws, &sleep_entry("2026-10-09")).await.unwrap();
     assert_eq!((sleep.user_id, sleep.workspace_id, sleep.note.as_str()), (editor.id(), ws, "Slept well"));
@@ -390,20 +397,13 @@ async fn editors_log_entries_and_every_member_sees_them() {
     let narrow = entries(&owner, ws, "2026-10-10", "2026-10-10").await.unwrap();
     assert_eq!(narrow.iter().map(|e| e.id).collect::<Vec<_>>(), vec![run.id]);
     assert!(entries(&owner, ws, "2026-10-12", "2026-10-31").await.unwrap().is_empty());
-}
 
-#[tokio::test(flavor = "multi_thread")]
-async fn viewers_cannot_log_and_outsiders_cannot_see() {
-    let server = Server::start().await;
-    let (owner, editor, _, viewer, outsider) = team(&server).await;
-    let ws = owner.ws;
-    let entry = log(&editor, ws, &meal_entry("2026-10-09", "Soup", None)).await.unwrap();
+    // Viewers can't log, and outsiders can't see.
     expect_status(log(&viewer, ws, &meal_entry("2026-10-09", "Nope", None)).await, StatusCode::FORBIDDEN);
     expect_status(entries(&outsider, ws, "2026-01-01", "2026-12-31").await, StatusCode::NOT_FOUND);
     expect_status(log(&outsider, ws, &meal_entry("2026-10-09", "Nope", None)).await, StatusCode::NOT_FOUND);
-    expect_status(update_entry(&outsider, entry.id, &meal_entry("2026-10-09", "Hacked", None)).await, StatusCode::NOT_FOUND);
-    expect_status(delete_entry(&outsider, entry.id).await, StatusCode::NOT_FOUND);
-    assert_eq!(entries(&viewer, ws, "2026-10-09", "2026-10-09").await.unwrap(), vec![entry]);
+    expect_status(update_entry(&outsider, run.id, &meal_entry("2026-10-09", "Hacked", None)).await, StatusCode::NOT_FOUND);
+    expect_status(delete_entry(&outsider, run.id).await, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -440,7 +440,7 @@ async fn only_the_author_edits_and_the_author_or_an_owner_deletes() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn entries_are_checked() {
+async fn entries_and_foods_are_checked() {
     let server = Server::start().await;
     let owner = server.signup("owner@example.com").await;
     let ws = owner.ws;
@@ -476,13 +476,8 @@ async fn entries_are_checked() {
     expect_status(log(&owner, ws, &meal_entry("2026-10-09", "", None)).await, bad_request);
     expect_status(log(&owner, ws, &meal_entry("2026-10-09", "Feast", Some(10_001))).await, bad_request);
     assert!(entries(&owner, ws, "2026-01-01", "2026-12-31").await.unwrap().is_empty());
-}
 
-#[tokio::test(flavor = "multi_thread")]
-async fn runs_keep_their_distance_to_the_hundredth_and_time_to_the_second() {
-    let server = Server::start().await;
-    let owner = server.signup("owner@example.com").await;
-    let ws = owner.ws;
+    // Runs keep their distance to the hundredth and their time to the second.
     let mut run = workout_entry("2026-10-10", "Run");
     if let HealthData::Workout(w) = &mut run.data {
         w.duration_sec = 1531;
@@ -496,6 +491,27 @@ async fn runs_keep_their_distance_to_the_hundredth_and_time_to_the_second() {
     }
     let updated = update_entry(&owner, saved.id, &run).await.unwrap();
     assert!(matches!(&updated.data, HealthData::Workout(w) if w.duration_sec == 3723 && w.distance_km == Some(10.55)));
+
+    // Foods.
+    for input in [
+        food("", 50.0, 20.0, None),
+        food(&"x".repeat(101), 50.0, 20.0, None),
+        food("Zero serving", 0.0, 20.0, None),
+        food("Huge serving", 10_001.0, 20.0, None),
+        food("Too many kcal", 50.0, 10_001.0, None),
+        food("Negative", 50.0, -1.0, None),
+        food("Negative protein", 50.0, 20.0, Some(-1.0)),
+        FoodInput { brand: "y".repeat(101), ..food("Long brand", 50.0, 20.0, None) },
+    ] {
+        expect_status(create_food(&owner, ws, &input).await, bad_request);
+    }
+    // Unknown units and missing kcal don't parse.
+    let raw = serde_json::json!({ "name": "Ounces", "unit": "oz", "serving_amount": 1.0, "nutrients": { "kcal": 1.0 } });
+    assert!(owner.api.post::<Food>(&format!("/api/workspaces/{ws}/foods"), &raw).await.unwrap_err().0.is_client_error());
+    let raw = serde_json::json!({ "name": "No kcal", "unit": "g", "serving_amount": 1.0, "nutrients": { "protein": 1.0 } });
+    assert!(owner.api.post::<Food>(&format!("/api/workspaces/{ws}/foods"), &raw).await.unwrap_err().0.is_client_error());
+    let foods: Vec<Food> = owner.api.get(&format!("/api/workspaces/{ws}/foods")).await.unwrap();
+    assert_eq!(foods.len(), 11);
 }
 
 async fn create_food(user: &User, ws: Id, input: &FoodInput) -> ApiResult<Food> {
@@ -507,10 +523,74 @@ fn food(name: &str, serving: f64, kcal: f64, protein: Option<f64>) -> FoodInput 
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn meals_made_of_foods_store_the_totals_of_their_foods() {
+async fn workout_days_are_the_callers_own() {
     let server = Server::start().await;
-    let (owner, editor, _, _, _) = team(&server).await;
+    let (owner, editor, editor2, _, outsider) = team(&server).await;
     let ws = owner.ws;
+    let today = Utc::now().date_naive();
+    let day = |ago: i64| (today - chrono::Duration::days(ago)).to_string();
+    for ago in [1, 0, 0] {
+        log(&editor, ws, &workout_entry(&day(ago), "Walk")).await.unwrap();
+    }
+    log(&editor, ws, &workout_entry(&day(500), "Ancient")).await.unwrap();
+    log(&editor, ws, &meal_entry(&day(2), "Not a workout", None)).await.unwrap();
+    log(&editor2, ws, &workout_entry(&day(3), "Theirs")).await.unwrap();
+
+    let days: Vec<NaiveDate> = editor.api.get(&format!("/api/workspaces/{ws}/workout-days")).await.unwrap();
+    assert_eq!(days, vec![today - chrono::Duration::days(1), today]);
+    let theirs: Vec<NaiveDate> = editor2.api.get(&format!("/api/workspaces/{ws}/workout-days")).await.unwrap();
+    assert_eq!(theirs, vec![today - chrono::Duration::days(3)]);
+    let none: Vec<NaiveDate> = owner.api.get(&format!("/api/workspaces/{ws}/workout-days")).await.unwrap();
+    assert!(none.is_empty());
+    expect_status(outsider.api.get::<Vec<NaiveDate>>(&format!("/api/workspaces/{ws}/workout-days")).await, StatusCode::NOT_FOUND);
+}
+
+// ---------------------------------------------------------------------------
+// Foods
+// ---------------------------------------------------------------------------
+
+#[tokio::test(flavor = "multi_thread")]
+async fn members_read_the_foods_editors_change_them_and_meals_keep_their_totals() {
+    let server = Server::start().await;
+    let (owner, editor, _, viewer, outsider) = team(&server).await;
+    let ws = owner.ws;
+    let foods_of = |user: &User| {
+        let path = format!("/api/workspaces/{ws}/foods");
+        let api = user.api.clone();
+        async move { api.get::<Vec<Food>>(&path).await }
+    };
+    assert_eq!(foods_of(&viewer).await.unwrap().len(), 11);
+    expect_status(foods_of(&outsider).await, StatusCode::NOT_FOUND);
+
+    let mut viewer_live = server.live(&viewer).await;
+    let kimchi = create_food(&owner, ws, &FoodInput { brand: "  Mom's ".into(), ..food("  Kimchi ", 50.0, 20.0, Some(1.1)) }).await.unwrap();
+    assert_eq!((kimchi.name.as_str(), kimchi.brand.as_str(), kimchi.created_by, kimchi.workspace_id), ("Kimchi", "Mom's", Some(owner.id()), ws));
+    assert_eq!(kimchi.nutrients, Nutrients { kcal: 20.0, protein: Some(1.1), ..Default::default() });
+    viewer_live.invalidated(Topic::Foods { workspace: ws }).await;
+    let listed = foods_of(&viewer).await.unwrap();
+    assert_eq!(listed.len(), 12);
+    assert!(listed.contains(&kimchi));
+
+    // Any editor changes any food; viewers can't.
+    let updated: Food = editor.api.patch(&format!("/api/foods/{}", kimchi.id), &food("Kimchi", 80.0, 20.0, Some(1.1))).await.unwrap();
+    assert_eq!((updated.serving_amount, updated.created_by), (80.0, Some(owner.id())));
+    expect_status(create_food(&viewer, ws, &food("Viewer kimchi", 50.0, 20.0, None)).await, StatusCode::FORBIDDEN);
+    expect_status(viewer.api.patch::<Food>(&format!("/api/foods/{}", kimchi.id), &food("Hacked", 1.0, 1.0, None)).await, StatusCode::FORBIDDEN);
+    expect_status(viewer.api.delete::<()>(&format!("/api/foods/{}", kimchi.id)).await, StatusCode::FORBIDDEN);
+    expect_status(outsider.api.delete::<()>(&format!("/api/foods/{}", kimchi.id)).await, StatusCode::NOT_FOUND);
+    expect_status(create_food(&outsider, ws, &food("Outsider kimchi", 50.0, 20.0, None)).await, StatusCode::NOT_FOUND);
+    expect_status(editor.api.delete::<()>(&format!("/api/foods/{}", Id::new_v4())).await, StatusCode::NOT_FOUND);
+    // The seeded foods too.
+    let seeded = listed.iter().find(|f| f.created_by.is_none()).unwrap();
+    let _: () = editor.api.delete(&format!("/api/foods/{}", seeded.id)).await.unwrap();
+    let _: () = editor.api.delete(&format!("/api/foods/{}", kimchi.id)).await.unwrap();
+    assert_eq!(foods_of(&owner).await.unwrap().len(), 10);
+    // Each workspace has its own list.
+    let other = owner.workspace("Other").await;
+    let others: Vec<Food> = owner.api.get(&format!("/api/workspaces/{other}/foods")).await.unwrap();
+    assert_eq!(others.len(), 11);
+
+    // Meals made of foods store the totals of their foods.
     let chicken = create_food(&editor, ws, &food("Meal chicken", 110.0, 100.4, Some(20.9))).await.unwrap();
     let ramen = create_food(&editor, ws, &food("Meal ramen", 97.0, 350.0, Some(9.0))).await.unwrap();
     let items = vec![note_core::health::item_from_food(&chicken, None), note_core::health::item_from_food(&ramen, None)];
@@ -551,137 +631,3 @@ async fn meals_made_of_foods_store_the_totals_of_their_foods() {
     assert!(matches!(&updated.data, HealthData::Meal(m) if m.calories == Some(600)));
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn workout_days_are_the_callers_own() {
-    let server = Server::start().await;
-    let (owner, editor, editor2, _, outsider) = team(&server).await;
-    let ws = owner.ws;
-    let today = Utc::now().date_naive();
-    let day = |ago: i64| (today - chrono::Duration::days(ago)).to_string();
-    for ago in [1, 0, 0] {
-        log(&editor, ws, &workout_entry(&day(ago), "Walk")).await.unwrap();
-    }
-    log(&editor, ws, &workout_entry(&day(500), "Ancient")).await.unwrap();
-    log(&editor, ws, &meal_entry(&day(2), "Not a workout", None)).await.unwrap();
-    log(&editor2, ws, &workout_entry(&day(3), "Theirs")).await.unwrap();
-
-    let days: Vec<NaiveDate> = editor.api.get(&format!("/api/workspaces/{ws}/workout-days")).await.unwrap();
-    assert_eq!(days, vec![today - chrono::Duration::days(1), today]);
-    let theirs: Vec<NaiveDate> = editor2.api.get(&format!("/api/workspaces/{ws}/workout-days")).await.unwrap();
-    assert_eq!(theirs, vec![today - chrono::Duration::days(3)]);
-    let none: Vec<NaiveDate> = owner.api.get(&format!("/api/workspaces/{ws}/workout-days")).await.unwrap();
-    assert!(none.is_empty());
-    expect_status(outsider.api.get::<Vec<NaiveDate>>(&format!("/api/workspaces/{ws}/workout-days")).await, StatusCode::NOT_FOUND);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn health_changes_are_announced_to_the_members() {
-    let server = Server::start().await;
-    let (owner, editor, _, viewer, outsider) = team(&server).await;
-    let ws = owner.ws;
-    let mut viewer_live = server.live(&viewer).await;
-    let mut outsider_live = server.live(&outsider).await;
-    let topic = Topic::Health { workspace: ws };
-
-    let entry = log(&editor, ws, &meal_entry("2026-10-09", "Soup", None)).await.unwrap();
-    viewer_live.invalidated(topic.clone()).await;
-    update_entry(&editor, entry.id, &meal_entry("2026-10-09", "Stew", None)).await.unwrap();
-    viewer_live.invalidated(topic.clone()).await;
-    delete_entry(&owner, entry.id).await.unwrap();
-    viewer_live.invalidated(topic.clone()).await;
-    outsider_live.not_invalidated(topic).await;
-}
-
-// ---------------------------------------------------------------------------
-// Foods
-// ---------------------------------------------------------------------------
-
-#[tokio::test(flavor = "multi_thread")]
-async fn members_read_the_foods_and_editors_change_any_of_them() {
-    let server = Server::start().await;
-    let (owner, editor, _, viewer, outsider) = team(&server).await;
-    let ws = owner.ws;
-    let foods_of = |user: &User| {
-        let path = format!("/api/workspaces/{ws}/foods");
-        let api = user.api.clone();
-        async move { api.get::<Vec<Food>>(&path).await }
-    };
-    assert_eq!(foods_of(&viewer).await.unwrap().len(), 11);
-    expect_status(foods_of(&outsider).await, StatusCode::NOT_FOUND);
-
-    let mut viewer_live = server.live(&viewer).await;
-    let kimchi = create_food(&owner, ws, &FoodInput { brand: "  Mom's ".into(), ..food("  Kimchi ", 50.0, 20.0, Some(1.1)) }).await.unwrap();
-    assert_eq!((kimchi.name.as_str(), kimchi.brand.as_str(), kimchi.created_by, kimchi.workspace_id), ("Kimchi", "Mom's", Some(owner.id()), ws));
-    assert_eq!(kimchi.nutrients, Nutrients { kcal: 20.0, protein: Some(1.1), ..Default::default() });
-    viewer_live.invalidated(Topic::Foods { workspace: ws }).await;
-    let listed = foods_of(&viewer).await.unwrap();
-    assert_eq!(listed.len(), 12);
-    assert!(listed.contains(&kimchi));
-
-    // Any editor changes any food; viewers can't.
-    let updated: Food = editor.api.patch(&format!("/api/foods/{}", kimchi.id), &food("Kimchi", 80.0, 20.0, Some(1.1))).await.unwrap();
-    assert_eq!((updated.serving_amount, updated.created_by), (80.0, Some(owner.id())));
-    expect_status(create_food(&viewer, ws, &food("Viewer kimchi", 50.0, 20.0, None)).await, StatusCode::FORBIDDEN);
-    expect_status(viewer.api.patch::<Food>(&format!("/api/foods/{}", kimchi.id), &food("Hacked", 1.0, 1.0, None)).await, StatusCode::FORBIDDEN);
-    expect_status(viewer.api.delete::<()>(&format!("/api/foods/{}", kimchi.id)).await, StatusCode::FORBIDDEN);
-    expect_status(outsider.api.delete::<()>(&format!("/api/foods/{}", kimchi.id)).await, StatusCode::NOT_FOUND);
-    expect_status(create_food(&outsider, ws, &food("Outsider kimchi", 50.0, 20.0, None)).await, StatusCode::NOT_FOUND);
-    expect_status(editor.api.delete::<()>(&format!("/api/foods/{}", Id::new_v4())).await, StatusCode::NOT_FOUND);
-    // The seeded foods too.
-    let seeded = listed.iter().find(|f| f.created_by.is_none()).unwrap();
-    let _: () = editor.api.delete(&format!("/api/foods/{}", seeded.id)).await.unwrap();
-    let _: () = editor.api.delete(&format!("/api/foods/{}", kimchi.id)).await.unwrap();
-    assert_eq!(foods_of(&owner).await.unwrap().len(), 10);
-    // Each workspace has its own list.
-    let other = owner.workspace("Other").await;
-    let others: Vec<Food> = owner.api.get(&format!("/api/workspaces/{other}/foods")).await.unwrap();
-    assert_eq!(others.len(), 11);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn foods_are_checked() {
-    let server = Server::start().await;
-    let owner = server.signup("owner@example.com").await;
-    let ws = owner.ws;
-    let bad_request = StatusCode::BAD_REQUEST;
-    for input in [
-        food("", 50.0, 20.0, None),
-        food(&"x".repeat(101), 50.0, 20.0, None),
-        food("Zero serving", 0.0, 20.0, None),
-        food("Huge serving", 10_001.0, 20.0, None),
-        food("Too many kcal", 50.0, 10_001.0, None),
-        food("Negative", 50.0, -1.0, None),
-        food("Negative protein", 50.0, 20.0, Some(-1.0)),
-        FoodInput { brand: "y".repeat(101), ..food("Long brand", 50.0, 20.0, None) },
-    ] {
-        expect_status(create_food(&owner, ws, &input).await, bad_request);
-    }
-    // Unknown units and missing kcal don't parse.
-    let raw = serde_json::json!({ "name": "Ounces", "unit": "oz", "serving_amount": 1.0, "nutrients": { "kcal": 1.0 } });
-    assert!(owner.api.post::<Food>(&format!("/api/workspaces/{ws}/foods"), &raw).await.unwrap_err().0.is_client_error());
-    let raw = serde_json::json!({ "name": "No kcal", "unit": "g", "serving_amount": 1.0, "nutrients": { "protein": 1.0 } });
-    assert!(owner.api.post::<Food>(&format!("/api/workspaces/{ws}/foods"), &raw).await.unwrap_err().0.is_client_error());
-    let foods: Vec<Food> = owner.api.get(&format!("/api/workspaces/{ws}/foods")).await.unwrap();
-    assert_eq!(foods.len(), 11);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn an_editor_of_a_shared_daily_notes_page_may_restore_a_note_and_clears_its_date() {
-    let server = Server::start().await;
-    let a = server.signup("a@example.com").await;
-    let b = server.signup("b@example.com").await;
-    let note = daily_note(&a, a.ws, "2030-05-05").await.unwrap().page_id;
-    let root = a.detail(note).await.unwrap().page.parent_id.unwrap();
-    a.share(root, b.email(), ShareRole::Editor).await;
-    a.trash(note).await.unwrap();
-    let replacement = daily_note(&a, a.ws, "2030-05-05").await.unwrap();
-    assert!(replacement.created);
-
-    let restored = b.restore(note).await.unwrap();
-    assert_eq!((restored.deleted_at, restored.daily_date, restored.parent_id), (None, None, Some(root)));
-    // The note is still A's, and A's lookup still finds the replacement.
-    assert_eq!(restored.created_by, Some(a.id()));
-    assert_eq!(daily_note(&a, a.ws, "2030-05-05").await.unwrap().page_id, replacement.page_id);
-    // B can't make daily notes in A's workspace.
-    expect_status(daily_note(&b, a.ws, "2030-05-05").await, StatusCode::NOT_FOUND);
-}

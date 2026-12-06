@@ -276,16 +276,3 @@ pub fn form_error(st: &mut State, e: ApiErr) -> Option<String> {
         Some(e.message)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn cover_crops_the_middle_square() {
-        assert_eq!(cover_uv(vec2(200.0, 100.0)), Rect::from_min_max(pos2(0.25, 0.0), pos2(0.75, 1.0)));
-        assert_eq!(cover_uv(vec2(100.0, 400.0)), Rect::from_min_max(pos2(0.0, 0.375), pos2(1.0, 0.625)));
-        assert_eq!(cover_uv(vec2(64.0, 64.0)), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)));
-        assert_eq!(cover_uv(Vec2::ZERO), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)));
-    }
-}

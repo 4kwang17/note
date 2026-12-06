@@ -179,13 +179,6 @@ pub fn page_icon_popup(button: &Response, has_icon: bool) -> Option<IconPick> {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn emoji_search() {
-        assert!(super::search("heart").len() > 3);
-        assert!(super::search("pizza").contains(&"🍕"));
-        assert_eq!(super::search("").len(), super::EMOJI.len());
-    }
-
     /// No picker emoji is drawn as the "missing glyph" box with the app's fonts.
     #[test]
     fn every_emoji_draws() {

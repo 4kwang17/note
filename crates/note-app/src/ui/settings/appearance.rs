@@ -22,8 +22,8 @@ pub fn show(ui: &mut Ui, st: &mut State) {
     parts::title(ui, &p, "Appearance", "How Notes looks on this computer.");
 
     let mut theme = None;
-    parts::row(ui, &p, "Theme", "Follow your computer, or always use light or dark.", |ui| {
-        let options = [(ThemePref::System, ICON_MONITOR, "System"), (ThemePref::Light, ICON_LIGHT_MODE, "Light"), (ThemePref::Dark, ICON_DARK_MODE, "Dark")];
+    parts::row(ui, &p, "Theme", "Follow your computer, or always use light, dark or paper: soft grey and ink, like an e-ink reader.", |ui| {
+        let options = [(ThemePref::System, ICON_MONITOR, "System"), (ThemePref::Light, ICON_LIGHT_MODE, "Light"), (ThemePref::Dark, ICON_DARK_MODE, "Dark"), (ThemePref::Paper, ICON_AUTO_STORIES, "Paper")];
         theme = parts::segmented(ui, &p, st.prefs.theme, &options);
     });
     if let Some(t) = theme {

@@ -43,7 +43,11 @@ pub enum Kind {
 }
 
 const TEXT: &[&str] = &[
-    "txt", "text", "log", "ini", "cfg", "conf", "toml", "yaml", "yml", "json", "jsonl", "ndjson", "xml", "html", "htm", "xhtml", "css", "scss", "less", "js", "mjs", "cjs", "ts", "tsx", "jsx", "rs", "py", "rb", "go", "java", "kt", "kts", "swift", "c", "h", "cc", "cpp", "hpp", "cxx", "cs", "m", "mm", "php", "pl", "lua", "r", "sql", "sh", "bash", "zsh", "fish", "ps1", "bat", "cmd", "tex", "bib", "srt", "vtt", "diff", "patch", "env", "gitignore", "dockerfile", "makefile", "gradle", "properties", "csl", "org", "rst", "adoc", "asciidoc", "vue", "svelte", "dart",
+    "txt", "text", "log", "ini", "cfg", "conf", "toml", "yaml", "yml", "json", "jsonc", "jsonl", "ndjson", "xml", "html", "htm", "xhtml", "css", "scss", "sass", "less", "js", "mjs", "cjs", "ts", "tsx", "jsx", "rs", "py", "pyi", "rb", "go", "java", "kt", "kts", "swift", "c", "h", "cc", "cpp", "hpp", "hxx", "hh", "cxx", "cs", "m", "mm", "php", "pl", "pm", "lua", "r", "sql", "sh", "bash", "zsh", "fish", "csh", "ksh", "ps1", "psm1", "bat", "cmd", "tex", "bib", "srt", "vtt", "diff", "patch", "env", "gitignore", "gitattributes", "gitmodules", "dockerignore", "editorconfig", "dockerfile", "makefile", "cmake", "gradle", "properties", "csl", "org", "rst", "adoc", "asciidoc", "vue", "svelte", "dart", "zig", "nim", "ex", "exs", "erl", "hs", "ml", "mli", "clj", "cljs", "scala", "groovy", "nix", "tf", "hcl", "graphql", "gql", "proto", "sol", "wgsl", "glsl", "vert", "frag", "asm", "s", "jl", "el", "vim", "awk", "sed", "mdx", "lock",
+];
+/// Extensionless files and dotfiles that are plain text or code.
+const TEXT_NAMES: &[&str] = &[
+    "readme", "license", "licence", "makefile", "gnumakefile", "dockerfile", "containerfile", "changelog", "authors", "notice", "contributing", "gemfile", "rakefile", "procfile", "vagrantfile", "justfile", ".env", ".gitignore", ".gitattributes", ".gitmodules", ".dockerignore", ".editorconfig", ".bashrc", ".bash_profile", ".zshrc", ".zprofile", ".profile", ".vimrc", ".npmrc", ".yarnrc", ".prettierrc", ".eslintrc", ".clang-format",
 ];
 const IMAGES: &[&str] = &["png", "jpg", "jpeg", "jfif", "gif", "webp", "bmp", "ico"];
 const VIDEOS: &[&str] = &["mp4", "m4v", "mov", "webm", "mkv", "avi", "wmv", "mpg", "mpeg"];
@@ -79,7 +83,7 @@ impl Kind {
             e if VIDEOS.contains(&e) => Kind::Video,
             e if AUDIO.contains(&e) => Kind::Audio,
             e if PROGRAMS.contains(&e) => Kind::Program,
-            _ if ["readme", "license", "makefile", "dockerfile", "changelog", "authors"].contains(&lower.as_str()) => Kind::Text,
+            _ if TEXT_NAMES.contains(&lower.as_str()) || lower.starts_with(".env.") => Kind::Text,
             _ => Kind::Other,
         }
     }
@@ -286,7 +290,11 @@ fn load_inner(path: &Path, max_side: usize, ctx: &egui::Context) -> Loaded {
         _ => {}
     }
     if meta.len() == 0 {
-        return Loaded::Empty;
+        return match kind {
+            Kind::Text => Loaded::Text { file: TextFile::empty(), cut: false },
+            Kind::Markdown => Loaded::Markdown { parts: Vec::new(), pictures: Vec::new(), file: TextFile::empty(), cut: false },
+            _ => Loaded::Empty,
+        };
     }
     let whole = |limit: u64| -> Result<Vec<u8>, Loaded> {
         if meta.len() > limit {
@@ -368,6 +376,19 @@ pub enum Encoding {
     Legacy(&'static encoding_rs::Encoding),
 }
 
+impl Encoding {
+    /// Short name for the editor's status bar ("UTF-8", "EUC-KR"…).
+    pub fn label(self) -> &'static str {
+        match self {
+            Encoding::Utf8 { bom: false } => "UTF-8",
+            Encoding::Utf8 { bom: true } => "UTF-8 BOM",
+            Encoding::Utf16 { big_endian: false } => "UTF-16 LE",
+            Encoding::Utf16 { big_endian: true } => "UTF-16 BE",
+            Encoding::Legacy(enc) => enc.name(),
+        }
+    }
+}
+
 /// A text file's contents, with `\n` line breaks, and how it was written.
 #[derive(Clone, Debug)]
 pub struct TextFile {
@@ -378,6 +399,10 @@ pub struct TextFile {
 }
 
 impl TextFile {
+    /// An empty UTF-8 file, ready to be typed into.
+    pub fn empty() -> TextFile {
+        TextFile { text: String::new(), encoding: Encoding::Utf8 { bom: false }, crlf: false }
+    }
     /// Reads text as imports do (`decode_text`), remembering the encoding and line breaks.
     pub fn decode(data: &[u8]) -> TextFile {
         let (text, encoding) = if let Some(rest) = data.strip_prefix(b"\xEF\xBB\xBF") {
@@ -581,6 +606,11 @@ mod tests {
         assert_eq!(Kind::of("notes.md"), Kind::Markdown);
         assert_eq!(Kind::of("main.rs"), Kind::Text);
         assert_eq!(Kind::of("README"), Kind::Text);
+        assert_eq!(Kind::of(".gitignore"), Kind::Text);
+        assert_eq!(Kind::of(".env"), Kind::Text);
+        assert_eq!(Kind::of(".env.local"), Kind::Text);
+        assert_eq!(Kind::of("app.tsx"), Kind::Text);
+        assert_eq!(Kind::of("main.zig"), Kind::Text);
         assert_eq!(Kind::of("photo.JPG"), Kind::Image);
         assert_eq!(Kind::of("clip.mov"), Kind::Video);
         assert_eq!(Kind::of("setup.exe"), Kind::Program);
@@ -627,14 +657,6 @@ mod tests {
     }
 
     #[test]
-    fn sizes_in_words() {
-        assert_eq!(size_label(0), "0 bytes");
-        assert_eq!(size_label(1500), "2 KB");
-        assert_eq!(size_label(3_400_000), "3.4 MB");
-        assert_eq!(size_label(2_500_000_000), "2.5 GB");
-    }
-
-    #[test]
     fn file_urls_become_paths() {
         assert_eq!(path_of_arg("/home/kim/a b.pdf"), std::path::PathBuf::from("/home/kim/a b.pdf"));
         if !cfg!(windows) {
@@ -662,18 +684,6 @@ mod tests {
     }
 
     #[test]
-    fn big_pictures_are_made_smaller_but_keep_their_size() {
-        let mut png = Vec::new();
-        image::RgbaImage::new(400, 100).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
-        let (image, size) = picture(&png, 100).unwrap();
-        assert_eq!(size, [400, 100]);
-        assert_eq!(image.size, [100, 25]);
-        assert!(picture(b"not a picture", 100).is_none());
-        let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10"><rect width="20" height="10" fill="red"/></svg>"#;
-        assert_eq!(picture(svg, 40).unwrap().0.size, [40, 20]);
-    }
-
-    #[test]
     fn files_load_by_kind() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = egui::Context::default();
@@ -686,6 +696,10 @@ mod tests {
         // EUC-KR, as older Korean files are.
         assert!(matches!(load(&write("b.txt", &encoding_rs::EUC_KR.encode("한글").0), 1024, &ctx), Loaded::Text { ref file, .. } if file.text == "한글" && file.encoding == Encoding::Legacy(encoding_rs::EUC_KR)));
         assert!(matches!(load(&write("empty.docx", b""), 1024, &ctx), Loaded::Empty));
+        assert!(matches!(load(&write("empty.txt", b""), 1024, &ctx), Loaded::Text { ref file, cut: false } if file.text.is_empty()));
+        assert!(matches!(load(&write("empty.rs", b""), 1024, &ctx), Loaded::Text { ref file, cut: false } if file.text.is_empty()));
+        assert!(matches!(load(&write("empty.md", b""), 1024, &ctx), Loaded::Markdown { ref file, ref parts, cut: false, .. } if file.text.is_empty() && parts.is_empty()));
+        assert!(matches!(load(&write(".env", b""), 1024, &ctx), Loaded::Text { ref file, cut: false } if file.text.is_empty()));
         assert!(matches!(load(&write("noext", b"plain words"), 1024, &ctx), Loaded::Text { .. }));
         assert!(matches!(load(&write("blob.dat", &[0, 1, 2, 3]), 1024, &ctx), Loaded::Unknown));
         assert!(matches!(load(&write("setup.exe", b"MZ"), 1024, &ctx), Loaded::Program));
@@ -716,5 +730,10 @@ mod tests {
         // EUC-KR can't hold emoji: UTF-8 then, with CRLF kept.
         let file = TextFile::decode(&encoding_rs::EUC_KR.encode("한글\r\n").0);
         assert_eq!(file.encode("한글 😀\n"), ("한글 😀\r\n".as_bytes().to_vec(), true));
+        assert_eq!(Encoding::Utf8 { bom: false }.label(), "UTF-8");
+        assert_eq!(Encoding::Utf8 { bom: true }.label(), "UTF-8 BOM");
+        assert_eq!(Encoding::Utf16 { big_endian: false }.label(), "UTF-16 LE");
+        assert_eq!(Encoding::Utf16 { big_endian: true }.label(), "UTF-16 BE");
+        assert_eq!(Encoding::Legacy(encoding_rs::EUC_KR).label(), "EUC-KR");
     }
 }

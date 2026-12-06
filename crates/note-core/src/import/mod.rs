@@ -34,6 +34,7 @@ use std::collections::{HashMap, HashSet};
 
 use base64::Engine as _;
 use chrono::{DateTime, NaiveDate, Utc};
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::api::EventInput;
@@ -415,12 +416,41 @@ fn strip_ext_any(name: &str) -> &str {
 
 /// Reads files into an import plan (see the module docs).
 pub fn plan_import(files: &[ImportFile], opts: &PlanOptions) -> ImportPlan {
+    let (plan, read) = plan_files(files, opts, &HashSet::new(), Read::default());
+    if !opts.vault {
+        return plan;
+    }
+    // A vault's files no note shows (pictures and documents in a folder without a note): their
+    // folders become pages showing them, so nothing in the vault is out of sight.
+    let used: HashSet<&str> = plan.assets.iter().map(String::as_str).collect();
+    let loose: HashSet<String> = files
+        .iter()
+        .map(|f| f.path.as_str())
+        .filter(|p| !archive::is_ignored(p) && !dir_of(p).is_empty() && !used.contains(p) && ext_of(p) != "md" && !p.starts_with(&format!("{}/", crate::vault::ASSETS_DIR)))
+        .map(str::to_owned)
+        .collect();
+    if loose.is_empty() {
+        return plan;
+    }
+    plan_files(files, opts, &loose, read).0
+}
+
+/// Pages as read (before their links are resolved) by path, with what they were read with
+/// (their sub-pages' paths, the columns of the database above): a vault's second pass takes
+/// them instead of reading the notes again.
+type Read = HashMap<String, ReadPage>;
+type ReadPage = (HashSet<String>, Option<Vec<String>>, ImportedPage, Vec<String>);
+
+/// `plan_import`, with `loose`: files no note shows, which their folder's page shows (a vault).
+/// Pages read by a first pass are in `reuse`; the pages read are returned for the next (a
+/// vault's only).
+fn plan_files(files: &[ImportFile], opts: &PlanOptions, loose: &HashSet<String>, mut reuse: Read) -> (ImportPlan, Read) {
     let obsidian_folder = opts.vault || files.iter().any(|f| f.path.split('/').any(|s| s == ".obsidian"));
     let files: Vec<&ImportFile> = files.iter().filter(|f| !archive::is_ignored(&f.path)).collect();
     if !opts.vault
         && let Some(root) = study::root_of(&files)
     {
-        return study::plan(&files, &root);
+        return (study::plan(&files, &root), Read::default());
     }
     let shape = if opts.vault { Shape { notes: false, notion: false, obsidian: true, vault: true, data_root: None } } else { shape(&files, obsidian_folder) };
     let mut plan = ImportPlan::default();
@@ -535,6 +565,15 @@ pub fn plan_import(files: &[ImportFile], opts: &PlanOptions) -> ImportPlan {
                 }
                 out
             })
+            .chain(loose.iter().flat_map(|p| {
+                let mut out = Vec::new();
+                let mut d = dir_of(p);
+                while !d.is_empty() {
+                    out.push(d.to_owned());
+                    d = dir_of(d);
+                }
+                out
+            }))
             .collect();
         let mut missing: Vec<String> = page_dirs.into_iter().filter(|d| !dir_page.contains_key(d)).collect();
         missing.sort();
@@ -579,10 +618,10 @@ pub fn plan_import(files: &[ImportFile], opts: &PlanOptions) -> ImportPlan {
     };
     // Parents first; siblings in the export's order, else by name.
     let mut order: Vec<usize> = (0..nodes.len()).collect();
-    order.sort_by(|a, b| {
-        let (na, nb) = (&nodes[*a], &nodes[*b]);
-        let key = |n: &Node| if shape.notes { (n.order, String::new()) } else { (0, n.name.to_lowercase()) };
-        depth(*a).cmp(&depth(*b)).then_with(|| key(na).cmp(&key(nb))).then_with(|| na.path.cmp(&nb.path))
+    order.sort_by_cached_key(|&n| {
+        let node = &nodes[n];
+        let key = if shape.notes { (node.order, Vec::new()) } else { (0, crate::position::name_order(&node.name)) };
+        (depth(n), key, node.path.clone())
     });
     let index_of: HashMap<usize, usize> = order.iter().enumerate().map(|(i, n)| (*n, i)).collect();
     let parent_index: Vec<Option<usize>> = order.iter().map(|n| parents[*n].map(|p| index_of[&p])).collect();
@@ -599,7 +638,12 @@ pub fn plan_import(files: &[ImportFile], opts: &PlanOptions) -> ImportPlan {
         }
         idx.page_by_name.entry(node.name.to_lowercase()).or_insert(i);
         let no_ext = if node.kind.is_some() { node.path[..node.path.len() - ext_of(&node.path).len() - 1].to_owned() } else { node.path.clone() };
-        idx.page_paths.push((no_ext.to_lowercase(), i));
+        // The path and each tail of it after a `/`, for the first page that has it.
+        let lower = no_ext.to_lowercase();
+        idx.page_paths.entry(lower.clone()).or_insert(i);
+        for (at, _) in lower.match_indices('/') {
+            idx.page_paths.entry(lower[at + 1..].to_owned()).or_insert(i);
+        }
         for seg in node.path.split('/') {
             if let Some(id) = notion_id(stem_of(seg).strip_suffix("_all").unwrap_or(stem_of(seg)))
                 && (seg == name_of(&node.path) || folder_of_index(&folder_of, &order, i).is_some_and(|f| name_of(&f) == seg))
@@ -626,18 +670,39 @@ pub fn plan_import(files: &[ImportFile], opts: &PlanOptions) -> ImportPlan {
         }
     }
 
-    // Read each page.
+    // Read each page (on every core: parsing is most of the work), then link them in order.
+    // A vault's first pass keeps what it read for the second (which only adds folders).
+    let keep = opts.vault && loose.is_empty();
+    let earlier: Vec<_> = nodes.iter().map(|n| reuse.remove(&n.path)).collect();
+    let read: Vec<_> = earlier
+        .into_par_iter()
+        .enumerate()
+        .map(|(i, earlier)| {
+            let node = nodes[i];
+            let mut warnings = Vec::new();
+            let child_paths: HashSet<String> = children[i].iter().map(|c| nodes[*c].path.clone()).collect();
+            let parent_csv = parent_index[i].filter(|p| nodes[*p].kind == Some(Kind::Csv)).and_then(|p| by_file.get(nodes[p].path.as_str())).and_then(|f| table::read_csv(&decode_text(&f.data), false)).map(|t| t.header);
+            let page = match (node.kind, earlier) {
+                (_, Some((c, h, page, w))) if c == child_paths && h == parent_csv => {
+                    warnings = w;
+                    page
+                }
+                (None, _) => ImportedPage { parent: None, title: node.name.clone(), icon: None, blocks: Vec::new(), path: node.path.clone(), daily_root: false, daily_date: None },
+                (Some(kind), _) => {
+                    let data = by_file.get(node.path.as_str()).map(|f| f.data.as_slice()).unwrap_or_default();
+                    read_page(kind, node, data, &shape, &child_paths, parent_csv.as_deref(), &mut warnings)
+                }
+            };
+            let kept = keep.then(|| (node.path.clone(), (child_paths, parent_csv, page.clone(), warnings.clone())));
+            (page, warnings, kept)
+        })
+        .collect();
+    let mut kept: Read = HashMap::new();
     let mut assets = Assets::default();
-    for (i, node) in nodes.iter().enumerate() {
-        let child_paths: HashSet<String> = children[i].iter().map(|c| nodes[*c].path.clone()).collect();
-        let parent_csv = parent_index[i].filter(|p| nodes[*p].kind == Some(Kind::Csv)).and_then(|p| by_file.get(nodes[p].path.as_str())).and_then(|f| table::read_csv(&decode_text(&f.data), false)).map(|t| t.header);
-        let mut page = match node.kind {
-            None => ImportedPage { parent: None, title: node.name.clone(), icon: None, blocks: Vec::new(), path: node.path.clone(), daily_root: false, daily_date: None },
-            Some(kind) => {
-                let data = by_file.get(node.path.as_str()).map(|f| f.data.as_slice()).unwrap_or_default();
-                read_page(kind, node, data, &shape, &child_paths, parent_csv.as_deref(), &mut warnings)
-            }
-        };
+    for (i, (mut page, read_warnings, keep)) in read.into_iter().enumerate() {
+        let node = nodes[i];
+        warnings.extend(read_warnings);
+        kept.extend(keep);
         page.parent = parent_index[i];
         if node.kind == Some(Kind::Csv) && shape.notion {
             let data = by_file.get(node.path.as_str()).map(|f| f.data.as_slice()).unwrap_or_default();
@@ -652,6 +717,18 @@ pub fn plan_import(files: &[ImportFile], opts: &PlanOptions) -> ImportPlan {
             ctx.block(b);
         }
         let referenced = std::mem::take(&mut ctx.referenced);
+        if node.kind.is_none() {
+            // A folder without a note: the files in it no note shows.
+            let mut here: Vec<&String> = loose.iter().filter(|p| dir_of(p) == node.path).collect();
+            here.sort_by_key(|p| (crate::position::name_order(name_of(p)), p.as_str()));
+            for path in here {
+                let kind = if syntax::is_image_name(path) { BlockType::Image } else { BlockType::File };
+                let mut b = NewBlock::new(kind);
+                b.props.name = file_name_of(path);
+                b.props.asset = assets.add(path.clone());
+                page.blocks.push(b);
+            }
+        }
         // Sub-pages no block shows yet.
         for &c in &children[i] {
             if !referenced.contains(&c) {
@@ -717,7 +794,7 @@ pub fn plan_import(files: &[ImportFile], opts: &PlanOptions) -> ImportPlan {
     };
     let mut seen = HashSet::new();
     plan.warnings = warnings.into_iter().filter(|w| seen.insert(w.clone())).collect();
-    plan
+    (plan, kept)
 }
 
 /// The folder a page (by its index in the ordered list) stands for.
@@ -885,8 +962,9 @@ struct Index {
     page_by_path: HashMap<String, usize>,
     /// Lowercase name → the first page with it.
     page_by_name: HashMap<String, usize>,
-    /// (lowercase path without extension, page), for `[[Folder/Note]]`.
-    page_paths: Vec<(String, usize)>,
+    /// Lowercase path without extension, and each tail of it after a `/` → the first page with
+    /// it, for `[[Folder/Note]]` and `[[Note]]`.
+    page_paths: HashMap<String, usize>,
     page_by_notion: HashMap<String, usize>,
     files: HashSet<String>,
     /// Lowercase file name → the shortest path with it.
@@ -904,8 +982,8 @@ impl Index {
             let name = percent_decode(name);
             let lower = name.to_lowercase();
             let lower = lower.strip_suffix(".md").unwrap_or(&lower);
-            if let Some(p) = self.page_paths.iter().find(|(p, _)| p == lower || p.ends_with(&format!("/{lower}"))).map(|(_, i)| *i) {
-                return Some(Target::Page(p));
+            if let Some(p) = self.page_paths.get(lower) {
+                return Some(Target::Page(*p));
             }
             let last = lower.rsplit('/').next().unwrap_or(lower);
             if let Some(p) = self.page_by_name.get(last) {
@@ -938,12 +1016,14 @@ impl Index {
 #[derive(Default)]
 struct Assets {
     paths: Vec<String>,
+    /// `paths`, to look up (thousands of attachments).
+    known: HashSet<String>,
     inline: Vec<ImportFile>,
 }
 
 impl Assets {
     fn add(&mut self, path: String) -> String {
-        if !self.paths.contains(&path) {
+        if self.known.insert(path.clone()) {
             self.paths.push(path.clone());
         }
         format!("{ASSET_REF}{path}")
@@ -994,7 +1074,7 @@ impl Relink<'_> {
                 b.props.url.clear();
             }
         }
-        if b.kind == BlockType::Paragraph {
+        if b.kind == BlockType::Paragraph && b.text.segments().any(|s| s.marks.link.is_some()) {
             let segs: Vec<_> = b.text.segments().filter(|s| !s.text.trim().is_empty()).map(|s| (s.text.trim().to_owned(), s.marks.clone())).collect();
             let link = segs.first().and_then(|(_, m)| m.link.clone());
             if !segs.is_empty()
@@ -1022,10 +1102,14 @@ impl Relink<'_> {
             }
         }
         let table = b.kind == BlockType::Table;
-        b.text = self.text(&b.text, false);
+        if let Some(text) = self.text(&b.text, false) {
+            b.text = text;
+        }
         for row in &mut b.rows {
             for cell in row {
-                *cell = self.text(cell, table);
+                if let Some(text) = self.text(cell, table) {
+                    *cell = text;
+                }
             }
         }
         for c in &mut b.children {
@@ -1034,7 +1118,11 @@ impl Relink<'_> {
     }
 
     /// Links to pages of the import become page links; wikilinks to nothing become text.
-    fn text(&mut self, text: &RichText, in_table: bool) -> RichText {
+    /// `None` when nothing changes (most text links nowhere: nothing to copy).
+    fn text(&mut self, text: &RichText, in_table: bool) -> Option<RichText> {
+        if !text.segments().any(|s| s.marks.link.is_some() || (in_table && s.marks.page.is_some())) {
+            return None;
+        }
         let mut changed = false;
         let segs: Vec<(String, Marks)> = text
             .segments()
@@ -1071,7 +1159,7 @@ impl Relink<'_> {
                 (s.text.to_owned(), m)
             })
             .collect();
-        if changed { RichText::from_segments(segs) } else { text.clone() }
+        changed.then(|| RichText::from_segments(segs))
     }
 }
 

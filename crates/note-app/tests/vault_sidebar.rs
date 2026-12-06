@@ -1,6 +1,7 @@
 //! A vault's sidebar: no name on top, Utility (closed until opened), Notes with the favourites
 //! on top, the trash last and the vault's menu on its heading, and Search and Settings pinned
-//! at the bottom. `cargo test -p note-app --test vault_sidebar -- --nocapture` (screenshots go
+//! at the bottom. It shrinks to a rail of icons and hides altogether (a button in either, or
+//! dragging its edge in past the rail), and comes back as it was. `cargo test -p note-app --test vault_sidebar -- --nocapture` (screenshots go
 //! to target/tmp/screens; NOTES_SCREENS=dir overrides).
 
 use std::path::{Path, PathBuf};
@@ -195,5 +196,53 @@ fn the_vaults_sidebar() {
     h.run_steps(10);
     assert!(h.state().state.prefs.sidebar_icons, "dragged onto the rail");
     assert!(h.state().state.prefs.sidebar_width >= 200.0, "the full width is kept: {}", h.state().state.prefs.sidebar_width);
+
+    // Hidden altogether: the rail's edge dragged in past half the rail...
+    let shown = |h: &Harness<'_, NotesApp>| h.state().state.prefs.sidebar_open;
+    let toggle = |h: &mut Harness<'_, NotesApp>| {
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Backslash);
+        h.run_steps(10);
+    };
+    let drag_edge = |h: &mut Harness<'_, NotesApp>, from: f32, path: &[f32]| {
+        let edge = egui::pos2(from, 360.0);
+        h.hover_at(edge);
+        h.run_steps(2);
+        h.drag_at(edge);
+        h.run_steps(2);
+        for x in path {
+            h.hover_at(egui::pos2(*x, 360.0));
+            h.step();
+        }
+        h.drop_at(egui::pos2(*path.last().unwrap(), 360.0));
+        h.run_steps(10);
+    };
+    let rail_edge = h.get_by_label("Graph").rect().right() + 8.5;
+    drag_edge(&mut h, rail_edge, &[40.0, 30.0, 10.0, 4.0]);
+    assert!(!shown(&h) && h.query_by_label("Graph").is_none(), "the rail dragged in: hidden");
+    shot(&mut h, "vault-sidebar-07-hidden");
+    toggle(&mut h);
+    assert!(shown(&h) && h.state().state.prefs.sidebar_icons, "⌘\\ brings back the rail it was");
+    // ...or its button.
+    h.get_by_label("Hide sidebar").click();
+    h.run_steps(10);
+    assert!(!shown(&h), "Hide sidebar in the rail");
+    toggle(&mut h);
+    // The full sidebar's button, beside Icons only.
+    h.get_by_label("Full sidebar").click();
+    h.run_steps(10);
+    shot(&mut h, "vault-sidebar-08-full-buttons");
+    let (fold, close) = (h.get_by_label("Icons only").rect(), h.get_by_label("Hide sidebar").rect());
+    assert!(fold.right() < close.left() && (fold.center().y - close.center().y).abs() < 1.0, "Hide sidebar beside Icons only");
+    h.get_by_label("Hide sidebar").click();
+    h.run_steps(10);
+    assert!(!shown(&h) && h.query_by_label("Utility").is_none(), "Hide sidebar in the full sidebar");
+    toggle(&mut h);
+    assert!(shown(&h) && !h.state().state.prefs.sidebar_icons, "the full sidebar it was");
+    // One drag from the full sidebar's edge past the rail: hidden, and back full.
+    let edge = h.get_by_label("Utility").rect().right() + 8.5;
+    drag_edge(&mut h, edge, &[220.0, 160.0, 100.0, 40.0, 20.0, 6.0]);
+    assert!(!shown(&h), "dragged past the rail: hidden");
+    toggle(&mut h);
+    assert!(shown(&h) && !h.state().state.prefs.sidebar_icons, "back full, as when the drag started");
     h.state_mut().state.shutdown();
 }

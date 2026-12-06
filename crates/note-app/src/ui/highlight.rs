@@ -59,16 +59,42 @@ pub struct Highlight {
     last: Option<(u64, LayoutJob)>,
 }
 
+/// Extensions and names without a built-in syntax of their own, mapped to a close one.
+fn fallback_syntax(name: &str) -> Option<&'static str> {
+    match name.trim_start_matches('.').to_lowercase().as_str() {
+        "ts" | "tsx" | "jsx" | "mjs" | "cjs" => Some("js"),
+        "jsonc" | "jsonl" | "ndjson" => Some("json"),
+        "scss" | "sass" | "less" => Some("css"),
+        "mdx" => Some("md"),
+        "zsh" | "fish" | "ksh" | "csh" | "bashrc" | "bash_profile" | "zshrc" | "zprofile" | "profile" | "dockerfile" | "containerfile" | "env" | "gitignore" | "gitattributes" | "gitmodules" | "dockerignore" => Some("sh"),
+        "toml" | "cfg" | "conf" | "properties" | "editorconfig" | "npmrc" => Some("ini"),
+        "vue" | "svelte" | "xhtml" => Some("html"),
+        "kt" | "kts" | "gradle" => Some("java"),
+        "hpp" | "hxx" | "hh" | "cc" | "cxx" | "mm" => Some("cpp"),
+        "ps1" | "psm1" | "cmd" => Some("bat"),
+        "gnumakefile" | "justfile" => Some("Makefile"),
+        "gemfile" | "rakefile" | "vagrantfile" => Some("rb"),
+        _ => None,
+    }
+}
+
 impl Highlight {
-    /// For a file with this extension (or name, as "Makefile"), when there's a syntax for it.
+    /// For a file with this extension (or name, as "Makefile" or ".bashrc"), when there's a syntax
+    /// for it.
     pub fn new(extension: &str, dark: bool) -> Option<Highlight> {
         let set = &sets().syntaxes;
-        let syntax = set.find_syntax_by_extension(extension).or_else(|| set.find_syntax_by_name(extension))?;
-        if syntax.name == "Plain Text" {
-            return None;
-        }
+        let find = |key: &str| set.find_syntax_by_extension(key).or_else(|| set.find_syntax_by_name(key));
+        let syntax = find(extension)
+            .filter(|s| s.name != "Plain Text")
+            .or_else(|| fallback_syntax(extension).and_then(find))
+            .filter(|s| s.name != "Plain Text")?;
         let syntax = set.syntaxes().iter().position(|s| std::ptr::eq(s, syntax))?;
         Some(Highlight { syntax, dark, lines: Vec::new(), end: None, last: None })
+    }
+
+    /// The syntax's display name ("Rust", "Markdown"…).
+    pub fn name(&self) -> &'static str {
+        &sets().syntaxes.syntaxes()[self.syntax].name
     }
 
     /// Dark or light: all of it is highlighted again when that changes.
@@ -78,14 +104,21 @@ impl Highlight {
         }
     }
 
-    /// `text` laid out in `font`, coloured.
+    /// `text` laid out in `font`, coloured, unwrapped.
     pub fn job(&mut self, text: &str, font: &FontId) -> LayoutJob {
+        self.job_wrapped(text, font, f32::INFINITY)
+    }
+
+    /// `text` laid out in `font`, coloured, wrapping at `wrap_width`.
+    pub fn job_wrapped(&mut self, text: &str, font: &FontId, wrap_width: f32) -> LayoutJob {
         let h = hash(text);
         if let Some((last, job)) = &self.last
             && *last == h
             && job.sections.first().is_none_or(|s| s.format.font_id == *font)
         {
-            return job.clone();
+            let mut job = job.clone();
+            job.wrap.max_width = wrap_width;
+            return job;
         }
         self.update(text);
         let mut job = LayoutJob { text: text.to_owned(), ..Default::default() };
@@ -111,6 +144,7 @@ impl Highlight {
             job.sections.push(LayoutSection { leading_space: 0.0, byte_range: ByteIndex(0)..ByteIndex(text.len()), format: TextFormat { font_id: font.clone(), color: foreground(self.dark), ..Default::default() } });
         }
         self.last = Some((h, job.clone()));
+        job.wrap.max_width = wrap_width;
         job
     }
 
@@ -166,6 +200,50 @@ impl Highlight {
     }
 }
 
+/// Highlights sorted, non-overlapping byte ranges `matches` in `job` without losing syntax
+/// colours (`active` gets `active_bg`, the rest `match_bg`).
+pub fn highlight_matches(job: &mut LayoutJob, matches: &[(usize, usize)], active: Option<usize>, match_bg: Color32, active_bg: Color32) {
+    if matches.is_empty() || job.sections.is_empty() {
+        return;
+    }
+    let old = std::mem::take(&mut job.sections);
+    let mut out = Vec::with_capacity(old.len() + matches.len() * 2);
+    let mut mi = 0;
+    for sec in old {
+        let mut cur = sec.byte_range.start.0;
+        let end = sec.byte_range.end.0;
+        let mut lead = sec.leading_space;
+        while mi < matches.len() && matches[mi].1 <= cur {
+            mi += 1;
+        }
+        if cur == end {
+            out.push(sec);
+            continue;
+        }
+        while mi < matches.len() && matches[mi].0 < end {
+            let (ms, me) = matches[mi];
+            if ms > cur {
+                out.push(LayoutSection { leading_space: std::mem::take(&mut lead), byte_range: ByteIndex(cur)..ByteIndex(ms), format: sec.format.clone() });
+            }
+            let hs = cur.max(ms);
+            let he = end.min(me);
+            let mut fmt = sec.format.clone();
+            fmt.background = if active == Some(mi) { active_bg } else { match_bg };
+            out.push(LayoutSection { leading_space: std::mem::take(&mut lead), byte_range: ByteIndex(hs)..ByteIndex(he), format: fmt });
+            cur = he;
+            if me <= end {
+                mi += 1;
+            } else {
+                break;
+            }
+        }
+        if cur < end {
+            out.push(LayoutSection { leading_space: lead, byte_range: ByteIndex(cur)..ByteIndex(end), format: sec.format });
+        }
+    }
+    job.sections = out;
+}
+
 /// The theme's text colour.
 fn foreground(dark: bool) -> Color32 {
     theme(dark).settings.foreground.map_or(if dark { Color32::WHITE } else { Color32::BLACK }, |c| Color32::from_rgb(c.r, c.g, c.b))
@@ -210,9 +288,24 @@ mod tests {
     }
 
     #[test]
-    fn plain_text_has_no_highlighting() {
+    fn fallback_extensions_and_match_highlights() {
+        // Plain text has no highlighting.
         assert!(Highlight::new("txt", false).is_none());
         assert!(Highlight::new("no-such-kind", false).is_none());
-        assert!(Highlight::new("py", true).is_some() && Highlight::new("md", false).is_some());
+        for ext in ["ts", "tsx", "jsx", "scss", "mdx", "zsh", "Dockerfile", ".bashrc", "vue", "kt", "hpp", "jsonl"] {
+            assert!(Highlight::new(ext, false).is_some(), "{ext} should highlight");
+        }
+        let mut h = Highlight::new("rs", false).unwrap();
+        assert_eq!(h.name(), "Rust");
+        let text = "let alpha = 1;\nlet alpha = 2;\n";
+        let mut job = h.job(text, &FontId::monospace(13.0));
+        let m1 = text.find("alpha").unwrap();
+        let m2 = text.rfind("alpha").unwrap();
+        let (bg, active) = (Color32::from_rgb(255, 240, 150), Color32::from_rgb(255, 180, 70));
+        highlight_matches(&mut job, &[(m1, m1 + 5), (m2, m2 + 5)], Some(1), bg, active);
+        assert_eq!(job.sections.last().unwrap().byte_range.end, ByteIndex(text.len()));
+        assert_eq!(job.sections.iter().find(|s| s.byte_range.contains(&ByteIndex(m1))).unwrap().format.background, bg);
+        assert_eq!(job.sections.iter().find(|s| s.byte_range.contains(&ByteIndex(m2))).unwrap().format.background, active);
+        assert_eq!(job.sections.iter().find(|s| s.byte_range.contains(&ByteIndex(0))).unwrap().format.background, Color32::TRANSPARENT);
     }
 }

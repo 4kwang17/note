@@ -81,10 +81,13 @@ async fn offline_edits_catch_up_through_the_state_vector_exchange() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn viewers_updates_are_refused_and_not_applied() {
+async fn viewers_updates_are_refused_and_people_without_access_are_denied() {
     let server = Server::start().await;
     let owner = server.signup("owner@example.com").await;
     let viewer = server.signup("viewer@example.com").await;
+    let member = server.signup("member@example.com").await;
+    let outsider = server.signup("outsider@example.com").await;
+    server.add_member(&owner, owner.ws, &member, Role::Editor).await;
     let page = owner.page("Read only").await;
     owner.share(page, viewer.email(), ShareRole::Viewer).await;
 
@@ -108,33 +111,23 @@ async fn viewers_updates_are_refused_and_not_applied() {
     v.send_update(other, &doc_v.full_state()).await;
     ping(&mut v).await;
     assert!(server.body(&owner, other).await.texts().is_empty());
-}
 
-#[tokio::test(flavor = "multi_thread")]
-async fn people_without_access_are_denied() {
-    let server = Server::start().await;
-    let owner = server.signup("owner@example.com").await;
-    let member = server.signup("member@example.com").await;
-    let outsider = server.signup("outsider@example.com").await;
-    server.add_member(&owner, owner.ws, &member, Role::Editor).await;
-    let page = owner.page("Private").await;
-    let mut a = server.live(&owner).await;
-    let doc_a = a.open(page).await.unwrap();
-
+    // People without access, workspace members included, are denied; their updates go nowhere.
+    let private = owner.page("Private").await;
+    let doc_p = a.open(private).await.unwrap();
     for user in [&member, &outsider] {
         let mut live = server.live(user).await;
-        let reason = live.open(page).await.err().expect("denied");
+        let reason = live.open(private).await.err().expect("denied");
         assert_eq!(reason, "You don't have access to this page");
-        // Their updates go nowhere.
-        let fake = LiveDoc::new(page);
+        let fake = LiveDoc::new(private);
         fake.change(append("injected"));
-        live.send_update(page, &fake.full_state()).await;
+        live.send_update(private, &fake.full_state()).await;
         ping(&mut live).await;
         a.assert_none("the injected update", |m| matches!(m, ServerMsg::Update { .. })).await;
-        a.edit(&doc_a, append(&format!("not for {}", user.email()))).await;
+        a.edit(&doc_p, append(&format!("not for {}", user.email()))).await;
         live.assert_none("an update", |m| matches!(m, ServerMsg::Update { .. })).await;
     }
-    assert!(!server.body(&owner, page).await.texts().contains(&"injected".to_owned()));
+    assert!(!server.body(&owner, private).await.texts().contains(&"injected".to_owned()));
     let mut live = server.live(&owner).await;
     assert!(live.open(Id::new_v4()).await.is_err());
 }
@@ -179,10 +172,15 @@ async fn share_changes_while_subscribed_change_the_access() {
     u.denied(child).await;
     a.assert_none("the refused line", |m| matches!(m, ServerMsg::Update { .. })).await;
 
-    // Unsharing ends the subscription.
+    // Unsharing ends the subscription, and the others stop showing the cursor.
+    u.send(&ClientMsg::Presence { page: child, cursor: Some(Cursor { block: "x".into(), cell: None, anchor: 0, head: 0 }) }).await;
+    let u_conn = u.connection;
+    a.wait_for("the user's presence", |m| matches!(m, ServerMsg::Presence { connection, presence: Some(_), .. } if *connection == u_conn).then_some(())).await;
     owner.unshare(root, user.email()).await.unwrap();
     let reason = u.denied(child).await;
     assert_eq!(reason, "You no longer have access to this page");
+    a.wait_for("the user's presence cleared", |m| matches!(m, ServerMsg::Presence { connection, presence: None, .. } if *connection == u_conn).then_some(()))
+        .await;
     a.edit(&doc_a, append("after the unshare")).await;
     u.assert_none("an update", |m| matches!(m, ServerMsg::Update { .. })).await;
     u.edit(&doc_u, append("let me in")).await;
@@ -193,36 +191,27 @@ async fn share_changes_while_subscribed_change_the_access() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn moving_a_page_out_of_a_shared_page_ends_the_invitees_subscription() {
+async fn moving_a_page_out_of_a_shared_page_or_deleting_it_forever_ends_the_invitees_subscription() {
     let server = Server::start().await;
     let owner = server.signup("owner@example.com").await;
     let user = server.signup("user@example.com").await;
     let root = owner.page("Shared root").await;
-    let child = owner.sub_page(root, "Moving out").await;
+    let moving = owner.sub_page(root, "Moving out").await;
+    let doomed = owner.sub_page(root, "Doomed").await;
+    let doomed_child = owner.sub_page(doomed, "Doomed child").await;
     owner.share(root, user.email(), ShareRole::Editor).await;
     let mut u = server.live(&user).await;
-    u.open(child).await.unwrap();
+    u.open(moving).await.unwrap();
+    u.open(doomed_child).await.unwrap();
 
-    owner.move_page(child, None, "a5").await.unwrap();
-    u.denied(child).await;
-    assert_eq!(user.access(child).await, None);
-}
+    owner.move_page(moving, None, "a5").await.unwrap();
+    u.denied(moving).await;
+    assert_eq!(user.access(moving).await, None);
 
-#[tokio::test(flavor = "multi_thread")]
-async fn deleting_a_page_forever_ends_its_subscriptions() {
-    let server = Server::start().await;
-    let owner = server.signup("owner@example.com").await;
-    let user = server.signup("user@example.com").await;
-    let page = owner.page("Doomed").await;
-    let child = owner.sub_page(page, "Doomed child").await;
-    owner.share(page, user.email(), ShareRole::Viewer).await;
-    let mut u = server.live(&user).await;
-    u.open(child).await.unwrap();
-
-    owner.trash(page).await.unwrap();
-    owner.delete_forever(page).await.unwrap();
-    assert_eq!(u.denied(child).await, "This page was deleted");
-    assert!(u.open(child).await.is_err());
+    owner.trash(doomed).await.unwrap();
+    owner.delete_forever(doomed).await.unwrap();
+    assert_eq!(u.denied(doomed_child).await, "This page was deleted");
+    assert!(u.open(doomed_child).await.is_err());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -282,7 +271,7 @@ async fn presence_is_relayed_and_cleared() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn bodies_persist_across_a_restart() {
+async fn stopping_closes_live_connections_and_bodies_persist_across_a_restart() {
     let mut server = Server::start().await;
     let owner = server.signup("owner@example.com").await;
     let page = owner.page("Durable").await;
@@ -291,10 +280,10 @@ async fn bodies_persist_across_a_restart() {
     live.edit(&doc, append("first line")).await;
     live.edit(&doc, append("second line")).await;
     ping(&mut live).await;
-    live.close().await;
 
-    // Stopping saves what is open; the new server reads it back.
+    // Stopping closes the live connections and saves what is open; the new server reads it back.
     server.restart().await;
+    assert!(live.closed_within(WAIT).await, "a stopped server keeps serving its live connections");
     let body = server.body(&owner, page).await;
     assert_eq!(body.texts(), vec!["first line", "second line"]);
     assert_eq!(body.view(), doc.view());
@@ -338,37 +327,7 @@ async fn stopping_waits_for_a_save_in_progress() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn saved_bodies_update_the_search_text() {
-    let server = Server::start().await;
-    let owner = server.signup("owner@example.com").await;
-    let page = owner.page("Zoo").await;
-    let mut live = server.live(&owner).await;
-    let doc = live.open(page).await.unwrap();
-    live.edit(&doc, append("we saw a zebra crossing")).await;
-
-    let hits = eventually("the body in search", || async {
-        let hits = owner.search(owner.ws, "zebra").await.unwrap();
-        (!hits.is_empty()).then_some(hits)
-    })
-    .await;
-    assert_eq!(hits[0].id, page);
-    let marked: Vec<&str> = hits[0].snippet.iter().filter(|p| p.hit).map(|p| p.text.as_str()).collect();
-    assert_eq!(marked, vec!["zebra"]);
-
-    // Edits replace the old text.
-    live.edit(&doc, |blocks, txn| {
-        let view = blocks.read(txn);
-        let id = view.blocks.iter().find(|b| b.text.as_str().contains("zebra")).unwrap().id.clone();
-        blocks.set_text(txn, &note_core::doc::TextTarget::block(&id), &note_core::rich::RichText::plain("a giraffe now"));
-    })
-    .await;
-    eventually("the new text", || async { owner.search_ids(owner.ws, "giraffe").await.contains(&page).then_some(()) }).await;
-    assert!(owner.search_ids(owner.ws, "zebra").await.is_empty());
-    assert_eq!(saved_text(&server, page), "a giraffe now");
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn saved_bodies_update_links_and_backlinks() {
+async fn saved_bodies_update_the_search_text_links_and_backlinks() {
     let server = Server::start().await;
     let owner = server.signup("owner@example.com").await;
     let ws = owner.ws;
@@ -413,6 +372,11 @@ async fn saved_bodies_update_links_and_backlinks() {
     })
     .await;
     assert!(owner.backlinks(target).await.unwrap().is_empty());
+    // A link to a trashed page isn't drawn, and is back with it.
+    owner.trash(other).await.unwrap();
+    assert!(owner.links(ws).await.unwrap().is_empty());
+    owner.restore(other).await.unwrap();
+    assert_eq!(owner.links(ws).await.unwrap(), vec![PageLink { source, target: other }]);
 
     // Deleting a target forever drops the links to it.
     let doomed = owner.page("Doomed target").await;
@@ -427,6 +391,32 @@ async fn saved_bodies_update_links_and_backlinks() {
     assert!(owner.backlinks(other).await.unwrap().is_empty());
     owner.delete_forever(source).await.unwrap();
     assert!(owner.links(ws).await.unwrap().is_empty());
+
+    // The search text: what a body says, replaced as it changes.
+    let page = owner.page("Zoo").await;
+    let mut live = server.live(&owner).await;
+    let doc = live.open(page).await.unwrap();
+    live.edit(&doc, append("we saw a zebra crossing")).await;
+
+    let hits = eventually("the body in search", || async {
+        let hits = owner.search(owner.ws, "zebra").await.unwrap();
+        (!hits.is_empty()).then_some(hits)
+    })
+    .await;
+    assert_eq!(hits[0].id, page);
+    let marked: Vec<&str> = hits[0].snippet.iter().filter(|p| p.hit).map(|p| p.text.as_str()).collect();
+    assert_eq!(marked, vec!["zebra"]);
+
+    // Edits replace the old text.
+    live.edit(&doc, |blocks, txn| {
+        let view = blocks.read(txn);
+        let id = view.blocks.iter().find(|b| b.text.as_str().contains("zebra")).unwrap().id.clone();
+        blocks.set_text(txn, &note_core::doc::TextTarget::block(&id), &note_core::rich::RichText::plain("a giraffe now"));
+    })
+    .await;
+    eventually("the new text", || async { owner.search_ids(owner.ws, "giraffe").await.contains(&page).then_some(()) }).await;
+    assert!(owner.search_ids(owner.ws, "zebra").await.is_empty());
+    assert_eq!(saved_text(&server, page), "a giraffe now");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -465,7 +455,7 @@ async fn links_and_backlinks_come_only_from_visible_pages() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_live_channel_needs_a_valid_session() {
+async fn the_live_channel_needs_a_valid_session_and_ignores_bad_messages() {
     let server = Server::start().await;
     let owner = server.signup("owner@example.com").await;
     assert!(Live::try_connect(&server.base, None).await.is_err());
@@ -476,12 +466,8 @@ async fn the_live_channel_needs_a_valid_session() {
     // The token may also come in the query (browsers can't set headers on WebSockets).
     let url = format!("{}/api/ws?token={}", server.base.replacen("http://", "ws://", 1), owner.token);
     assert!(tokio_tungstenite::connect_async(url).await.is_ok());
-}
 
-#[tokio::test(flavor = "multi_thread")]
-async fn bad_messages_are_ignored() {
-    let server = Server::start().await;
-    let owner = server.signup("owner@example.com").await;
+    // Bad messages are ignored.
     let page = owner.page("Robust").await;
     let mut live = server.live(&owner).await;
     let doc = live.open(page).await.unwrap();
@@ -538,42 +524,3 @@ async fn losing_workspace_ownership_while_subscribed_ends_access_to_creator_less
     live.denied(page).await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn losing_access_while_subscribed_clears_ones_presence() {
-    let server = Server::start().await;
-    let owner = server.signup("owner@example.com").await;
-    let viewer = server.signup("viewer@example.com").await;
-    let page = owner.page("Cursors").await;
-    owner.share(page, viewer.email(), ShareRole::Viewer).await;
-    let mut a = server.live(&owner).await;
-    let mut b = server.live(&viewer).await;
-    a.open(page).await.unwrap();
-    b.open(page).await.unwrap();
-    b.send(&ClientMsg::Presence { page, cursor: Some(Cursor { block: "x".into(), cell: None, anchor: 0, head: 0 }) }).await;
-    let b_conn = b.connection;
-    a.wait_for("B's presence", |m| matches!(m, ServerMsg::Presence { connection, presence: Some(_), .. } if *connection == b_conn).then_some(())).await;
-
-    owner.unshare(page, viewer.email()).await.unwrap();
-    b.denied(page).await;
-    // The others stop showing B's cursor.
-    a.wait_for("B's presence cleared", |m| matches!(m, ServerMsg::Presence { connection, presence: None, .. } if *connection == b_conn).then_some(()))
-        .await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn stopping_closes_live_connections() {
-    let mut server = Server::start().await;
-    let owner = server.signup("owner@example.com").await;
-    let page = owner.page("Stopping").await;
-    let mut live = server.live(&owner).await;
-    let doc = live.open(page).await.unwrap();
-    live.edit(&doc, append("before stopping")).await;
-    ping(&mut live).await;
-
-    server.stop().await;
-    assert!(live.closed_within(WAIT).await, "a stopped server keeps serving its live connections");
-    // What was sent before stopping is saved.
-    let file = rusqlite::Connection::open(server.path("notes.sqlite3")).unwrap();
-    let text: String = file.query_row("SELECT content_text FROM pages WHERE id = ?", [page.to_string()], |r| r.get(0)).unwrap();
-    assert_eq!(text, "before stopping");
-}

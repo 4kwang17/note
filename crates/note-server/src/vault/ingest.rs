@@ -9,14 +9,14 @@ use note_core::api::{CalendarEvent, EventColor, EventInput, HealthEntry, HealthK
 use note_core::doc::{Block, BlockDoc, BlockType, NewBlock, Placement, ROOT, extract};
 use note_core::export::CALENDAR_FILE;
 use note_core::import::{ImportFile, PlanOptions, data, plan_import};
-use note_core::position::key_between_lenient;
-use note_core::vault::{self as layout, DataMeta, Merged, PageMeta, SavedBlock, VaultMeta, hash, merge, restore_block};
+use note_core::position::{key_between_lenient, name_order};
+use note_core::vault::{self as layout, DataMeta, Merged, PageMeta, SavedBlock, TreePage, VaultMeta, hash, merge, restore_block};
 use rusqlite::params;
 use yrs::{ReadTxn, StateVector, Transact};
 
 use super::files::{self, Seen};
 use super::write::{Context, render_page};
-use super::{PageRow, Synced, Vault, load_rows, page_blocks, save_json};
+use super::{PageRow, Synced, Vault, load_rows, save_json};
 use crate::AppState;
 use crate::db::{self, date_str, id_str};
 use crate::error::{ApiResult, AppError};
@@ -37,7 +37,7 @@ fn read(root: &Path, rel: &str) -> Option<Vec<u8>> {
     std::fs::read(files::abs(root, rel)).ok()
 }
 
-fn read_json<T: serde::de::DeserializeOwned>(root: &Path, rel: &str) -> Option<T> {
+pub(super) fn read_json<T: serde::de::DeserializeOwned>(root: &Path, rel: &str) -> Option<T> {
     read(root, rel).and_then(|d| serde_json::from_slice(&d).ok())
 }
 
@@ -56,15 +56,20 @@ pub(super) async fn ingest(st: &AppState, vault: &Vault, s: &mut Synced, first: 
     let pages_changed = first || now.iter().any(|(p, seen)| is_md(p) && !is_data(p) && changed(p, seen)) || s.seen.keys().any(|p| is_md(p) && !is_data(p) && gone(p));
     // Sidecars another device wrote (ours are seen as we write them).
     let mut foreign: HashSet<Id> = HashSet::new();
-    for (path, seen) in &metas {
-        if path.starts_with(&format!("{}/pages/", layout::META_DIR)) && changed(path, seen)
-            && let Some(meta) = read_json::<PageMeta>(&vault.root, path)
-        {
-            if !first && s.pages.get(&meta.id) != Some(&meta) {
-                foreign.insert(meta.id);
-            }
-            s.pages.insert(meta.id, meta);
+    let prefix = format!("{}/pages/", layout::META_DIR);
+    let sidecars: Vec<String> = metas.iter().filter(|(path, seen)| path.starts_with(&prefix) && changed(path, seen)).map(|(path, _)| path.clone()).collect();
+    // On every core: a first reading takes every sidecar (71,000 took 5 s one by one).
+    let root = vault.root.clone();
+    let read: Vec<PageMeta> = tokio::task::spawn_blocking(move || {
+        use rayon::prelude::*;
+        sidecars.par_iter().filter_map(|path| read_json::<PageMeta>(&root, path)).collect()
+    })
+    .await?;
+    for meta in read {
+        if !first && s.pages.get(&meta.id) != Some(&meta) {
+            foreign.insert(meta.id);
         }
+        s.pages.insert(meta.id, meta);
     }
     let data_changed = |file: &str, meta: &str| {
         now.get(file).is_some_and(|seen| changed(file, seen)) || gone(file) || metas.get(meta).is_some_and(|seen| changed(meta, seen))
@@ -165,37 +170,33 @@ fn relink_assets(blocks: &mut [Block], from_file: &[NewBlock], assets: &HashMap<
 }
 
 /// Puts a changed file's blocks into a page's body, keeping the blocks that didn't change.
-async fn apply(st: &AppState, page: Id, merged: Vec<Merged>) -> ApiResult<()> {
-    st.docs
-        .edit(st, page, move |blocks, txn| {
-            let view = blocks.read(txn);
-            let keep: Vec<String> = merged.iter().filter_map(|m| if let Merged::Keep(id) = m { Some(id.clone()) } else { None }).collect();
-            let keep_set: HashSet<&String> = keep.iter().collect();
-            for b in &view.blocks {
-                if !keep_set.contains(&b.id) {
-                    blocks.remove(txn, &b.id);
+fn apply(blocks: &BlockDoc, txn: &mut yrs::TransactionMut, merged: Vec<Merged>) {
+    let view = blocks.read(txn);
+    let keep: Vec<String> = merged.iter().filter_map(|m| if let Merged::Keep(id) = m { Some(id.clone()) } else { None }).collect();
+    let keep_set: HashSet<&String> = keep.iter().collect();
+    for b in &view.blocks {
+        if !keep_set.contains(&b.id) {
+            blocks.remove(txn, &b.id);
+        }
+    }
+    let current: Vec<String> = blocks.children_of(txn, ROOT).into_iter().map(|(id, _)| id).collect();
+    let in_order = current == keep;
+    let mut prev: Option<String> = None;
+    for m in merged {
+        let at = prev.clone().map_or(Placement::Start(ROOT.into()), Placement::After);
+        prev = Some(match m {
+            Merged::Keep(id) => {
+                if !in_order {
+                    blocks.move_block(txn, &id, &at);
                 }
+                id
             }
-            let current: Vec<String> = blocks.children_of(txn, ROOT).into_iter().map(|(id, _)| id).collect();
-            let in_order = current == keep;
-            let mut prev: Option<String> = None;
-            for m in merged {
-                let at = prev.clone().map_or(Placement::Start(ROOT.into()), Placement::After);
-                prev = Some(match m {
-                    Merged::Keep(id) => {
-                        if !in_order {
-                            blocks.move_block(txn, &id, &at);
-                        }
-                        id
-                    }
-                    Merged::New(nb) => blocks.insert(txn, nb.as_ref(), &at),
-                });
-            }
-            if prev.is_none() {
-                blocks.insert(txn, &NewBlock::new(BlockType::Paragraph), &Placement::End(ROOT.into()));
-            }
-        })
-        .await
+            Merged::New(nb) => blocks.insert(txn, nb.as_ref(), &at),
+        });
+    }
+    if prev.is_none() {
+        blocks.insert(txn, &NewBlock::new(BlockType::Paragraph), &Placement::End(ROOT.into()));
+    }
 }
 
 /// How a planned page is brought into the cache.
@@ -226,23 +227,39 @@ async fn pages(st: &AppState, vault: &Vault, s: &mut Synced, now: &HashMap<Strin
     let paths: Vec<String> = now.keys().filter(|p| !is_data(p) || p.starts_with(&format!("{}/", layout::ASSETS_DIR))).cloned().collect();
     let zone = st.config.time_zone.as_deref().and_then(note_core::import::zone);
     let (plan, hashes) = tokio::task::spawn_blocking(move || {
-        let mut hashes: HashMap<String, String> = HashMap::new();
-        let files: Vec<ImportFile> = paths
-            .into_iter()
+        use rayon::prelude::*;
+        // Read and fingerprinted on every core.
+        let read: Vec<(ImportFile, Option<String>)> = paths
+            .into_par_iter()
             .map(|path| {
                 let data = if is_md(&path) && !is_data(&path) { read(&root, &path).unwrap_or_default() } else { Vec::new() };
-                if is_md(&path) {
-                    hashes.insert(path.clone(), hash(&data));
-                }
-                ImportFile { path, data }
+                let h = is_md(&path).then(|| hash(&data));
+                (ImportFile { path, data }, h)
             })
             .collect();
+        let hashes: HashMap<String, String> = read.iter().filter_map(|(f, h)| h.clone().map(|h| (f.path.clone(), h))).collect();
+        let files: Vec<ImportFile> = read.into_iter().map(|(f, _)| f).collect();
         (plan_import(&files, &PlanOptions { zone, now: chrono::Utc::now(), vault: true }), hashes)
     })
     .await?;
 
     let rows: HashMap<Id, PageRow> = st.db.run(move |c| load_rows(c, ws)).await?.into_iter().map(|r| (r.id, r)).collect();
-    let by_base: HashMap<String, Id> = s.pages.values().filter(|m| !m.trashed && !m.base.is_empty()).map(|m| (m.base.clone(), m.id)).collect();
+    let mut by_base: HashMap<String, Id> = s.pages.values().filter(|m| !m.trashed && !m.base.is_empty()).map(|m| (m.base.clone(), m.id)).collect();
+    // Pages the cache has that no sidecar knows (a reading cut off before it wrote them): each
+    // is the file where the writer would put it. Taken as new, they stayed in the cache beside
+    // their files' new pages and were written out empty as "Title (2)".
+    let known = |id: &Id| s.pages.get(id).filter(|m| !m.trashed && !m.base.is_empty());
+    if rows.values().any(|r| !r.deleted && known(&r.id).is_none()) {
+        let tree: Vec<TreePage> = rows.values().filter(|r| !r.deleted).map(|r| TreePage { id: r.id, parent: r.parent, title: &r.title, position: &r.position, base: known(&r.id).map(|m| m.base.as_str()) }).collect();
+        for (id, base) in layout::layout(&tree) {
+            if known(&id).is_none() {
+                by_base.entry(base).or_insert(id);
+            }
+        }
+    }
+    // Pages trashed because their file went (deleted in another app): a file put back where
+    // it was (from the computer's trash, say) brings the same page back.
+    let put_back: HashMap<String, Id> = s.pages.values().filter(|m| m.trashed && !m.has_file && !m.base.is_empty() && !m.base.starts_with(&format!("{}/", layout::TRASH_DIR))).map(|m| (m.base.clone(), m.id)).collect();
     let planned_bases: HashSet<String> = plan.pages.iter().map(|p| base_of(&p.path).0).collect();
     // Files gone from where their sidecar has them: one of them may just have moved.
     let mut moved_from: HashMap<String, Id> = s
@@ -263,6 +280,7 @@ async fn pages(st: &AppState, vault: &Vault, s: &mut Synced, now: &HashMap<Strin
             .copied()
             .filter(|id| !taken.contains(id))
             .or_else(|| hashes.contains_key(&p.path).then(|| moved_from.remove(&h)).flatten())
+            .or_else(|| put_back.get(&base).copied().filter(|id| !taken.contains(id) && rows.contains_key(id)))
             .unwrap_or_else(Id::new_v4);
         taken.insert(id);
         ids.push(id);
@@ -300,8 +318,11 @@ async fn pages(st: &AppState, vault: &Vault, s: &mut Synced, now: &HashMap<Strin
                     let full = files::abs(&root, &path);
                     let size = std::fs::metadata(&full).ok()?.len();
                     let name = note_core::import::asset_file_name(&path);
-                    let head: Vec<u8> = std::fs::read(&full).ok().map(|d| d.into_iter().take(16).collect()).unwrap_or_default();
-                    let mime = crate::assets::sniff_image(&head).map(str::to_owned).unwrap_or_else(|| mime_guess::from_path(&name).first_or_octet_stream().essence_str().to_owned());
+                    // The first bytes say what a picture is: only those are read.
+                    let mut head = [0u8; 16];
+                    let n = std::fs::File::open(&full).and_then(|mut f| std::io::Read::read(&mut f, &mut head)).unwrap_or(0);
+                    let head = &head[..n];
+                    let mime = crate::assets::sniff_image(head).map(str::to_owned).unwrap_or_else(|| mime_guess::from_path(&name).first_or_octet_stream().essence_str().to_owned());
                     // Never served as something that runs (the app shows only safe images).
                     crate::assets::validate_upload(&name, &mime, 0).ok()?;
                     // A file Notes stored is named after its id, which blocks saved in the
@@ -356,11 +377,12 @@ async fn pages(st: &AppState, vault: &Vault, s: &mut Synced, now: &HashMap<Strin
         let has_file = hashes.contains_key(&p.path);
         let file_hash = hashes.get(&p.path).cloned().unwrap_or_default();
         let meta = s.pages.get(&id);
-        let row = rows.get(&id).filter(|r| !r.deleted);
         let same_file = meta.is_some_and(|m| m.base == base && m.inside == inside && m.file_hash == file_hash && m.has_file == has_file && !m.trashed);
         let parent = p.parent.map(|q| ids[q]);
-        if same_file && row.is_some() && !foreign.contains(&id) {
-            // In step: the cache may hold newer edits (a move too), which go to the file.
+        // In step: the cache may hold newer edits (a move too), which go to the file. That
+        // includes the trash: a page trashed (or deleted) here whose file the writer hasn't
+        // moved yet. Only a cache filled afresh takes such a page in.
+        if same_file && (rows.contains_key(&id) || !first) && !foreign.contains(&id) {
             continue;
         }
         // The title is the file's name, unless the sidecar knows the page under it.
@@ -382,39 +404,71 @@ async fn pages(st: &AppState, vault: &Vault, s: &mut Synced, now: &HashMap<Strin
     let mapped: HashSet<Id> = ids.iter().copied().collect();
     let gone: Vec<Id> = rows.values().filter(|r| !r.deleted && !mapped.contains(&r.id) && s.pages.get(&r.id).is_some_and(|m| !m.trashed && !m.base.is_empty())).map(|r| r.id).collect();
 
-    // Bodies of pages new to the cache, and the old blocks of the others.
-    let mut new_bodies: HashMap<Id, NewBody> = HashMap::new();
-    let mut edits: Vec<(Id, Vec<Merged>)> = Vec::new();
+    // Bodies of pages new to the cache, and the old blocks of the others: their states read
+    // from the cache in one go, then decoded and made on every core (building documents is
+    // most of the work).
+    let in_cache: Vec<Id> = planned.iter().filter(|p| p.body.is_some() && rows.contains_key(&p.id)).map(|p| p.id).collect();
+    let mut states = st.docs.read_states(st, in_cache).await?;
+    // Each page's new body, its state when it is in the cache, else its sidecar's blocks.
+    type Job = (Id, Body, Option<Option<Vec<u8>>>, Vec<Block>);
+    let mut jobs: Vec<Job> = Vec::new();
     for p in &mut planned {
         let Some(body) = p.body.take() else { continue };
-        let in_cache = rows.contains_key(&p.id);
-        let old: Vec<Block> = if in_cache { page_blocks(st, p.id).await } else { s.pages.get(&p.id).map(|m| m.blocks.iter().map(SavedBlock::to_block).collect()).unwrap_or_default() };
-        match body {
-            Body::Exact(blocks) if !in_cache => {
-                new_bodies.insert(p.id, body_state(&blocks.iter().map(restore_block).collect::<Vec<_>>()));
+        let state = states.remove(&p.id);
+        let old: Vec<Block> = if state.is_some() { Vec::new() } else { s.pages.get(&p.id).map(|m| m.blocks.iter().map(SavedBlock::to_block).collect()).unwrap_or_default() };
+        jobs.push((p.id, body, state, old));
+    }
+    enum Made {
+        New(NewBody),
+        Edit(Vec<Merged>),
+    }
+    let made: Vec<(Id, Option<Made>)> = tokio::task::spawn_blocking(move || {
+        use rayon::prelude::*;
+        jobs.into_par_iter()
+            .map(|(id, body, state, old)| {
+                let in_cache = state.is_some();
+                let old = match state {
+                    Some(state) => {
+                        let doc = crate::docs::doc_from_state(state.as_deref());
+                        BlockDoc::new(&doc).read(&doc.transact()).blocks
+                    }
+                    None => old,
+                };
+                let made = match body {
+                    Body::Exact(blocks) if !in_cache => Some(Made::New(body_state(&blocks.iter().map(restore_block).collect::<Vec<_>>()))),
+                    // Another device's exact blocks for the same text: they replace the body.
+                    Body::Exact(blocks) => (old != blocks).then(|| Made::Edit(blocks.iter().map(|b| Merged::New(Box::new(NewBlock { id: None, ..restore_block(b) }))).collect())),
+                    Body::Merge(new) => {
+                        let merged = merge(&old, new);
+                        if in_cache {
+                            Some(Made::Edit(merged))
+                        } else {
+                            let by_id: HashMap<&str, &Block> = old.iter().map(|b| (b.id.as_str(), b)).collect();
+                            let blocks: Vec<NewBlock> = merged
+                                .into_iter()
+                                .filter_map(|m| match m {
+                                    Merged::Keep(id) => by_id.get(id.as_str()).map(|b| restore_block(b)),
+                                    Merged::New(nb) => Some(*nb),
+                                })
+                                .collect();
+                            Some(Made::New(body_state(&blocks)))
+                        }
+                    }
+                };
+                (id, made)
+            })
+            .collect()
+    })
+    .await?;
+    let mut new_bodies: HashMap<Id, NewBody> = HashMap::new();
+    let mut edits: Vec<(Id, Vec<Merged>)> = Vec::new();
+    for (id, made) in made {
+        match made {
+            Some(Made::New(body)) => {
+                new_bodies.insert(id, body);
             }
-            Body::Exact(blocks) => {
-                // Another device's exact blocks for the same text: they replace the body.
-                if old != blocks {
-                    edits.push((p.id, blocks.iter().map(|b| Merged::New(Box::new(NewBlock { id: None, ..restore_block(b) }))).collect()));
-                }
-            }
-            Body::Merge(new) => {
-                let merged = merge(&old, new);
-                if in_cache {
-                    edits.push((p.id, merged));
-                } else {
-                    let by_id: HashMap<&str, &Block> = old.iter().map(|b| (b.id.as_str(), b)).collect();
-                    let blocks: Vec<NewBlock> = merged
-                        .into_iter()
-                        .filter_map(|m| match m {
-                            Merged::Keep(id) => by_id.get(id.as_str()).map(|b| restore_block(b)),
-                            Merged::New(nb) => Some(*nb),
-                        })
-                        .collect();
-                    new_bodies.insert(p.id, body_state(&blocks));
-                }
-            }
+            Some(Made::Edit(merged)) => edits.push((id, merged)),
+            None => {}
         }
     }
 
@@ -423,34 +477,51 @@ async fn pages(st: &AppState, vault: &Vault, s: &mut Synced, now: &HashMap<Strin
     let rows2 = rows.clone();
     let plan_rows: Vec<(Id, Option<Id>, String, Option<String>)> = planned.iter().map(|p| (p.id, p.parent, p.title.clone(), p.icon.clone())).collect();
     let gone2 = gone.clone();
+    let bodies: Vec<(Id, NewBody)> = new_bodies.into_iter().collect();
     let parent_changes: Vec<(Id, Option<Id>, Option<Id>)> = st
         .db
         .write(move |tx| {
-            let mut last: HashMap<Option<Id>, Option<String>> = HashMap::new();
             let mut changes = Vec::new();
+            // Each parent's live children in order, with their name order: read once, kept up
+            // to date as pages go in (asking for every new page made a large vault quadratic).
+            // (name order, position), in order.
+            type Children = Vec<(Vec<(u8, usize, String)>, String)>;
+            let mut siblings: HashMap<Option<Id>, Children> = HashMap::new();
+            fn children_of<'a>(tx: &rusqlite::Transaction, ws: Id, siblings: &'a mut HashMap<Option<Id>, Children>, parent: Option<Id>) -> ApiResult<&'a mut Children> {
+                if let std::collections::hash_map::Entry::Vacant(e) = siblings.entry(parent) {
+                    let rows: Vec<(String, String)> = match parent {
+                        Some(p) => tx.prepare_cached("SELECT title, position FROM pages WHERE parent_id = ? AND deleted_at IS NULL ORDER BY position")?.query_map([id_str(p)], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?,
+                        None => tx.prepare_cached("SELECT title, position FROM pages WHERE workspace_id = ? AND parent_id IS NULL AND deleted_at IS NULL ORDER BY position")?.query_map([id_str(ws)], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?,
+                    };
+                    e.insert(rows.into_iter().map(|(t, p)| (name_order(&t), p)).collect());
+                }
+                Ok(siblings.get_mut(&parent).expect("just read"))
+            }
             for (id, parent, title, icon) in &plan_rows {
                 let title: String = title.chars().take(crate::pages::MAX_TITLE).collect();
                 let icon = icon.as_deref().filter(|i| note_core::icons::is_valid_page_icon(i));
                 let meta = metas.get(id);
-                let position = |tx: &rusqlite::Transaction, last: &mut HashMap<Option<Id>, Option<String>>| -> ApiResult<String> {
-                    if let Some(p) = meta.map(|m| m.position.clone()).filter(|p| !p.is_empty()) {
-                        return Ok(p);
-                    }
-                    let prev = match last.get(parent) {
-                        Some(prev) => prev.clone(),
-                        None => match parent {
-                            Some(p) => tx.query_row("SELECT max(position) FROM pages WHERE parent_id = ? AND deleted_at IS NULL", [id_str(*p)], |r| r.get(0))?,
-                            None => tx.query_row("SELECT max(position) FROM pages WHERE workspace_id = ? AND parent_id IS NULL AND deleted_at IS NULL", [id_str(ws)], |r| r.get(0))?,
-                        },
+                // A page new here goes among its siblings by name (`name_order`), before the
+                // first one that sorts after it.
+                let mut position = |tx: &rusqlite::Transaction| -> ApiResult<String> {
+                    let list = children_of(tx, ws, &mut siblings, *parent)?;
+                    let mine = name_order(&title);
+                    let pos = match meta.map(|m| m.position.clone()).filter(|p| !p.is_empty()) {
+                        Some(p) => p,
+                        None => {
+                            let at = list.iter().position(|(t, _)| *t > mine).unwrap_or(list.len());
+                            let prev = at.checked_sub(1).map(|i| list[i].1.as_str());
+                            key_between_lenient(prev, list.get(at).map(|s| s.1.as_str()))
+                        }
                     };
-                    let key = key_between_lenient(prev.as_deref(), None);
-                    last.insert(*parent, Some(key.clone()));
-                    Ok(key)
+                    let at = list.partition_point(|(_, p)| *p < pos);
+                    list.insert(at, (mine, pos.clone()));
+                    Ok(pos)
                 };
                 match rows2.get(id) {
                     Some(row) => {
                         if row.parent != *parent {
-                            let pos = position(tx, &mut last)?;
+                            let pos = position(tx)?;
                             tx.execute("UPDATE pages SET parent_id = ?, position = ? WHERE id = ?", params![parent.map(id_str), pos, id_str(*id)])?;
                             changes.push((*id, row.parent, *parent));
                         } else if row.deleted {
@@ -465,7 +536,7 @@ async fn pages(st: &AppState, vault: &Vault, s: &mut Synced, now: &HashMap<Strin
                         }
                     }
                     None => {
-                        let pos = position(tx, &mut last)?;
+                        let pos = position(tx)?;
                         crate::pages::insert_page(tx, *id, ws, *parent, &title, icon, &pos, user, None)?;
                         changes.push((*id, None, *parent));
                         if let Some(m) = meta {
@@ -483,49 +554,63 @@ async fn pages(st: &AppState, vault: &Vault, s: &mut Synced, now: &HashMap<Strin
             for id in &gone2 {
                 tx.execute("UPDATE pages SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL", params![now, id_str(*id)])?;
             }
-            Ok(changes)
-        })
-        .await?;
-    // Bodies of the new pages, and their links once every page is there.
-    let bodies: Vec<(Id, NewBody)> = new_bodies.into_iter().collect();
-    st.db
-        .write(move |tx| {
+            // Bodies of the new pages in the same transaction (a reading cut off between the two
+            // left pages without their text), and their links once every page is there.
             for (id, (state, text, _)) in &bodies {
                 crate::docs::store_state(tx, *id, state)?;
-                tx.execute("UPDATE pages SET content_text = ? WHERE id = ?", params![text, id_str(*id)])?;
+                tx.prepare_cached("UPDATE pages SET content_text = ? WHERE id = ?")?.execute(params![text, id_str(*id)])?;
                 crate::search::index_body(tx, *id, text)?;
             }
             for (id, (_, _, links)) in &bodies {
                 for target in links {
                     if *target != id.to_string() {
-                        tx.execute(
-                            "INSERT OR IGNORE INTO page_links (workspace_id, source_id, target_id) SELECT ?, ?, id FROM pages WHERE id = ? AND workspace_id = ?",
-                            params![id_str(ws), id_str(*id), target, id_str(ws)],
-                        )?;
+                        // Cached: preparing it for each of a large vault's links took seconds.
+                        tx.prepare_cached("INSERT OR IGNORE INTO page_links (workspace_id, source_id, target_id) SELECT ?, ?, id FROM pages WHERE id = ? AND workspace_id = ?")?.execute(params![id_str(ws), id_str(*id), target, id_str(ws)])?;
                     }
                 }
             }
-            Ok(())
+            Ok(changes)
         })
         .await?;
+    // Changed files into their bodies, and sub-page blocks after the tree: each page's
+    // changes in order, all pages at once.
+    let mut changes: HashMap<Id, Vec<crate::docs::Edit>> = HashMap::new();
+    // Sub-page blocks to add, by parent: added together, after the page's other changes.
+    let mut adds: HashMap<Id, Vec<Id>> = HashMap::new();
     for (id, merged) in edits {
-        apply(st, id, merged).await?;
+        changes.entry(id).or_default().push(Box::new(move |blocks, txn| apply(blocks, txn, merged)));
     }
-    // Sub-page blocks follow the tree.
     for (id, from, to) in parent_changes {
         if let Some(from) = from
             && Some(from) != to
         {
-            crate::docs::remove_subpage_block(st, from, id).await?;
+            changes.entry(from).or_default().push(Box::new(move |blocks, txn| crate::docs::remove_subpage(blocks, txn, id)));
         }
         if let Some(to) = to {
-            crate::docs::add_subpage_block(st, to, id).await?;
+            adds.entry(to).or_default().push(id);
         }
     }
-    for id in &gone {
-        if let Some(parent) = rows.get(id).and_then(|r| r.parent) {
-            crate::docs::remove_subpage_block(st, parent, *id).await?;
+    for id in gone.iter().copied() {
+        if let Some(parent) = rows.get(&id).and_then(|r| r.parent) {
+            changes.entry(parent).or_default().push(Box::new(move |blocks, txn| crate::docs::remove_subpage(blocks, txn, id)));
         }
+    }
+    for (parent, children) in adds {
+        changes.entry(parent).or_default().push(Box::new(move |blocks, txn| crate::docs::insert_subpages(blocks, txn, &children, false)));
+    }
+    let changes: Vec<(Id, crate::docs::Edit)> = changes
+        .into_iter()
+        .map(|(id, edits)| {
+            let all: crate::docs::Edit = Box::new(move |blocks, txn| {
+                for edit in edits {
+                    edit(blocks, txn);
+                }
+            });
+            (id, all)
+        })
+        .collect();
+    st.docs.edit_many(st, changes).await?;
+    for id in &gone {
         if let Some(m) = s.pages.get_mut(id) {
             m.has_file = false;
             m.trashed = true;
@@ -543,32 +628,48 @@ async fn pages(st: &AppState, vault: &Vault, s: &mut Synced, now: &HashMap<Strin
         meta.has_file = p.has_file;
         meta.trashed = false;
     }
+    // Each page as its file now reads, in its sidecar: the states read in one go, then
+    // decoded, rendered and saved on every core.
     let ctx = Context::load(st, vault, s).await?;
-    let refs = ctx.refs();
-    for p in &planned {
-        let blocks = page_blocks(st, p.id).await;
-        let file = layout::file_of(&p.base, p.inside);
-        let rendered = hash(render_page(&ctx, &refs, &blocks, &file).as_bytes());
-        let row = ctx.rows.get(&p.id);
-        let meta = s.pages.entry(p.id).or_default();
-        *meta = PageMeta {
-            id: p.id,
-            title: row.map_or_else(|| p.title.clone(), |r| r.title.clone()),
-            icon: row.and_then(|r| r.icon.clone()),
-            position: row.map(|r| r.position.clone()).unwrap_or_default(),
-            parent: None,
-            base: p.base.clone(),
-            has_file: p.has_file,
-            inside: p.inside,
-            trashed: false,
-            daily_root: row.is_some_and(|r| r.daily_root),
-            daily_date: row.and_then(|r| r.daily_date),
-            file_hash: p.file_hash.clone(),
-            rendered_hash: rendered,
-            blocks: blocks.iter().map(SavedBlock::from).collect(),
-        };
-        let seen = save_json(&vault.root, &layout::page_meta_path(p.id), meta)?;
-        s.seen.insert(layout::page_meta_path(p.id), seen);
+    let mut states = st.docs.read_states(st, planned.iter().map(|p| p.id).collect()).await?;
+    let jobs: Vec<(Planned, Option<Vec<u8>>)> = planned.into_iter().map(|p| { let state = states.remove(&p.id).flatten(); (p, state) }).collect();
+    let root = vault.root.clone();
+    let saved: Vec<(PageMeta, std::io::Result<Seen>)> = tokio::task::spawn_blocking(move || {
+        use rayon::prelude::*;
+        let refs = ctx.refs();
+        jobs.into_par_iter()
+            .map(|(p, state)| {
+                let doc = crate::docs::doc_from_state(state.as_deref());
+                let blocks = BlockDoc::new(&doc).read(&doc.transact()).blocks;
+                let file = layout::file_of(&p.base, p.inside);
+                let rendered = hash(render_page(&ctx, &refs, &blocks, &file).as_bytes());
+                let row = ctx.rows.get(&p.id);
+                let meta = PageMeta {
+                    id: p.id,
+                    title: row.map_or(p.title, |r| r.title.clone()),
+                    icon: row.and_then(|r| r.icon.clone()),
+                    position: row.map(|r| r.position.clone()).unwrap_or_default(),
+                    parent: None,
+                    base: p.base,
+                    has_file: p.has_file,
+                    inside: p.inside,
+                    trashed: false,
+                    daily_root: row.is_some_and(|r| r.daily_root),
+                    daily_date: row.and_then(|r| r.daily_date),
+                    file_hash: p.file_hash,
+                    rendered_hash: rendered,
+                    blocks: blocks.iter().map(SavedBlock::from).collect(),
+                };
+                let seen = save_json(&root, &layout::page_meta_path(p.id), &meta).map_err(std::io::Error::other);
+                (meta, seen)
+            })
+            .collect()
+    })
+    .await?;
+    let wrote = !saved.is_empty();
+    for (meta, seen) in saved {
+        s.seen.insert(layout::page_meta_path(meta.id), seen?);
+        s.pages.insert(meta.id, meta);
     }
     for id in &gone {
         if let Some(m) = s.pages.get(id) {
@@ -576,7 +677,7 @@ async fn pages(st: &AppState, vault: &Vault, s: &mut Synced, now: &HashMap<Strin
             s.seen.insert(layout::page_meta_path(*id), seen);
         }
     }
-    if !planned.is_empty() || !gone.is_empty() || first {
+    if wrote || !gone.is_empty() || first {
         notify(st, vault, [Topic::Pages { workspace: ws }, Topic::Links { workspace: ws }]);
     }
     Ok(())

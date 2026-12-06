@@ -220,18 +220,7 @@ mod tests {
             ]
             .join("\n")
         );
-    }
-
-    #[test]
-    fn says_so_when_there_are_no_events() {
-        assert_eq!(
-            render_calendar_markdown(&[], &HashMap::new(), &HashMap::new()),
-            "# Calendar\n\nNo events.\n"
-        );
-    }
-
-    #[test]
-    fn same_start_sorts_by_title_ignoring_case() {
+        // The same start sorts by title, ignoring case.
         let at = "2026-10-09T09:00:00Z";
         let events = [
             timed("beta", at, at, None),

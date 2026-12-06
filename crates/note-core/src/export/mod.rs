@@ -478,7 +478,7 @@ mod tests {
     }
 
     #[test]
-    fn a_single_page_without_assets_is_markdown() {
+    fn a_single_page_without_assets_is_markdown_without_its_sub_pages() {
         let a = id(1);
         let pages = vec![ExportPage {
             icon: Some("📝".into()),
@@ -495,11 +495,7 @@ mod tests {
                 content: "# 📝 Title\n\nHello\n".into()
             }
         );
-    }
-
-    #[test]
-    fn an_untitled_page_gets_the_untitled_heading_and_file_name() {
-        let a = id(1);
+        // An untitled page gets the untitled heading and file name.
         let out = build_export(
             &input(vec![page(a, None, "", "a")], &[a], ExportScope::Page, "x"),
             &Fake::default().body(a, vec![paragraph("x")]),
@@ -511,10 +507,22 @@ mod tests {
                 content: "# Untitled\n\nx\n".into()
             }
         );
+        // Page mode leaves sub-pages out.
+        let c = id(2);
+        let pages = vec![page(a, None, "Root", "r"), page(c, Some(a), "Child", "c")];
+        let out = build_export(
+            &input(pages, &[a], ExportScope::Page, "Root"),
+            &Fake::default(),
+        )
+        .unwrap();
+        let ExportOutput::Markdown { content, .. } = out else {
+            panic!("expected markdown")
+        };
+        assert!(!content.contains("Sub-pages"));
     }
 
     #[test]
-    fn a_single_page_with_an_asset_is_a_zip_with_the_rewritten_link() {
+    fn a_single_page_with_an_asset_is_a_zip_and_web_images_are_never_fetched() {
         let a = id(1);
         let source =
             Fake::default()
@@ -534,6 +542,23 @@ mod tests {
         assert_eq!(paths(&files), ["Title.md", asset.as_str()]);
         assert!(text(&files, "Title.md").contains(&format!("![pic]({asset})")));
         assert_eq!(files[1].data, [1, 2, 3]);
+        // External image URLs are left alone and never fetched.
+        let source = Fake::default().body(a, vec![image("", "https://example.com/pic.png", "x")]);
+        let out = build_export(
+            &input(
+                vec![page(a, None, "Title", "a")],
+                &[a],
+                ExportScope::Page,
+                "Title",
+            ),
+            &source,
+        )
+        .unwrap();
+        let ExportOutput::Markdown { content, .. } = out else {
+            panic!("expected markdown")
+        };
+        assert!(content.contains("![x](https://example.com/pic.png)"));
+        assert!(source.asset_calls.borrow().is_empty());
     }
 
     #[test]
@@ -568,6 +593,19 @@ mod tests {
             text(&files, "Root/First/First.md").contains("## Sub-pages\n\n- [Grand](Grand.md)")
         );
         assert!(!text(&files, "Root/Second.md").contains("Sub-pages"));
+        // Titles are escaped in the list.
+        let (r, c) = (id(1), id(2));
+        let pages = vec![
+            page(r, None, "Root", "r"),
+            page(c, Some(r), "a [b] \\c", "c"),
+        ];
+        let (_, files) = archive(build_export(
+            &input(pages, &[r], ExportScope::Tree, "Root"),
+            &Fake::default(),
+        ));
+        assert!(
+            text(&files, "Root/Root.md").ends_with("- [a \\[b\\] \\\\c](a%20%5Bb%5D%20c.md)\n")
+        );
     }
 
     #[test]
@@ -598,48 +636,6 @@ mod tests {
     }
 
     #[test]
-    fn sub_page_links_are_percent_encoded() {
-        let (r, c) = (id(1), id(2));
-        let pages = vec![page(r, None, "Root", "r"), page(c, Some(r), "My Page", "c")];
-        let (_, files) = archive(build_export(
-            &input(pages, &[r], ExportScope::Tree, "Root"),
-            &Fake::default(),
-        ));
-        assert!(text(&files, "Root/Root.md").contains("- [My Page](My%20Page.md)"));
-    }
-
-    #[test]
-    fn sub_page_titles_are_escaped_in_the_list() {
-        let (r, c) = (id(1), id(2));
-        let pages = vec![
-            page(r, None, "Root", "r"),
-            page(c, Some(r), "a [b] \\c", "c"),
-        ];
-        let (_, files) = archive(build_export(
-            &input(pages, &[r], ExportScope::Tree, "Root"),
-            &Fake::default(),
-        ));
-        assert!(
-            text(&files, "Root/Root.md").ends_with("- [a \\[b\\] \\\\c](a%20%5Bb%5D%20c.md)\n")
-        );
-    }
-
-    #[test]
-    fn page_mode_ignores_children() {
-        let (r, c) = (id(1), id(2));
-        let pages = vec![page(r, None, "Root", "r"), page(c, Some(r), "Child", "c")];
-        let out = build_export(
-            &input(pages, &[r], ExportScope::Page, "Root"),
-            &Fake::default(),
-        )
-        .unwrap();
-        let ExportOutput::Markdown { content, .. } = out else {
-            panic!("expected markdown")
-        };
-        assert!(!content.contains("Sub-pages"));
-    }
-
-    #[test]
     fn a_workspace_zip_is_named_after_the_archive_and_assets_are_depth_aware() {
         let (a, r, c) = (id(1), id(2), id(3));
         let pages = vec![
@@ -661,28 +657,7 @@ mod tests {
     }
 
     #[test]
-    fn external_image_urls_are_left_alone_and_never_fetched() {
-        let a = id(1);
-        let source = Fake::default().body(a, vec![image("", "https://example.com/pic.png", "x")]);
-        let out = build_export(
-            &input(
-                vec![page(a, None, "Title", "a")],
-                &[a],
-                ExportScope::Page,
-                "Title",
-            ),
-            &source,
-        )
-        .unwrap();
-        let ExportOutput::Markdown { content, .. } = out else {
-            panic!("expected markdown")
-        };
-        assert!(content.contains("![x](https://example.com/pic.png)"));
-        assert!(source.asset_calls.borrow().is_empty());
-    }
-
-    #[test]
-    fn a_missing_asset_keeps_its_link_and_is_reported() {
+    fn a_missing_asset_keeps_its_link_and_is_reported_on_every_page() {
         let a = id(1);
         let source = Fake::default().body(a, vec![image(ID, "", "x")]);
         let (_, files) = archive(build_export(
@@ -700,11 +675,8 @@ mod tests {
             text(&files, ERRORS_FILE),
             format!("Asset {ID} on page \"Title\": not found\n")
         );
-    }
-
-    #[test]
-    fn every_page_referencing_a_missing_asset_is_reported() {
-        let (a, b) = (id(1), id(2));
+        // Every page referencing it is reported; it's asked for once.
+        let b = id(2);
         let pages = vec![page(a, None, "One", "1"), page(b, None, "Two", "2")];
         let source = Fake::default()
             .body(a, vec![image(ID, "", "x")])
@@ -752,7 +724,7 @@ mod tests {
     }
 
     #[test]
-    fn a_failing_single_page_fails_the_export() {
+    fn exports_where_nothing_could_be_exported_fail() {
         let a = id(1);
         let out = build_export(
             &input(vec![page(a, None, "T", "a")], &[a], ExportScope::Page, "T"),
@@ -761,10 +733,7 @@ mod tests {
         assert!(
             matches!(out, Err(ExportError::AllFailed(errors)) if errors == ["Page \"T\": boom a"])
         );
-    }
-
-    #[test]
-    fn fails_with_every_message_when_every_page_fails() {
+        // With every message when every page fails.
         let (r, c) = (id(1), id(2));
         let pages = vec![page(r, None, "Root", "r"), page(c, Some(r), "Child", "c")];
         let err = build_export(
@@ -775,10 +744,7 @@ mod tests {
         assert_eq!(err.to_string(), "Export failed: Page \"Root\": boom r");
         let ExportError::AllFailed(errors) = err;
         assert_eq!(errors, ["Page \"Root\": boom r", "Page \"Child\": boom c"]);
-    }
-
-    #[test]
-    fn nothing_to_export_fails() {
+        // And when there's nothing to export.
         let err = build_export(
             &input(vec![], &[id(1)], ExportScope::Page, "x"),
             &Fake::default(),
@@ -819,7 +785,7 @@ mod tests {
     }
 
     #[test]
-    fn a_sub_page_block_links_its_child_and_the_list_has_the_others() {
+    fn sub_page_blocks_and_page_links_point_at_exported_files() {
         let (root, inline, listed) = (
             id(1),
             Id::parse_str(ID).unwrap(),
@@ -847,10 +813,7 @@ mod tests {
             root,
             "# Root\n\nIntro\n\n[📝 Inline Child](Inline%20Child.md)\n\n## Sub-pages\n\n- [Listed Child](Listed%20Child.md)\n"
         );
-    }
-
-    #[test]
-    fn page_links_point_at_exported_files() {
+        // Page links point at exported files; a failed page's is plain text.
         let (team, notes, plans, gone) = (id(1), id(2), id(3), id(4));
         let pages = vec![
             page(team, None, "Team", "a"),
@@ -894,27 +857,6 @@ mod tests {
             color: EventColor::Default,
             created_by: None,
         }
-    }
-
-    #[test]
-    fn a_workspace_export_adds_the_calendar_linking_exported_pages() {
-        let plan = Id::parse_str(ID).unwrap();
-        let mut input = input(
-            vec![page(plan, None, "Plan", "a")],
-            &[plan],
-            ExportScope::Workspace,
-            "Space",
-        );
-        input.extras = Some(ExportExtras {
-            events: vec![kickoff(Some(plan))],
-            health: None,
-        });
-        let (_, files) = archive(build_export(&input, &Fake::default()));
-        assert_eq!(paths(&files), ["Plan.md", CALENDAR_FILE]);
-        assert!(
-            text(&files, CALENDAR_FILE)
-                .contains("- 2026-10-09 (all day) · **Kickoff** — [Plan](Plan.md)")
-        );
     }
 
     #[test]

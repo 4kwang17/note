@@ -106,6 +106,10 @@ fn text_files_are_edited_and_saved_as_they_were() {
     std::fs::write(&notes, "# Plans\n\nSome **bold** words.\n").unwrap();
     let locked = docs.join("locked.txt");
     std::fs::write(&locked, "do not touch\n").unwrap();
+    let empty_md = docs.join("scratch.md");
+    std::fs::write(&empty_md, "").unwrap();
+    let script = docs.join("app.ts");
+    std::fs::write(&script, "function greet(name: string) {\n  const msg = \"hi \" + name;\n  return msg;\n}\n").unwrap();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -173,7 +177,7 @@ fn text_files_are_edited_and_saved_as_they_were() {
     h.get_by_label("Reload").click();
     wait(&mut h, "the file read again", |st| text(st).is_some_and(|t| t.text == "changed again\n" && !t.dirty() && !t.changed_on_disk));
 
-    // Markdown: a page until Edit; Preview shows the edited text.
+    // Markdown: a page until Edit; Split shows live preview beside the source; Preview shows the edit.
     pick(&mut h, &notes);
     assert!(h.query_by_label_contains("words.").is_some() && h.query_by_label("File text").is_none(), "as a page");
     h.get_by_label("Edit").click();
@@ -185,12 +189,76 @@ fn text_files_are_edited_and_saved_as_they_were() {
     h.key_press(Key::End);
     type_text(&mut h, " More here.");
     shot(&mut h, "edit-04-markdown-source");
+    h.get_by_label("Split").click();
+    h.run_steps(3);
+    assert!(text(&h.state().state).is_some_and(|t| t.split));
+    assert!(h.query_by_label_contains("More here.").is_some(), "live split preview shows the edit");
+    shot(&mut h, "edit-06-markdown-split");
     h.get_by_label("Preview").click();
     h.run_steps(3);
     assert!(h.query_by_label_contains("More here.").is_some(), "the page view shows the edit");
     h.get_by_label("Save").click();
     h.run_steps(3);
     assert_eq!(std::fs::read_to_string(&notes).unwrap(), "# Plans\n\nSome **bold** words. More here.\n");
+
+    // Empty Markdown opens straight into the editor, ready to type and save.
+    pick(&mut h, &empty_md);
+    assert!(text(&h.state().state).is_some_and(|t| t.editing && t.text.is_empty()));
+    to_start(&mut h);
+    type_text(&mut h, "# Scratch");
+    save(&mut h);
+    assert_eq!(std::fs::read_to_string(&empty_md).unwrap(), "# Scratch");
+
+    // Code-editor features on TypeScript: auto-indent Enter, multi-line Tab/⇧Tab, ⌘/ comments,
+    // ⌥↓ moving lines, ⌘Z undo, and ⌘F / Replace.
+    pick(&mut h, &script);
+    to_start(&mut h);
+    h.key_press(Key::End);
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    type_text(&mut h, "const a = 1;");
+    assert!(text(&h.state().state).is_some_and(|t| t.text.contains("{\n  const a = 1;\n")), "Enter auto-indents after {{");
+    // ⌘/ toggles line comment on the current line, and ⌘Z undoes it.
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Slash);
+    h.run_steps(2);
+    assert!(text(&h.state().state).is_some_and(|t| t.text.contains("  // const a = 1;\n")));
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run_steps(2);
+    assert!(text(&h.state().state).is_some_and(|t| t.text.contains("  const a = 1;\n") && !t.text.contains("// const a")));
+    // Select two lines and indent / outdent with Tab and ⇧Tab without deleting them.
+    h.key_press(Key::Home);
+    h.key_press_modifiers(Modifiers::SHIFT, Key::ArrowDown);
+    h.key_press_modifiers(Modifiers::SHIFT, Key::End);
+    h.run_steps(2);
+    h.key_press(Key::Tab);
+    h.run_steps(2);
+    assert!(text(&h.state().state).is_some_and(|t| t.text.contains("    const a = 1;\n    const msg =")));
+    h.key_press_modifiers(Modifiers::SHIFT, Key::Tab);
+    h.run_steps(2);
+    assert!(text(&h.state().state).is_some_and(|t| t.text.contains("  const a = 1;\n  const msg =")));
+    // ⌥↓ moves the selected lines down past `return msg;`.
+    h.key_press_modifiers(Modifiers::ALT, Key::ArrowDown);
+    h.run_steps(2);
+    assert!(text(&h.state().state).is_some_and(|t| t.text.contains("{\n  return msg;\n  const a = 1;")));
+    // ⌘F / Find & Replace highlights matches and replaces them.
+    h.key_press_modifiers(Modifiers::COMMAND | Modifiers::ALT, Key::F);
+    h.run_steps(2);
+    assert!(text(&h.state().state).is_some_and(|t| t.find.open && t.find.replace_open));
+    type_text(&mut h, "msg");
+    assert!(text(&h.state().state).is_some_and(|t| t.find.matches.len() == 2));
+    assert!(h.query_by_label("1 of 2").is_some());
+    shot(&mut h, "edit-07-find-replace");
+    h.get_by_label("Replace with").click();
+    h.run_steps(2);
+    type_text(&mut h, "greeting");
+    h.get_by_label("Replace all").click();
+    h.run_steps(2);
+    assert!(text(&h.state().state).is_some_and(|t| t.text.contains("return greeting;") && !t.text.contains("msg")));
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+    assert!(text(&h.state().state).is_some_and(|t| !t.find.open));
+    save(&mut h);
+    assert!(std::fs::read_to_string(&script).unwrap().contains("return greeting;"));
 
     // A read-only file: shown, not changed.
     #[cfg(unix)]

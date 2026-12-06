@@ -228,10 +228,8 @@ fn single_files_of_every_kind() {
     let plan = planned(&[file("a.md", "# A\n\n[[b]]\n"), file("b.md", "# B\n")]);
     assert_eq!(titles(&plan), vec!["A", "B"]);
     assert_eq!(page_links(&plan.pages[0].blocks), vec![r(1)]);
-}
 
-#[test]
-fn inline_images_become_files() {
+    // Inline images become files.
     let plan = planned(&[file("p.md", "![dot](data:image/png;base64,iVBORw0KGgo=)\n")]);
     assert_eq!(plan.inline_files.len(), 1);
     assert_eq!(plan.pages[0].blocks[0].props.asset, "import-asset:inline/image-1.png");

@@ -1222,17 +1222,7 @@ END:VCALENDAR
     }
 
     #[test]
-    fn all_day_without_end_is_one_day() {
-        let import = parse("BEGIN:VEVENT\nDTSTART;VALUE=DATE:20241015\nSUMMARY:Day\nEND:VEVENT");
-        let e = &import.events[0];
-        assert_eq!((e.start_date, e.end_date), (Some(date(2024, 10, 15)), Some(date(2024, 10, 15))));
-        // A bare 8-digit value is a date even without VALUE=DATE.
-        let import = parse("BEGIN:VEVENT\nDTSTART:20241015\nDTEND:20241017\nSUMMARY:Two\nEND:VEVENT");
-        assert_eq!(import.events[0].end_date, Some(date(2024, 10, 16)));
-    }
-
-    #[test]
-    fn outlook_windows_zones() {
+    fn outlook_vtimezone_and_mozilla_zone_names() {
         let import = parse(
             "BEGIN:VTIMEZONE
 TZID:Korea Standard Time
@@ -1260,10 +1250,8 @@ END:VEVENT",
         assert!(import.warnings.is_empty(), "{:?}", import.warnings);
         assert_eq!(starts(&import), [utc(2024, 1, 15, 8, 0), utc(2024, 10, 15, 0, 0), utc(2024, 10, 15, 16, 0)]);
         assert_eq!(import.events[2].ends_at, Some(utc(2024, 10, 15, 17, 0)));
-    }
 
-    #[test]
-    fn vtimezone_location_and_mozilla_paths() {
+        // A VTIMEZONE's X-LIC-LOCATION, and Mozilla's zone paths.
         let import = parse(
             "BEGIN:VTIMEZONE
 TZID:My Zone
@@ -1285,7 +1273,7 @@ END:VEVENT",
     }
 
     #[test]
-    fn floating_times_use_the_zone() {
+    fn floating_times_and_unknown_zones_use_the_zone() {
         let body = cal("BEGIN:VEVENT\nDTSTART:20241015T090000\nDTEND:20241015T100000\nSUMMARY:Local\nEND:VEVENT");
         let import = parse_ics(&body, None, now());
         assert_eq!(starts(&import), [utc(2024, 10, 15, 9, 0)]);
@@ -1293,10 +1281,8 @@ END:VEVENT",
         assert_eq!(starts(&import), [utc(2024, 10, 15, 0, 0)]);
         assert_eq!(import.events[0].ends_at, Some(utc(2024, 10, 15, 1, 0)));
         assert!(import.warnings.is_empty());
-    }
 
-    #[test]
-    fn unknown_zone_warns_once() {
+        // So do unknown zones, with one warning.
         let body = cal(
             "BEGIN:VEVENT\nDTSTART;TZID=Mars/Olympus:20241015T090000\nSUMMARY:A\nEND:VEVENT
 BEGIN:VEVENT\nDTSTART;TZID=Mars/Olympus:20241016T090000\nSUMMARY:B\nEND:VEVENT",
@@ -1309,7 +1295,7 @@ BEGIN:VEVENT\nDTSTART;TZID=Mars/Olympus:20241016T090000\nSUMMARY:B\nEND:VEVENT",
     }
 
     #[test]
-    fn durations() {
+    fn durations_and_missing_ends() {
         let import = parse(
             "BEGIN:VEVENT\nDTSTART:20241015T090000Z\nDURATION:PT1H30M\nSUMMARY:A\nEND:VEVENT
 BEGIN:VEVENT\nDTSTART:20241016T090000Z\nDURATION:P1W\nSUMMARY:B\nEND:VEVENT
@@ -1336,6 +1322,14 @@ BEGIN:VEVENT\nDTSTART:20241021T090000Z\nDTEND:20241021T080000Z\nSUMMARY:G\nEND:V
         assert_eq!(parse_duration("P"), None);
         assert_eq!(parse_duration("PT1D"), None);
         assert_eq!(parse_duration("P99999999999999999999D"), None);
+
+        // An all-day event without an end is one day.
+        let import = parse("BEGIN:VEVENT\nDTSTART;VALUE=DATE:20241015\nSUMMARY:Day\nEND:VEVENT");
+        let e = &import.events[0];
+        assert_eq!((e.start_date, e.end_date), (Some(date(2024, 10, 15)), Some(date(2024, 10, 15))));
+        // A bare 8-digit value is a date even without VALUE=DATE.
+        let import = parse("BEGIN:VEVENT\nDTSTART:20241015\nDTEND:20241017\nSUMMARY:Two\nEND:VEVENT");
+        assert_eq!(import.events[0].end_date, Some(date(2024, 10, 16)));
     }
 
     #[test]
@@ -1356,7 +1350,7 @@ BEGIN:VEVENT\nDTSTART:20241021T090000Z\nDTEND:20241021T080000Z\nSUMMARY:G\nEND:V
     }
 
     #[test]
-    fn titles_are_cleaned() {
+    fn titles_are_cleaned_and_sorted_and_bad_events_skipped() {
         let long = "x".repeat(250);
         let import = parse(&format!(
             "BEGIN:VEVENT\nDTSTART:20241015T090000Z\nSUMMARY:   \nEND:VEVENT\nBEGIN:VEVENT\nDTSTART:20241016T090000Z\nEND:VEVENT\nBEGIN:VEVENT\nDTSTART:20241017T090000Z\nSUMMARY:{long}\nEND:VEVENT"
@@ -1364,10 +1358,17 @@ BEGIN:VEVENT\nDTSTART:20241021T090000Z\nDTEND:20241021T080000Z\nSUMMARY:G\nEND:V
         assert_eq!(import.events[0].title, UNTITLED);
         assert_eq!(import.events[1].title, UNTITLED);
         assert_eq!(import.events[2].title.chars().count(), 200);
-    }
 
-    #[test]
-    fn cancelled_and_unreadable_events_are_skipped() {
+        // Events at the same start sort by title.
+        let import = parse(
+            "BEGIN:VEVENT\nDTSTART:20241016T090000Z\nSUMMARY:B\nEND:VEVENT
+BEGIN:VEVENT\nDTSTART:20241016T090000Z\nSUMMARY:A\nEND:VEVENT
+BEGIN:VEVENT\nDTSTART:20241015T090000Z\nSUMMARY:C\nEND:VEVENT",
+        );
+        let titles: Vec<&str> = import.events.iter().map(|e| e.title.as_str()).collect();
+        assert_eq!(titles, ["C", "A", "B"]);
+
+        // Cancelled and unreadable events are skipped.
         let import = parse(
             "BEGIN:VEVENT\nDTSTART:20241015T090000Z\nSTATUS:CANCELLED\nSUMMARY:Gone\nEND:VEVENT
 BEGIN:VEVENT\nDTSTART:2024-13-45\nSUMMARY:Broken\nEND:VEVENT
@@ -1383,23 +1384,20 @@ BEGIN:VEVENT\nDTSTART:20241016T090000Z\nSUMMARY:Kept\nEND:VEVENT",
     }
 
     #[test]
-    fn weekly_byday_with_count() {
+    fn weekly_byday_with_count_and_interval() {
         let import = parse("BEGIN:VEVENT\nDTSTART:20241014T090000Z\nDTEND:20241014T100000Z\nRRULE:FREQ=WEEKLY;BYDAY=MO,WE,FR;COUNT=5\nSUMMARY:Gym\nEND:VEVENT");
         assert!(import.warnings.is_empty(), "{:?}", import.warnings);
         let days: Vec<u32> = starts(&import).iter().map(|t| t.day()).collect();
         assert_eq!(days, [14, 16, 18, 21, 23]);
         assert!(import.events.iter().all(|e| e.ends_at.unwrap() - e.starts_at.unwrap() == TimeDelta::hours(1)));
-    }
 
-    #[test]
-    fn weekly_interval_uses_week_start() {
         // Every other week on Sunday and Tuesday, weeks starting on Sunday (Google's style).
         let import = parse("BEGIN:VEVENT\nDTSTART;VALUE=DATE:20241013\nRRULE:FREQ=WEEKLY;INTERVAL=2;WKST=SU;BYDAY=SU,TU;COUNT=4\nSUMMARY:Biweekly\nEND:VEVENT");
         assert_eq!(dates(&import), [date(2024, 10, 13), date(2024, 10, 15), date(2024, 10, 27), date(2024, 10, 29)]);
     }
 
     #[test]
-    fn monthly_last_friday_and_month_days() {
+    fn monthly_and_yearly_rules() {
         let import = parse("BEGIN:VEVENT\nDTSTART:20241025T090000Z\nRRULE:FREQ=MONTHLY;BYDAY=-1FR;COUNT=4\nSUMMARY:Review\nEND:VEVENT");
         assert_eq!(starts(&import), [utc(2024, 10, 25, 9, 0), utc(2024, 11, 29, 9, 0), utc(2024, 12, 27, 9, 0), utc(2025, 1, 31, 9, 0)]);
 
@@ -1409,10 +1407,7 @@ BEGIN:VEVENT\nDTSTART:20241016T090000Z\nSUMMARY:Kept\nEND:VEVENT",
         // Day 31 skips shorter months.
         let import = parse("BEGIN:VEVENT\nDTSTART;VALUE=DATE:20241031\nRRULE:FREQ=MONTHLY;COUNT=3\nSUMMARY:31st\nEND:VEVENT");
         assert_eq!(dates(&import), [date(2024, 10, 31), date(2024, 12, 31), date(2025, 1, 31)]);
-    }
 
-    #[test]
-    fn yearly_rules() {
         let later = utc(2026, 1, 1, 0, 0);
         let import = parse_ics(&cal("BEGIN:VEVENT\nDTSTART;VALUE=DATE:20241128\nRRULE:FREQ=YEARLY;BYMONTH=11;BYDAY=4TH;COUNT=3\nSUMMARY:Thanksgiving\nEND:VEVENT"), None, later);
         assert!(import.warnings.is_empty(), "{:?}", import.warnings);
@@ -1422,7 +1417,7 @@ BEGIN:VEVENT\nDTSTART:20241016T090000Z\nSUMMARY:Kept\nEND:VEVENT",
     }
 
     #[test]
-    fn daily_until_and_exdates() {
+    fn daily_until_exdates_and_rdates() {
         let import = parse(
             "BEGIN:VEVENT
 DTSTART:20241001T090000Z
@@ -1440,10 +1435,13 @@ END:VEVENT",
 
         let import = parse("BEGIN:VEVENT\nDTSTART;VALUE=DATE:20241001\nRRULE:FREQ=DAILY;INTERVAL=2;UNTIL=20241007\nSUMMARY:Every other day\nEND:VEVENT");
         assert_eq!(dates(&import), [date(2024, 10, 1), date(2024, 10, 3), date(2024, 10, 5), date(2024, 10, 7)]);
+
+        let import = parse("BEGIN:VEVENT\nDTSTART:20241001T090000Z\nRDATE:20241003T120000Z,20241005T090000Z\nSUMMARY:Extra\nEND:VEVENT");
+        assert_eq!(starts(&import), [utc(2024, 10, 1, 9, 0), utc(2024, 10, 3, 12, 0), utc(2024, 10, 5, 9, 0)]);
     }
 
     #[test]
-    fn dst_keeps_wall_clock_time() {
+    fn dst_keeps_wall_clock_time_through_gaps_and_overlaps() {
         let import = parse(
             "BEGIN:VEVENT
 DTSTART;TZID=America/New_York:20250302T090000
@@ -1454,10 +1452,8 @@ END:VEVENT",
         );
         assert_eq!(starts(&import), [utc(2025, 3, 2, 14, 0), utc(2025, 3, 9, 13, 0), utc(2025, 3, 16, 13, 0)]);
         assert_eq!(import.events[1].ends_at, Some(utc(2025, 3, 9, 14, 0)));
-    }
 
-    #[test]
-    fn dst_gap_and_overlap() {
+        // Times in the gap move forward; times in the overlap take the first.
         let ny = Tz::America__New_York;
         let gap = NaiveDate::from_ymd_opt(2025, 3, 9).unwrap().and_hms_opt(2, 30, 0).unwrap();
         assert_eq!(resolve(gap, ny), Some(utc(2025, 3, 9, 7, 30))); // 03:30 EDT
@@ -1500,16 +1496,14 @@ END:VEVENT",
                 (utc(2024, 11, 4, 1, 0), "Weekly sync"),
             ]
         );
-    }
 
-    #[test]
-    fn override_without_master_is_kept() {
+        // An override without its master is kept.
         let import = parse("BEGIN:VEVENT\nUID:lonely\nRECURRENCE-ID:20241021T010000Z\nDTSTART:20241021T020000Z\nSUMMARY:Invite\nEND:VEVENT");
         assert_eq!(starts(&import), [utc(2024, 10, 21, 2, 0)]);
     }
 
     #[test]
-    fn one_year_window() {
+    fn one_year_window_and_five_hundred_per_series() {
         let import = parse("BEGIN:VEVENT\nDTSTART;VALUE=DATE:20240915\nRRULE:FREQ=WEEKLY\nSUMMARY:Weekly sync\nEND:VEVENT");
         let last = *dates(&import).last().unwrap();
         assert!(last <= date(2025, 10, 1) && last > date(2025, 9, 23), "{last}");
@@ -1525,10 +1519,8 @@ END:VEVENT",
         let import = parse("BEGIN:VEVENT\nDTSTART;VALUE=DATE:20241001\nRRULE:FREQ=MONTHLY;COUNT=6\nSUMMARY:Six\nEND:VEVENT");
         assert_eq!(import.events.len(), 6);
         assert!(import.warnings.is_empty());
-    }
 
-    #[test]
-    fn five_hundred_per_series() {
+        // At most 500 per series.
         let import = parse("BEGIN:VEVENT\nDTSTART:20200101T090000Z\nRRULE:FREQ=DAILY\nSUMMARY:Pills\nEND:VEVENT");
         assert_eq!(import.events.len(), MAX_PER_SERIES);
         assert_eq!(import.events[0].starts_at, Some(utc(2020, 1, 1, 9, 0)));
@@ -1538,44 +1530,32 @@ END:VEVENT",
     }
 
     #[test]
-    fn unsupported_rule_keeps_the_first_occurrence() {
+    fn unsupported_or_never_matching_rules_keep_the_first_occurrence() {
         let import = parse("BEGIN:VEVENT\nDTSTART:20241001T090000Z\nRRULE:FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1\nSUMMARY:Payday\nEND:VEVENT");
         assert_eq!(starts(&import), [utc(2024, 10, 1, 9, 0)]);
         assert_eq!(import.warnings, ["“Payday” repeats in a way that can't be copied, so only its first occurrence was imported."]);
         let import = parse("BEGIN:VEVENT\nDTSTART:20241001T090000Z\nRRULE:FREQ=HOURLY;COUNT=5\nSUMMARY:Ping\nEND:VEVENT");
         assert_eq!(import.events.len(), 1);
         assert_eq!(import.warnings.len(), 1);
+
+        // Rules that rarely match finish.
+        let import = parse("BEGIN:VEVENT\nDTSTART;VALUE=DATE:00010101\nRRULE:FREQ=DAILY;BYMONTH=2;BYMONTHDAY=30\nSUMMARY:Never\nEND:VEVENT");
+        assert_eq!(import.events.len(), 1);
+        let import = parse("BEGIN:VEVENT\nDTSTART;VALUE=DATE:20240229\nRRULE:FREQ=YEARLY\nSUMMARY:Leap day\nEND:VEVENT");
+        assert_eq!(dates(&import), [date(2024, 2, 29)]);
+        assert_eq!(import.warnings, ["“Leap day” repeats beyond what was copied: occurrences up to February 29, 2024 were imported."]);
     }
 
     #[test]
-    fn rdate_adds_occurrences() {
-        let import = parse("BEGIN:VEVENT\nDTSTART:20241001T090000Z\nRDATE:20241003T120000Z,20241005T090000Z\nSUMMARY:Extra\nEND:VEVENT");
-        assert_eq!(starts(&import), [utc(2024, 10, 1, 9, 0), utc(2024, 10, 3, 12, 0), utc(2024, 10, 5, 9, 0)]);
-    }
-
-    #[test]
-    fn output_is_sorted_by_start_then_title() {
-        let import = parse(
-            "BEGIN:VEVENT\nDTSTART:20241016T090000Z\nSUMMARY:B\nEND:VEVENT
-BEGIN:VEVENT\nDTSTART:20241016T090000Z\nSUMMARY:A\nEND:VEVENT
-BEGIN:VEVENT\nDTSTART:20241015T090000Z\nSUMMARY:C\nEND:VEVENT",
-        );
-        let titles: Vec<&str> = import.events.iter().map(|e| e.title.as_str()).collect();
-        assert_eq!(titles, ["C", "A", "B"]);
-    }
-
-    #[test]
-    fn not_a_calendar() {
+    fn not_a_calendar_or_malformed() {
         let import = parse_ics("hello world", None, now());
         assert!(import.events.is_empty());
         assert_eq!(import.warnings, ["This file isn't an iCalendar (.ics) file."]);
         // Events outside a VCALENDAR are ignored.
         let import = parse_ics("BEGIN:VEVENT\nDTSTART:20241015T090000Z\nEND:VEVENT", None, now());
         assert!(import.events.is_empty());
-    }
 
-    #[test]
-    fn malformed_input_does_not_panic() {
+        // Malformed input doesn't panic.
         let samples = [
             "",
             "\u{feff}",
@@ -1591,15 +1571,6 @@ BEGIN:VEVENT\nDTSTART:20241015T090000Z\nSUMMARY:C\nEND:VEVENT",
         for s in samples {
             let _ = parse_ics(s, Some(Tz::Asia__Seoul), now());
         }
-    }
-
-    #[test]
-    fn rules_that_rarely_match_finish() {
-        let import = parse("BEGIN:VEVENT\nDTSTART;VALUE=DATE:00010101\nRRULE:FREQ=DAILY;BYMONTH=2;BYMONTHDAY=30\nSUMMARY:Never\nEND:VEVENT");
-        assert_eq!(import.events.len(), 1);
-        let import = parse("BEGIN:VEVENT\nDTSTART;VALUE=DATE:20240229\nRRULE:FREQ=YEARLY\nSUMMARY:Leap day\nEND:VEVENT");
-        assert_eq!(dates(&import), [date(2024, 2, 29)]);
-        assert_eq!(import.warnings, ["“Leap day” repeats beyond what was copied: occurrences up to February 29, 2024 were imported."]);
     }
 
     #[test]

@@ -40,21 +40,21 @@ pub fn chain(conn: &Connection, page: Id) -> ApiResult<HashMap<Id, AccessNode>> 
     Ok(nodes)
 }
 
-/// The caller's shares among `pages`.
-fn my_shares(conn: &Connection, email: &str, pages: &[Id]) -> ApiResult<HashMap<Id, ShareRole>> {
-    if pages.is_empty() {
-        return Ok(HashMap::new());
+/// The caller's shares among `pages`. All of the caller's shares, kept when among them: a
+/// workspace's pages can be more than SQLite takes as parameters (71,000 notes in a vault).
+fn my_shares(conn: &Connection, email: &str, pages: &HashMap<Id, AccessNode>) -> ApiResult<HashMap<Id, ShareRole>> {
+    let mut stmt = conn.prepare_cached("SELECT page_id, role FROM page_shares WHERE email = ?")?;
+    let mut out = HashMap::new();
+    for row in stmt.query_map([email], |r| {
+        let role: String = r.get(1)?;
+        Ok((db::get_id(r, "page_id")?, ShareRole::parse(&role).unwrap_or(ShareRole::Viewer)))
+    })? {
+        let (page, role) = row?;
+        if pages.contains_key(&page) {
+            out.insert(page, role);
+        }
     }
-    let sql = format!("SELECT page_id, role FROM page_shares WHERE email = ? AND page_id IN ({})", placeholders(pages.len()));
-    let mut stmt = conn.prepare(&sql)?;
-    let values: Vec<String> = std::iter::once(email.to_owned()).chain(pages.iter().map(|p| id_str(*p))).collect();
-    let rows = stmt
-        .query_map(params_from_iter(values), |r| {
-            let role: String = r.get(1)?;
-            Ok((db::get_id(r, "page_id")?, ShareRole::parse(&role).unwrap_or(ShareRole::Viewer)))
-        })?
-        .collect::<Result<_, _>>()?;
-    Ok(rows)
+    Ok(out)
 }
 
 /// Workspaces the user owns.
@@ -70,8 +70,7 @@ pub fn page_access(conn: &Connection, user: Id, email: &str, page: Id) -> ApiRes
     if !nodes.contains_key(&page) {
         return Ok(None);
     }
-    let ids: Vec<Id> = nodes.keys().copied().collect();
-    let shares = my_shares(conn, email, &ids)?;
+    let shares = my_shares(conn, email, &nodes)?;
     let owned = owned_workspaces(conn, user)?;
     Ok(access_of(page, &nodes, &shares, user, &|ws| owned.contains(&ws)))
 }
@@ -99,8 +98,7 @@ pub fn require_full(conn: &Connection, user: Id, email: &str, page: Id) -> ApiRe
 /// The nearest page on `page`'s chain shared with `email` (the page an invitee was given).
 pub fn shared_root_of(conn: &Connection, email: &str, page: Id) -> ApiResult<Option<Id>> {
     let nodes = chain(conn, page)?;
-    let ids: Vec<Id> = nodes.keys().copied().collect();
-    let shared: HashSet<Id> = my_shares(conn, email, &ids)?.into_keys().collect();
+    let shared: HashSet<Id> = my_shares(conn, email, &nodes)?.into_keys().collect();
     Ok(shared_root(page, &nodes, &shared))
 }
 
@@ -148,8 +146,7 @@ pub fn visible_pages(conn: &Connection, user: Id, email: &str, workspace: Id) ->
         .iter()
         .map(|p| (p.id, AccessNode { id: p.id, workspace_id: p.workspace_id, parent_id: p.parent_id, created_by: p.created_by }))
         .collect();
-    let ids: Vec<Id> = nodes.keys().copied().collect();
-    let shares = my_shares(conn, email, &ids)?;
+    let shares = my_shares(conn, email, &nodes)?;
     let owned = owned_workspaces(conn, user)?;
     let access = access_map(&nodes, &shares, user, &|ws| owned.contains(&ws));
     let shared_ids: HashSet<Id> = shares.keys().copied().collect();

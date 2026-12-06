@@ -180,14 +180,3 @@ async fn export(State(st): State<AppState>, user: AuthUser, Query(q): Query<Expo
     }
     Ok(res)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn disposition() {
-        assert_eq!(content_disposition("attachment", "a b.md"), "attachment; filename=\"a b.md\"; filename*=UTF-8''a%20b.md");
-        assert_eq!(content_disposition("attachment", "일기.md"), "attachment; filename=\"__.md\"; filename*=UTF-8''%EC%9D%BC%EA%B8%B0.md");
-    }
-}

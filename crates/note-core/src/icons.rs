@@ -54,10 +54,7 @@ mod tests {
         assert_eq!(symbol_of(Some("ms:home")), Some("home"));
         assert_eq!(symbol_of(Some("🍕")), None);
         assert_eq!(symbol_of(None), None);
-    }
-
-    #[test]
-    fn text_only_places_get_the_emoji_and_nothing_for_a_symbol() {
+        // Text-only places get the emoji, and nothing for a symbol.
         assert_eq!(emoji_of(Some("🍕")), Some("🍕"));
         assert_eq!(emoji_of(Some("ms:home")), None);
         assert_eq!(emoji_of(Some("")), None);
@@ -77,10 +74,7 @@ mod tests {
         assert!(!is_valid_page_icon(&"x".repeat(17)));
         assert!(is_valid_page_icon("👨‍👩‍👧‍👦"));
         assert!(!is_valid_page_icon(&"🍕".repeat(9)));
-    }
-
-    #[test]
-    fn picker_symbol_names_are_storable() {
+        // Every name the picker offers is storable.
         for name in [
             "10k",
             "123",

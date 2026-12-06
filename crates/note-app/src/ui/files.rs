@@ -21,7 +21,8 @@ use crate::app::State;
 use crate::net::Poster;
 use crate::reader::{self, Kind, Loaded, Part, Run, Slide, pdf, sheet};
 use crate::theme::{Palette, bold, font, mono};
-use crate::ui::highlight::Highlight;
+use crate::ui::code_edit::{self, Indent};
+use crate::ui::highlight::{self, Highlight};
 use crate::ui::widgets::{self, TOP_BAR};
 
 /// How often open folders and the file shown are checked for changes.
@@ -122,6 +123,66 @@ impl Pictures {
     }
 }
 
+/// State for the inline Find & Replace bar (⌘F / ⌥⌘F).
+#[derive(Default)]
+pub struct FindBar {
+    pub open: bool,
+    pub replace_open: bool,
+    pub query: String,
+    pub replacement: String,
+    pub case_sensitive: bool,
+    /// Byte ranges of every match in the file's text.
+    pub matches: Vec<(usize, usize)>,
+    /// Index of the active match in `matches`.
+    pub active: usize,
+    pub focus_query: bool,
+    cache_key: (u64, String, bool),
+}
+
+impl FindBar {
+    fn sync(&mut self, text: &str) {
+        let h = text_hash(text);
+        if self.cache_key.0 == h && self.cache_key.1 == self.query && self.cache_key.2 == self.case_sensitive {
+            return;
+        }
+        self.matches = code_edit::find_matches(text, &self.query, self.case_sensitive);
+        if self.matches.is_empty() {
+            self.active = 0;
+        } else {
+            self.active = self.active.min(self.matches.len() - 1);
+        }
+        self.cache_key = (h, self.query.clone(), self.case_sensitive);
+    }
+
+    fn step(&mut self, delta: isize) -> Option<(usize, usize)> {
+        let n = self.matches.len();
+        if n == 0 {
+            return None;
+        }
+        self.active = ((self.active as isize + delta).rem_euclid(n as isize)) as usize;
+        self.matches.get(self.active).copied()
+    }
+}
+
+fn text_hash(text: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::hash::DefaultHasher::new();
+    text.hash(&mut h);
+    h.finish()
+}
+
+/// Extension or filename (for dotfiles and extensionless files like `.bashrc`, `Makefile`).
+fn ext_of(path: &Path) -> String {
+    match path.extension() {
+        Some(e) => e.to_string_lossy().to_lowercase(),
+        None => path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+    }
+}
+
+fn text_editor_id(path: Option<&Path>) -> egui::Id {
+    egui::Id::unique(("file-text", path))
+}
+
 /// A text file shown in the editor (Markdown as a page until edited).
 pub struct TextView {
     /// The text as edited here, with `\n` line breaks.
@@ -130,17 +191,29 @@ pub struct TextView {
     saved: String,
     /// How the file was written (its `text` is left empty).
     format: reader::TextFile,
+    /// File extension or name, for indentation and line-comment rules.
+    ext: String,
+    /// Detected indentation (spaces or tabs).
+    pub indent: Indent,
+    /// Word wrap in the code editor (⌥Z).
+    pub wrap: bool,
     /// Why it can't be edited here, when it can't.
     pub read_only: Option<String>,
     /// Its colours as code, when its kind has them (`highlight.rs`).
     highlight: Option<Highlight>,
-    /// The line numbers shown: how many, and the text.
-    numbers: (usize, String),
     /// The lines of a file too large to edit (then `text` is empty).
     lines: Option<Vec<String>>,
-    /// A Markdown file's page view, shown while not `editing`.
+    /// A Markdown file's page view, shown while not `editing` (or beside the editor in `split`).
     page: Option<(Vec<Part>, Pictures)>,
+    /// Hash of `text` last rendered into `page`.
+    page_hash: u64,
     pub editing: bool,
+    /// Live Markdown preview beside the source editor (when `editing` a Markdown file).
+    pub split: bool,
+    /// Inline Find & Replace bar (⌘F).
+    pub find: FindBar,
+    /// Scroll the primary cursor into view after a programmatic edit or match jump.
+    scroll_to_cursor: bool,
     /// The file changed on disk while this had unsaved changes.
     pub changed_on_disk: bool,
     /// The file's size and time as read or saved.
@@ -161,9 +234,14 @@ impl TextView {
         let page = page.map(|(parts, pictures)| (parts, Pictures::new(pictures)));
         let mut file = file;
         let text = std::mem::take(&mut file.text);
+        let ext = ext_of(path);
+        let indent = Indent::detect(&text, &ext);
         let (text, lines) = if cut || text.len() > MAX_EDIT { (String::new(), Some(text.lines().map(str::to_owned).collect())) } else { (text, None) };
         let highlight = highlight.filter(|_| lines.is_none());
-        TextView { saved: text.clone(), text, format: file, read_only, highlight, numbers: (0, String::new()), lines, page, editing: false, changed_on_disk: false, stamp: stamp(path) }
+        // An empty Markdown file opens straight into the editor so the user can type right away.
+        let editing = page.is_some() && text.is_empty() && read_only.is_none();
+        let page_hash = text_hash(&text);
+        TextView { saved: text.clone(), text, format: file, ext, indent, wrap: false, read_only, highlight, lines, page, page_hash, editing, split: false, find: FindBar::default(), scroll_to_cursor: false, changed_on_disk: false, stamp: stamp(path) }
     }
 
     /// It has changes that aren't saved.
@@ -450,8 +528,7 @@ impl Browser {
                 // Code is coloured here, so a large file opens without a pause.
                 let highlight = match &loaded {
                     Loaded::Text { file, cut: false } | Loaded::Markdown { file, cut: false, .. } if file.text.len() <= MAX_EDIT => {
-                        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                        let extension = path.extension().map_or(name, |e| e.to_string_lossy().to_lowercase());
+                        let extension = ext_of(&path);
                         Highlight::new(&extension, dark).map(|mut h| {
                             h.job(&file.text, &mono(EDITOR_SIZE));
                             h
@@ -465,7 +542,7 @@ impl Browser {
                         return;
                     }
                     let mut shown = Shown::new(loaded, can_open, &path, highlight);
-                    // Read again after a change: a PDF keeps its zoom, Markdown its source view.
+                    // Read again after a change: a PDF keeps its zoom, Markdown its source/split view.
                     if let (View::Shown(old), Shown::Pdf(new)) = (&b.view, &mut shown)
                         && let Shown::Pdf(old) = old.as_ref()
                     {
@@ -475,6 +552,8 @@ impl Browser {
                         && let Shown::Text(old) = old.as_ref()
                     {
                         new.editing = old.editing;
+                        new.split = old.split;
+                        new.wrap = old.wrap;
                     }
                     // Typed into while it was read again: the editor asks instead.
                     if let Some(text) = b.text_mut().filter(|t| t.dirty()) {
@@ -553,11 +632,60 @@ impl Browser {
     }
 }
 
-/// ⌘S saves the text file shown; ↑ and ↓ step through the files in the tree (while a file is
-/// shown and nothing else has the keyboard); ⌃H shows or hides hidden files.
+/// ⌘S saves the text file shown; ⌘F / ⌥⌘F opens Find & Replace; ⌘G / ⇧⌘G steps matches;
+/// ⌥Z toggles word wrap; ⌘E toggles Markdown edit/preview; ↑ and ↓ step through the files
+/// in the tree (while a file is shown and nothing else has the keyboard); ⌃H toggles hidden files.
 pub fn keys(ui: &mut Ui, st: &mut State) {
-    if matches!(st.route, crate::app::Route::File(_)) && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::S)) {
-        save(st);
+    if matches!(st.route, crate::app::Route::File(_)) {
+        if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::S)) {
+            save(st);
+        }
+        let open = st.files.open.clone();
+        let editor_id = text_editor_id(open.as_deref());
+        let (replace_cmd, find_cmd, prev_match, next_match, wrap_cmd, md_toggle, esc_find) = ui.input_mut(|i| {
+            let has_text = st.files.text_mut().is_some_and(|t| t.lines.is_none());
+            let find_open = st.files.text_mut().is_some_and(|t| t.find.open);
+            let has_query = st.files.text_mut().is_some_and(|t| !t.find.query.is_empty());
+            let has_md = st.files.text_mut().is_some_and(|t| t.page.is_some());
+            // Most specific modifiers first (`consume_key` uses `matches_logically`, which ignores extra Shift/Alt).
+            (
+                has_text && (i.consume_key(Modifiers::COMMAND | Modifiers::ALT, Key::F) || (!cfg!(target_os = "macos") && i.consume_key(Modifiers::COMMAND, Key::H))),
+                has_text && i.consume_key(Modifiers::COMMAND, Key::F),
+                has_query && (i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::G) || i.consume_key(Modifiers::SHIFT, Key::F3)),
+                has_query && (i.consume_key(Modifiers::COMMAND, Key::G) || i.consume_key(Modifiers::NONE, Key::F3)),
+                has_text && i.consume_key(Modifiers::ALT, Key::Z),
+                has_md && i.consume_key(Modifiers::COMMAND, Key::E),
+                find_open && i.consume_key(Modifiers::NONE, Key::Escape),
+            )
+        });
+        if find_cmd || replace_cmd {
+            open_find(ui.ctx(), st, editor_id, replace_cmd);
+        } else if next_match || prev_match {
+            if let Some(text) = st.files.text_mut() {
+                text.find.sync(&text.text);
+                if let Some((start, end)) = text.find.step(if next_match { 1 } else { -1 }) {
+                    select_byte_range(ui.ctx(), editor_id, &text.text, start, end);
+                    text.scroll_to_cursor = true;
+                }
+            }
+        } else if wrap_cmd {
+            if let Some(text) = st.files.text_mut() {
+                text.wrap = !text.wrap;
+            }
+        } else if md_toggle {
+            let dir = open.as_deref().and_then(Path::parent).map(Path::to_path_buf);
+            if let Some(text) = st.files.text_mut() {
+                text.editing = !text.editing;
+                if !text.editing && text.page.is_some() {
+                    refresh_markdown(text, dir.as_deref());
+                }
+            }
+        } else if esc_find
+            && let Some(text) = st.files.text_mut()
+        {
+            text.find.open = false;
+            ui.memory_mut(|m| m.request_focus(editor_id));
+        }
     }
     if ui.memory(|m| m.focused().is_some()) {
         return;
@@ -908,10 +1036,22 @@ pub fn main(ui: &mut Ui, st: &mut State) {
                     text.editing = editing;
                     // Back to the page view: drawn from the text as edited.
                     if !editing && text.page.is_some() {
-                        let (parts, pictures) = reader::markdown_parts(&text.text, dir.as_deref());
-                        text.page = Some((parts, Pictures::new(pictures)));
+                        refresh_markdown(text, dir.as_deref());
                     }
                 }
+            }
+            Action::Split => {
+                let dir = open.as_deref().and_then(Path::parent).map(Path::to_path_buf);
+                if let Some(text) = st.files.text_mut() {
+                    text.split = !text.split;
+                    if text.split && text.page.is_some() {
+                        refresh_markdown(text, dir.as_deref());
+                    }
+                }
+            }
+            Action::Find => {
+                let editor_id = text_editor_id(open.as_deref());
+                open_find(ui.ctx(), st, editor_id, false);
             }
         }
     }
@@ -927,6 +1067,74 @@ enum Action {
     KeepMine,
     /// A Markdown file's source (true) or its page view.
     Edit(bool),
+    /// Toggle live Markdown preview beside the source editor.
+    Split,
+    /// Open the inline Find bar.
+    Find,
+}
+
+fn refresh_markdown(text: &mut TextView, dir: Option<&Path>) {
+    let h = text_hash(&text.text);
+    if text.page_hash != h {
+        let (parts, pictures) = reader::markdown_parts(&text.text, dir);
+        text.page = Some((parts, Pictures::new(pictures)));
+        text.page_hash = h;
+    }
+}
+
+fn open_find(ctx: &egui::Context, st: &mut State, editor_id: egui::Id, replace: bool) {
+    let Some(text) = st.files.text_mut().filter(|t| t.lines.is_none()) else { return };
+    if text.page.is_some() && !text.editing {
+        text.editing = true;
+    }
+    if let Some(sel) = selected_singleline(ctx, editor_id, &text.text) {
+        text.find.query = sel;
+    }
+    text.find.open = true;
+    if replace && text.read_only.is_none() {
+        text.find.replace_open = true;
+    }
+    text.find.focus_query = true;
+    text.find.sync(&text.text);
+}
+
+fn selected_singleline(ctx: &egui::Context, editor_id: egui::Id, text: &str) -> Option<String> {
+    let range = egui::text_edit::TextEditState::load(ctx, editor_id)?.cursor.char_range()?;
+    if range.is_empty() {
+        return None;
+    }
+    let slice = range.slice_str(text);
+    (!slice.is_empty() && !slice.contains('\n') && slice.chars().count() <= 120).then(|| slice.to_owned())
+}
+
+fn select_byte_range(ctx: &egui::Context, editor_id: egui::Id, text: &str, start: usize, end: usize) {
+    let mut state = egui::text_edit::TextEditState::load(ctx, editor_id).unwrap_or_default();
+    let (a, b) = (code_edit::char_of_byte(text, start), code_edit::char_of_byte(text, end));
+    state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(a), egui::text::CCursor::new(b))));
+    state.store(ctx, editor_id);
+}
+
+/// Applies a programmatic edit to `text` and pushes an undo boundary into egui's `TextEditState`
+/// so ⌘Z / ⇧⌘Z undoes it cleanly.
+fn apply_edit(ctx: &egui::Context, editor_id: egui::Id, text: &mut String, op: impl FnOnce(&mut String, usize, usize) -> (usize, usize)) -> bool {
+    let mut state = egui::text_edit::TextEditState::load(ctx, editor_id).unwrap_or_default();
+    let cur = state.cursor.char_range().unwrap_or_else(|| egui::text::CCursorRange::one(egui::text::CCursor::new(text.chars().count())));
+    let before = (cur, text.clone());
+    let (np, ns) = op(text, cur.primary.index.0, cur.secondary.index.0);
+    let new_range = egui::text::CCursorRange { primary: egui::text::CCursor::new(np), secondary: egui::text::CCursor::new(ns), h_pos: None };
+    if *text == before.1 && new_range == cur {
+        return false;
+    }
+    let mut undoer = state.undoer();
+    let now = ctx.input(|i| i.time);
+    undoer.add_undo(&before);
+    let after = (new_range, text.clone());
+    undoer.feed_state(now, &after);
+    undoer.add_undo(&after);
+    state.set_undoer(undoer);
+    state.cursor.set_char_range(Some(new_range));
+    state.store(ctx, editor_id);
+    true
 }
 
 /// Saves the shown text file (⌘S).
@@ -1031,8 +1239,6 @@ fn file_bar(bar: &mut Ui, st: &mut State, p: &Palette, open: Option<&Path>, acti
     let Some(path) = open else { return };
     let name = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
     let kind = Kind::of(&name);
-    bar.label(RichText::new(kind_icon(kind).codepoint).size(18.0).color(p.muted));
-    bar.add(egui::Label::new(RichText::new(&name).font(bold(15.0)).color(p.text)).truncate()).on_hover_text(path.display().to_string());
     let meta = std::fs::metadata(path).ok();
     let mut about = vec![kind.label().to_owned()];
     if let Some(m) = &meta {
@@ -1046,14 +1252,36 @@ fn file_bar(bar: &mut Ui, st: &mut State, p: &Palette, open: Option<&Path>, acti
     if let Some(Shown::Picture { size, .. }) = &shown {
         about.push(format!("{} × {}", size[0], size[1]));
     }
-    bar.label(RichText::new(about.join(" · ")).size(12.0).color(p.muted));
+    if let Some(Shown::Text(t)) = &shown {
+        if let Some(h) = &t.highlight {
+            about[0] = h.name().to_owned();
+        }
+        if t.lines.is_none() && (t.page.is_none() || t.editing) {
+            let editor_id = text_editor_id(open);
+            if let Some(cr) = egui::text_edit::TextEditState::load(bar.ctx(), editor_id).and_then(|s| s.cursor.char_range()) {
+                let (ln, col) = code_edit::line_col(&t.text, cr.primary.index.0);
+                about.push(format!("Ln {ln}, Col {col}"));
+            }
+            about.push(if t.format.crlf { "CRLF".into() } else { "LF".into() });
+            about.push(t.format.encoding.label().into());
+        }
+    }
+    // The name and what it is get what the buttons on the right leave, shortened to fit.
+    let right_end = egui::Id::unique("file-bar-right");
+    let room = widgets::left_room(bar, right_end);
+    bar.allocate_ui_with_layout(vec2(room, TOP_BAR), Layout::left_to_right(Align::Center), |bar| {
+        bar.set_clip_rect(bar.max_rect().intersect(bar.clip_rect()));
+        bar.label(RichText::new(kind_icon(kind).codepoint).size(18.0).color(p.muted));
+        bar.add(egui::Label::new(RichText::new(&name).font(bold(15.0)).color(p.text)).truncate()).on_hover_text(path.display().to_string());
+        bar.add(egui::Label::new(RichText::new(about.join(" · ")).size(12.0).color(p.muted)).truncate());
+    });
     let runnable = reader::is_runnable(path);
-    // A text file: unsaved changes, whether it can be edited, and (Markdown) its source shown.
+    // A text file: unsaved changes, whether it can be edited, whether Find works, and Markdown mode.
     let text = match &shown {
-        Some(Shown::Text(t)) => Some((t.dirty(), t.read_only.is_none(), t.page.is_some().then_some(t.editing))),
+        Some(Shown::Text(t)) => Some((t.dirty(), t.read_only.is_none(), t.lines.is_none(), t.page.is_some().then_some((t.editing, t.split)))),
         _ => None,
     };
-    bar.with_layout(Layout::right_to_left(Align::Center), |bar| {
+    let right = bar.with_layout(Layout::right_to_left(Align::Center), |bar| {
         bar.spacing_mut().item_spacing.x = 2.0;
         if labeled(widgets::icon_button(bar, ICON_FOLDER_OPEN, "Show in file manager", p), "Show in file manager").clicked() {
             crate::ui::sidebar::reveal(path.parent().unwrap_or(path));
@@ -1064,15 +1292,21 @@ fn file_bar(bar: &mut Ui, st: &mut State, p: &Palette, open: Option<&Path>, acti
         if can_create && labeled(widgets::icon_button(bar, ICON_NOTE_ADD, "Copy to a new page", p), "Copy to a new page").clicked() {
             actions.push(Action::CopyToNewPage);
         }
-        if let Some((dirty, editable, markdown)) = text {
-            bar.add_space(8.0);
+        if let Some((dirty, editable, searchable, markdown)) = text {
+            if searchable && labeled(widgets::icon_button(bar, ICON_SEARCH, "Find  ⌘F", p), "Find").clicked() {
+                actions.push(Action::Find);
+            }
+            bar.add_space(6.0);
             if editable && bar.add_enabled(dirty, egui::Button::new(RichText::new("Save").size(12.5))).on_hover_text(bar.ctx().format_shortcut(&egui::KeyboardShortcut::new(Modifiers::COMMAND, Key::S))).clicked() {
                 actions.push(Action::Save);
             }
-            if let Some(editing) = markdown {
-                let (label, about) = if editing { ("Preview", "See it as a page") } else { ("Edit", "Edit its Markdown") };
+            if let Some((editing, split)) = markdown {
+                let (label, about) = if editing { ("Preview", "See it as a page  ⌘E") } else { ("Edit", "Edit its Markdown  ⌘E") };
                 if bar.add(egui::Button::new(RichText::new(label).size(12.5))).on_hover_text(about).clicked() {
                     actions.push(Action::Edit(!editing));
+                }
+                if editing && bar.add(egui::Button::new(RichText::new("Split").size(12.5)).selected(split)).on_hover_text("Live preview beside the Markdown").clicked() {
+                    actions.push(Action::Split);
                 }
             }
             if dirty {
@@ -1103,6 +1337,7 @@ fn file_bar(bar: &mut Ui, st: &mut State, p: &Palette, open: Option<&Path>, acti
             }
         }
     });
+    widgets::measured_right(bar, right_end, right.response.rect.width());
 }
 
 /// An icon button named for screen readers (and tests).
@@ -1195,7 +1430,8 @@ fn parts_ui(ui: &mut Ui, parts: &[Part], pictures: &mut Pictures, p: &Palette, w
                     if runs.is_empty() {
                         ui.add_space(8.0);
                     } else {
-                        ui.label(job(runs, 15.0, false, p, w));
+                        // A label in a row doesn't wrap unless told to (it ran off the column).
+                        ui.add(egui::Label::new(job(runs, 15.0, false, p, w)).wrap());
                     }
                 });
                 ui.add_space(4.0);
@@ -1344,8 +1580,9 @@ fn book_ui(ui: &mut Ui, book: &sheet::Book, current: &mut usize, p: &Palette, pa
     });
 }
 
-/// A text file: a Markdown file's page view, or the editor (line numbers, code highlighted by
-/// the file's extension), with a word above it when it can't be edited or changed on disk.
+/// A text file: a Markdown file's page view, or the code editor (pinned line numbers, active line
+/// highlight, incremental syntax highlighting, multi-line indent, auto-indent, comments, Find &
+/// Replace, and optional split preview for Markdown).
 fn text_ui(ui: &mut Ui, text: &mut TextView, p: &Palette, path: Option<&Path>, actions: &mut Vec<Action>) {
     let note = |ui: &mut Ui, icon: MaterialIcon, words: &str| {
         ui.horizontal(|ui| {
@@ -1384,45 +1621,305 @@ fn text_ui(ui: &mut Ui, text: &mut TextView, p: &Palette, path: Option<&Path>, a
         big_text_ui(ui, lines, p, path);
         return;
     }
-    let lines = text.text.split('\n').count();
-    if text.numbers.0 != lines {
-        let digits = lines.to_string().len().max(2);
-        text.numbers = (lines, (1..=lines).map(|n| format!("{n:>digits$}")).collect::<Vec<_>>().join("\n"));
+    let editor_id = text_editor_id(path);
+    if text.find.open {
+        find_bar_ui(ui, text, p, editor_id);
     }
+    if text.page.is_some() && text.split {
+        let dir = path.and_then(Path::parent);
+        refresh_markdown(text, dir);
+        let avail = ui.available_rect_before_wrap();
+        let half = ((avail.width() - 1.0) / 2.0).max(160.0);
+        ui.allocate_rect(avail, Sense::hover());
+        let left_rect = Rect::from_min_size(avail.min, vec2(half, avail.height()));
+        let right_rect = Rect::from_min_max(pos2(left_rect.right() + 1.0, avail.top()), avail.max);
+        let mut left = ui.new_child(egui::UiBuilder::new().max_rect(left_rect).layout(Layout::top_down(Align::Min)));
+        code_editor_ui(&mut left, text, p, path, editor_id);
+        ui.painter().vline(left_rect.right() + 0.5, avail.y_range(), Stroke::new(1.0, p.border));
+        let mut right = ui.new_child(egui::UiBuilder::new().max_rect(right_rect).layout(Layout::top_down(Align::Min)));
+        if let Some((parts, pictures)) = text.page.as_mut() {
+            if parts.is_empty() {
+                centered(&mut right, p, ICON_ARTICLE, "Preview appears as you type.", None);
+            } else {
+                ScrollArea::vertical().auto_shrink([false, false]).id_salt(("doc-split", path)).show(&mut right, |ui| column(ui, |ui, width| parts_ui(ui, parts, pictures, p, width)));
+            }
+        }
+    } else {
+        code_editor_ui(ui, text, p, path, editor_id);
+    }
+}
+
+/// Compact inline Find & Replace bar (shown only when opened with ⌘F / ⌥⌘F).
+fn find_bar_ui(ui: &mut Ui, text: &mut TextView, p: &Palette, editor_id: egui::Id) {
+    let editable = text.read_only.is_none();
+    text.find.sync(&text.text);
+    let mut step = 0isize;
+    let mut do_replace = false;
+    let mut do_replace_all = false;
+    let mut close = false;
+    Frame::new().fill(p.sidebar).inner_margin(Margin::symmetric(12, 6)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            if editable {
+                let icon = if text.find.replace_open { ICON_EXPAND_MORE } else { ICON_CHEVRON_RIGHT };
+                if labeled(widgets::icon_button(ui, icon, "Toggle replace", p), "Toggle replace").clicked() {
+                    text.find.replace_open = !text.find.replace_open;
+                }
+            }
+            let query_resp = ui.add(egui::TextEdit::singleline(&mut text.find.query).id_salt("file-find-query").hint_text("Find…").desired_width(220.0));
+            query_resp.widget_info(|| WidgetInfo::labeled(Role::TextInput, true, "Find"));
+            if std::mem::take(&mut text.find.focus_query) {
+                query_resp.request_focus();
+            }
+            if query_resp.changed() {
+                text.find.sync(&text.text);
+                if let Some(&(start, end)) = text.find.matches.first() {
+                    text.find.active = 0;
+                    select_byte_range(ui.ctx(), editor_id, &text.text, start, end);
+                    text.scroll_to_cursor = true;
+                }
+            }
+            if query_resp.has_focus() && ui.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::Enter)) {
+                step = -1;
+            } else if (query_resp.has_focus() || query_resp.lost_focus()) && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
+                step = 1;
+                query_resp.request_focus();
+            }
+            let count = if text.find.query.is_empty() {
+                String::new()
+            } else if text.find.matches.is_empty() {
+                "No matches".into()
+            } else {
+                format!("{} of {}", text.find.active + 1, text.find.matches.len())
+            };
+            if !count.is_empty() {
+                ui.label(RichText::new(count).size(12.0).color(p.muted));
+            }
+            if ui.add(egui::Button::new(RichText::new("Aa").font(mono(12.0))).selected(text.find.case_sensitive)).on_hover_text("Match case").clicked() {
+                text.find.case_sensitive = !text.find.case_sensitive;
+                text.find.sync(&text.text);
+            }
+            if labeled(widgets::icon_button(ui, ICON_CHEVRON_LEFT, "Previous match  ⇧⌘G", p), "Previous match").clicked() {
+                step = -1;
+            }
+            if labeled(widgets::icon_button(ui, ICON_CHEVRON_RIGHT, "Next match  ⌘G", p), "Next match").clicked() {
+                step = 1;
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if labeled(widgets::icon_button(ui, ICON_CLOSE, "Close find  Esc", p), "Close find").clicked() {
+                    close = true;
+                }
+            });
+        });
+        if editable && text.find.replace_open {
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.add_space(30.0);
+                let rep = ui.add(egui::TextEdit::singleline(&mut text.find.replacement).id_salt("file-find-replace").hint_text("Replace with…").desired_width(220.0));
+                rep.widget_info(|| WidgetInfo::labeled(Role::TextInput, true, "Replace with"));
+                let has = !text.find.matches.is_empty();
+                if ui.add_enabled(has, egui::Button::new(RichText::new("Replace").size(12.5))).clicked() {
+                    do_replace = true;
+                }
+                if ui.add_enabled(has, egui::Button::new(RichText::new("Replace all").size(12.5))).clicked() {
+                    do_replace_all = true;
+                }
+            });
+        }
+    });
+    let y = ui.min_rect().bottom();
+    ui.painter().hline(ui.max_rect().x_range(), y, Stroke::new(1.0, p.border));
+    if close {
+        text.find.open = false;
+        ui.memory_mut(|m| m.request_focus(editor_id));
+        return;
+    }
+    if step != 0 {
+        text.find.sync(&text.text);
+        if let Some((start, end)) = text.find.step(step) {
+            select_byte_range(ui.ctx(), editor_id, &text.text, start, end);
+            text.scroll_to_cursor = true;
+        }
+    }
+    if do_replace && editable && let Some(&(start, end)) = text.find.matches.get(text.find.active) {
+        let rep = text.find.replacement.clone();
+        apply_edit(ui.ctx(), editor_id, &mut text.text, |buf, _, _| {
+            buf.replace_range(start..end, &rep);
+            let caret = code_edit::char_of_byte(buf, start + rep.len());
+            (caret, caret)
+        });
+        text.find.sync(&text.text);
+        if let Some(&(s, e)) = text.find.matches.get(text.find.active) {
+            select_byte_range(ui.ctx(), editor_id, &text.text, s, e);
+        }
+        text.scroll_to_cursor = true;
+    }
+    if do_replace_all && editable && !text.find.query.is_empty() {
+        let (q, rep, cs) = (text.find.query.clone(), text.find.replacement.clone(), text.find.case_sensitive);
+        apply_edit(ui.ctx(), editor_id, &mut text.text, |buf, p, s| {
+            code_edit::replace_all(buf, &q, &rep, cs);
+            let len = buf.chars().count();
+            (p.min(len), s.min(len))
+        });
+        text.find.sync(&text.text);
+    }
+}
+
+/// Code-editor key commands handled before egui's `TextEdit` sees them: multi-line Tab / ⇧Tab,
+/// auto-indent Enter (with bracket splitting), ⌘/ line comments, and ⌥↑ / ⌥↓ moving lines.
+fn editor_keys(ui: &mut Ui, text: &mut TextView, editor_id: egui::Id) {
+    if text.read_only.is_some() || !ui.memory(|m| m.has_focus(editor_id)) {
+        return;
+    }
+    // Never intercept keys while an IME (Korean/Japanese/Chinese) is composing.
+    if ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Ime(_)))) {
+        return;
+    }
+    let (stab, tab, enter, comment, move_up, move_down) = ui.input_mut(|i| {
+        // Check Shift+Tab before plain Tab (`consume_key` ignores extra Shift via `matches_logically`).
+        (
+            i.consume_key(Modifiers::SHIFT, Key::Tab),
+            i.consume_key(Modifiers::NONE, Key::Tab),
+            i.consume_key(Modifiers::NONE, Key::Enter),
+            i.consume_key(Modifiers::COMMAND, Key::Slash),
+            i.consume_key(Modifiers::ALT, Key::ArrowUp),
+            i.consume_key(Modifiers::ALT, Key::ArrowDown),
+        )
+    });
+    let indent = text.indent;
+    let is_code = text.highlight.is_some() && text.page.is_none();
+    let changed = if tab {
+        apply_edit(ui.ctx(), editor_id, &mut text.text, |buf, p, s| code_edit::tab_indent(buf, p, s, indent))
+    } else if stab {
+        apply_edit(ui.ctx(), editor_id, &mut text.text, |buf, p, s| code_edit::shift_tab_outdent(buf, p, s, indent))
+    } else if enter {
+        apply_edit(ui.ctx(), editor_id, &mut text.text, |buf, p, s| code_edit::enter_auto_indent(buf, p, s, indent, is_code))
+    } else if comment {
+        match code_edit::comment_prefix(&text.ext) {
+            Some(prefix) => apply_edit(ui.ctx(), editor_id, &mut text.text, |buf, p, s| code_edit::toggle_line_comment(buf, p, s, prefix)),
+            None => false,
+        }
+    } else if move_up || move_down {
+        apply_edit(ui.ctx(), editor_id, &mut text.text, |buf, p, s| code_edit::move_lines(buf, p, s, move_down))
+    } else {
+        false
+    };
+    if changed {
+        text.scroll_to_cursor = true;
+    }
+}
+
+/// The code editor itself: pinned line-number gutter, active line highlight, syntax colouring,
+/// match highlights, and optional word wrap.
+fn code_editor_ui(ui: &mut Ui, text: &mut TextView, p: &Palette, path: Option<&Path>, editor_id: egui::Id) {
+    editor_keys(ui, text, editor_id);
+    if text.find.open && !text.find.query.is_empty() {
+        text.find.sync(&text.text);
+    }
+    let lines = text.text.split('\n').count().max(1);
+    let digits = lines.to_string().len().max(2);
     let font = mono(EDITOR_SIZE);
+    let char_w = ui.fonts_mut(|f| f.glyph_width(&font, '0')).max(7.5);
+    let gutter_w = (digits as f32 * char_w + 22.0).max(40.0);
+    let wrap = text.wrap;
+    let editable = text.read_only.is_none();
+    let find_matches = if text.find.open && !text.find.query.is_empty() { text.find.matches.clone() } else { Vec::new() };
+    let find_active = (!find_matches.is_empty()).then_some(text.find.active);
+    let (match_bg, active_match_bg) = p.find_colors();
     let highlight = &mut text.highlight;
     if let Some(h) = highlight.as_mut() {
         h.set_dark(ui.visuals().dark_mode);
     }
-    let mut layouter = |ui: &Ui, buf: &dyn egui::TextBuffer, _wrap: f32| {
-        let job = match highlight.as_mut() {
-            Some(h) => h.job(buf.as_str(), &font),
-            None => egui::text::LayoutJob::simple(buf.as_str().to_owned(), font.clone(), ui.visuals().text_color(), f32::INFINITY),
+    let mut layouter = |ui: &Ui, buf: &dyn egui::TextBuffer, wrap_width: f32| {
+        let max_w = if wrap { wrap_width.max(120.0) } else { f32::INFINITY };
+        let mut job = match highlight.as_mut() {
+            Some(h) => h.job_wrapped(buf.as_str(), &font, max_w),
+            None => egui::text::LayoutJob::simple(buf.as_str().to_owned(), font.clone(), ui.visuals().text_color(), max_w),
         };
+        if !find_matches.is_empty() {
+            highlight::highlight_matches(&mut job, &find_matches, find_active, match_bg, active_match_bg);
+        }
         ui.fonts_mut(|f| f.layout_job(job))
     };
-    ScrollArea::both().auto_shrink([false, false]).id_salt(("text", path)).show(ui, |ui| {
-        ui.add_space(10.0);
+    let active_line = egui::text_edit::TextEditState::load(ui.ctx(), editor_id)
+        .filter(|_| ui.memory(|m| m.has_focus(editor_id)))
+        .and_then(|s| s.cursor.char_range())
+        .map(|cr| code_edit::line_col(&text.text, cr.primary.index.0).0);
+
+    ScrollArea::vertical().auto_shrink([false, false]).id_salt(("text-v", path)).show(ui, |ui| {
+        ui.add_space(6.0);
+        let clip = ui.clip_rect();
+        let avail_w = ui.available_width();
+        let mut draw_info: Option<(std::sync::Arc<egui::Galley>, egui::Pos2, Rect)> = None;
+        let mut gutter_x = 0.0;
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
-            ui.add_space(12.0);
-            ui.add(egui::Label::new(RichText::new(&text.numbers.1).font(mono(EDITOR_SIZE)).color(p.faint)).selectable(false));
-            ui.add_space(14.0);
-            let editable = text.read_only.is_none();
-            // Read-only: still selectable, to copy from.
-            let mut shown = text.text.as_str();
-            let buffer: &mut dyn egui::TextBuffer = if editable { &mut text.text } else { &mut shown };
-            let edit = egui::TextEdit::multiline(buffer)
-                .id_salt(("file-text", path))
-                .code_editor()
-                .font(mono(EDITOR_SIZE))
-                .frame(Frame::NONE)
-                .margin(Margin::ZERO)
-                .desired_width(f32::INFINITY)
-                .desired_rows(lines.max(30))
-                .layouter(&mut layouter);
-            ui.add(edit).widget_info(|| WidgetInfo::labeled(Role::TextInput, editable, "File text"));
+            let (gutter_top, _) = ui.allocate_exact_size(vec2(gutter_w, 1.0), Sense::hover());
+            gutter_x = gutter_top.right();
+            let code_w = (avail_w - gutter_w - 14.0).max(160.0);
+            let mut show_edit = |ui: &mut Ui| {
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    let bg_slot = ui.painter().add(egui::Shape::Noop);
+                    ui.add_space(10.0);
+                    // Read-only: still selectable, to copy from.
+                    let mut shown = text.text.as_str();
+                    let buffer: &mut dyn egui::TextBuffer = if editable { &mut text.text } else { &mut shown };
+                    let out = egui::TextEdit::multiline(buffer)
+                        .id(editor_id)
+                        .code_editor()
+                        .font(mono(EDITOR_SIZE))
+                        .frame(Frame::NONE)
+                        .margin(Margin::ZERO)
+                        .desired_width(if wrap { code_w } else { f32::INFINITY })
+                        .desired_rows(lines.max(30))
+                        .layouter(&mut layouter)
+                        .show(ui);
+                    out.response.widget_info(|| WidgetInfo::labeled(Role::TextInput, editable, "File text"));
+                    if let Some(cr) = out.cursor_range {
+                        let row_rect = out.galley.pos_from_cursor(cr.primary).translate(out.galley_pos.to_vec2());
+                        if out.response.has_focus() {
+                            let line_bg = Rect::from_min_max(pos2(out.response.rect.left() - 10.0, row_rect.top()), pos2(out.response.rect.right().max(ui.max_rect().right()), row_rect.bottom()));
+                            ui.painter().set(bg_slot, egui::Shape::rect_filled(line_bg, 0.0, p.hover));
+                        }
+                        if std::mem::take(&mut text.scroll_to_cursor) {
+                            ui.scroll_to_rect(row_rect.expand2(vec2(24.0, 28.0)), None);
+                        }
+                    }
+                    draw_info = Some((out.galley, out.galley_pos, out.response.rect));
+                });
+            };
+            if wrap {
+                ui.vertical(|ui| {
+                    ui.set_width(code_w + 10.0);
+                    show_edit(ui);
+                });
+            } else {
+                ScrollArea::horizontal().auto_shrink([false, false]).id_salt(("text-h", path)).show(ui, show_edit);
+            }
         });
+        if let Some((galley, galley_pos, ed_rect)) = draw_info {
+            let top = ed_rect.top().min(clip.top());
+            let bottom = ed_rect.bottom().max(clip.bottom());
+            ui.painter().vline(gutter_x, top..=bottom, Stroke::new(1.0, p.border));
+            let mut ln = 1usize;
+            let mut is_first = true;
+            for row in &galley.rows {
+                if is_first {
+                    let r = row.rect().translate(galley_pos.to_vec2());
+                    if r.bottom() >= clip.top() && r.top() <= clip.bottom() {
+                        let color = if active_line == Some(ln) { p.text } else { p.faint };
+                        ui.painter().text(pos2(gutter_x - 10.0, r.top()), Align2::RIGHT_TOP, ln.to_string(), font.clone(), color);
+                    }
+                }
+                is_first = row.ends_with_newline;
+                if is_first {
+                    ln += 1;
+                }
+            }
+        }
         ui.add_space(40.0);
     });
 }

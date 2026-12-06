@@ -90,40 +90,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn strips_forbidden_characters() {
-        assert_eq!(safe_name("a/b:c*?"), "abc");
-        assert_eq!(safe_name("a\u{0}b\u{1f}c\u{7f}d<>|\"\\e"), "abcde");
-    }
-
-    #[test]
-    fn trims_dots_and_spaces() {
-        assert_eq!(safe_name("  ..x.. "), "x");
-    }
-
-    #[test]
-    fn suffixes_reserved_windows_names() {
-        assert_eq!(safe_name("CON"), "CON_");
-        assert_eq!(safe_name("com1"), "com1_");
-        assert_eq!(safe_name("Lpt9"), "Lpt9_");
-        assert_eq!(safe_name("com0"), "com0");
-        assert_eq!(safe_name("console"), "console");
-    }
-
-    #[test]
-    fn reserved_suffix_goes_after_the_stem() {
-        assert_eq!(safe_name("CON.txt"), "CON_.txt");
-        assert_eq!(safe_name("nul .tar.gz"), "nul_ .tar.gz");
-    }
-
-    #[test]
-    fn falls_back_to_untitled() {
-        assert_eq!(safe_name(""), "Untitled");
-        assert_eq!(safe_name("///"), "Untitled");
-        assert_eq!(safe_name(" . "), "Untitled");
-    }
-
-    #[test]
-    fn limits_length() {
+    fn safe_names() {
+        for (title, expected) in [
+            // Forbidden and control characters go; dots and spaces are trimmed.
+            ("a/b:c*?", "abc"),
+            ("a\u{0}b\u{1f}c\u{7f}d<>|\"\\e", "abcde"),
+            ("  ..x.. ", "x"),
+            // Reserved Windows names get a suffix, after the stem.
+            ("CON", "CON_"),
+            ("com1", "com1_"),
+            ("Lpt9", "Lpt9_"),
+            ("com0", "com0"),
+            ("console", "console"),
+            ("CON.txt", "CON_.txt"),
+            ("nul .tar.gz", "nul_ .tar.gz"),
+            ("", "Untitled"),
+            ("///", "Untitled"),
+            (" . ", "Untitled"),
+            ("회의록 📝", "회의록 📝"),
+            // Whitespace collapses like JavaScript's.
+            ("a   b\t\nc", "a b c"),
+            ("a\u{3000}\u{feff}b", "a b"),
+            ("a\u{85}b", "a\u{85}b"),
+            ("a / b", "a  b"),
+        ] {
+            assert_eq!(safe_name(title), expected, "{title:?}");
+        }
         assert_eq!(safe_name(&"가".repeat(150)).chars().count(), 100);
         assert_eq!(
             safe_name(&format!("{}.png", "a".repeat(100))),
@@ -132,32 +124,15 @@ mod tests {
     }
 
     #[test]
-    fn preserves_korean_and_emoji() {
-        assert_eq!(safe_name("회의록 📝"), "회의록 📝");
-    }
-
-    #[test]
-    fn collapses_whitespace_like_js() {
-        assert_eq!(safe_name("a   b\t\nc"), "a b c");
-        assert_eq!(safe_name("a\u{3000}\u{feff}b"), "a b");
-        assert_eq!(safe_name("a\u{85}b"), "a\u{85}b");
-        assert_eq!(safe_name("a / b"), "a  b");
-    }
-
-    #[test]
     fn dedupes_before_the_extension_ignoring_case() {
+        let mut taken = HashSet::new();
+        assert_eq!(dedupe_name("A", &mut taken), "A");
+        assert!(taken.contains("a"));
+        assert_eq!(dedupe_name("a", &mut taken), "a (2)");
         let mut taken = HashSet::from(["notes.md".to_owned()]);
         assert_eq!(dedupe_name("Notes.md", &mut taken), "Notes (2).md");
         assert_eq!(dedupe_name("Notes.md", &mut taken), "Notes (3).md");
         let mut taken = HashSet::from([".env".to_owned()]);
         assert_eq!(dedupe_name(".env", &mut taken), ".env (2)");
-    }
-
-    #[test]
-    fn keeps_unique_names_and_records_them() {
-        let mut taken = HashSet::new();
-        assert_eq!(dedupe_name("A", &mut taken), "A");
-        assert!(taken.contains("a"));
-        assert_eq!(dedupe_name("a", &mut taken), "a (2)");
     }
 }

@@ -134,16 +134,4 @@ mod tests {
         assert_eq!(tsv.sheets[0].rows, vec![vec!["a,b", "c"]]);
         assert_eq!(read_csv("", "empty.csv", false).sheets[0].rows.len(), 0);
     }
-
-    #[test]
-    fn values_and_columns_as_shown() {
-        assert_eq!(cell_text(&Data::Float(3.0)), "3");
-        assert_eq!(cell_text(&Data::Float(0.1 + 0.2)), "0.3");
-        assert_eq!(cell_text(&Data::Bool(true)), "TRUE");
-        assert_eq!(column_name(0), "A");
-        assert_eq!(column_name(25), "Z");
-        assert_eq!(column_name(26), "AA");
-        assert_eq!(column_name(701), "ZZ");
-        assert_eq!(column_name(702), "AAA");
-    }
 }

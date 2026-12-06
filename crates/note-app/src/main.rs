@@ -28,6 +28,8 @@ fn main() -> eframe::Result {
     // The first argument that isn't an option is a file or folder to open (a file manager may
     // pass several: the rest are in its folder, in the tree).
     let target = args.iter().skip(1).find(|a| !a.starts_with("--")).map(|a| note_app::reader::path_of_arg(a));
+    // The app's files into `home/` in the Notes folder, before anything reads them.
+    note_app::prefs::move_old_home();
     if note_app::instance::hand_over(target.as_deref()) {
         return Ok(());
     }
@@ -36,12 +38,22 @@ fn main() -> eframe::Result {
         .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "note_app=info,note_server=info".into()))
         .init();
     std::thread::spawn(note_app::file_types::register);
+    note_app::net::size_work_pool();
+    // egui draws on the fastest GPU: on a laptop with two, the discrete one, which the desktop
+    // doesn't run on, so every frame crosses between them and stalls when that GPU is busy (a
+    // game, the voices) or the window is covered: Notes froze on switching apps or on a click.
+    // The built-in GPU is plenty for Notes; `WGPU_POWER_PREF=high` still picks the other.
+    let mut wgpu_options = eframe::egui_wgpu::WgpuConfiguration::default();
+    if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut wgpu_options.wgpu_setup {
+        setup.power_preference = eframe::wgpu::PowerPreference::from_env().unwrap_or(eframe::wgpu::PowerPreference::LowPower);
+    }
     let options = eframe::NativeOptions {
+        wgpu_options,
         viewport: egui::ViewportBuilder::default()
             .with_title("Notes")
             .with_app_id("app.notes.Notes")
             .with_inner_size([1200.0, 800.0])
-            .with_min_inner_size([640.0, 420.0])
+            .with_min_inner_size(note_app::app::MIN_WINDOW)
             .with_icon(note_app::icon::icon_data()),
         ..Default::default()
     };

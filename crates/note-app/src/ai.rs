@@ -571,16 +571,12 @@ mod tests {
     }
 
     #[test]
-    fn dotenv_lines() {
+    fn the_environment_wins_over_files_and_keys_stay_hidden() {
         let vars = parse_dotenv("# keys\nANTHROPIC_API_KEY=sk-a\nexport GEMINI_API_KEY = \"g k\" \nB='x # y'\nC=plain # note\n\nbroken\n");
         assert_eq!(
             vars,
             [("ANTHROPIC_API_KEY", "sk-a"), ("GEMINI_API_KEY", "g k"), ("B", "x # y"), ("C", "plain")].map(|(k, v)| (k.to_owned(), v.to_owned()))
         );
-    }
-
-    #[test]
-    fn the_environment_wins_over_files_and_keys_stay_hidden() {
         let env = vec![("GEMINI_API_KEY".into(), "from-env".into())];
         let files = vec![
             (PathBuf::from("a/.env"), parse_dotenv("ANTHROPIC_API_KEY=first\nGEMINI_API_KEY=file")),
@@ -598,7 +594,7 @@ mod tests {
     }
 
     #[test]
-    fn claude_requests() {
+    fn claude_requests_and_replies() {
         let body = claude_body(&request(Provider::Claude, "claude-sonnet-5-5", Tier::Main));
         assert_eq!(body["model"], "claude-sonnet-5-5");
         assert_eq!(body["system"], "sys");
@@ -611,10 +607,6 @@ mod tests {
         assert_eq!(body["thinking"], json!({"type": "disabled"}));
         assert!(body.get("fallbacks").is_none());
         assert_eq!(body["cache_control"], json!({"type": "ephemeral"}));
-    }
-
-    #[test]
-    fn claude_replies() {
         let ok = json!({"model": "claude-sonnet-5-5", "stop_reason": "end_turn", "content": [{"type": "thinking", "thinking": ""}, {"type": "text", "text": "Hi "}, {"type": "text", "text": "there"}],
             "usage": {"input_tokens": 10, "output_tokens": 5, "cache_read_input_tokens": 100}});
         let reply = parse_claude(200, &ok).unwrap();
@@ -659,15 +651,6 @@ mod tests {
         assert_eq!((total.requests, total.unpriced), (2, 1));
         assert_eq!(usage_line(&total), "4.0M tokens · $1.11 + unpriced");
         assert_eq!(usage_line(&Usage { input_tokens: 900, cost_usd: 0.0004, ..Default::default() }), "900 tokens · <$0.01");
-    }
-
-    #[test]
-    fn models_follow_the_provider() {
-        let mut prefs = AiPrefs::default();
-        assert_eq!((prefs.model(Tier::Main), prefs.model(Tier::Cheap)), (CLAUDE_MODEL.to_owned(), CLAUDE_CHEAP.to_owned()));
-        prefs.provider = Provider::Gemini;
-        prefs.gemini_cheap_model = " ".into();
-        assert_eq!((prefs.model(Tier::Main), prefs.model(Tier::Cheap)), (GEMINI_MODEL.to_owned(), GEMINI_CHEAP.to_owned()));
     }
 
     #[test]

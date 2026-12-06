@@ -307,7 +307,7 @@ mod tests {
     }
 
     #[test]
-    fn finds_relative_and_absolute_asset_urls() {
+    fn finds_relative_and_absolute_asset_urls_only() {
         let md = [
             format!("![cap](/api/assets/{ID})"),
             format!("[file.pdf](https://site.example/api/assets/{ID2})"),
@@ -315,20 +315,7 @@ mod tests {
         ]
         .join("\n");
         assert_eq!(extract_asset_ids(&md), [ID, ID2]);
-    }
-
-    #[test]
-    fn ignores_external_urls_and_prose() {
-        assert!(extract_asset_ids("![x](https://example.com/pic.png)").is_empty());
-        assert!(extract_asset_ids(&format!("see /api/assets/{ID} for details")).is_empty());
-        assert!(extract_asset_ids(&format!("(/api/assets/{ID}")).is_empty());
-        assert!(extract_asset_ids(&format!("(https:///api/assets/{ID})")).is_empty());
-        assert!(extract_asset_ids(&format!("(https://a b/api/assets/{ID})")).is_empty());
-        assert!(extract_asset_ids("(/api/assets/abc)").is_empty());
-    }
-
-    #[test]
-    fn matches_like_the_case_insensitive_pattern() {
+        // Matches like the case-insensitive pattern.
         let upper = ID.to_uppercase();
         assert_eq!(
             extract_asset_ids(&format!(
@@ -336,6 +323,13 @@ mod tests {
             )),
             [upper.as_str(), ID2]
         );
+        // External URLs and prose are left out.
+        assert!(extract_asset_ids("![x](https://example.com/pic.png)").is_empty());
+        assert!(extract_asset_ids(&format!("see /api/assets/{ID} for details")).is_empty());
+        assert!(extract_asset_ids(&format!("(/api/assets/{ID}")).is_empty());
+        assert!(extract_asset_ids(&format!("(https:///api/assets/{ID})")).is_empty());
+        assert!(extract_asset_ids(&format!("(https://a b/api/assets/{ID})")).is_empty());
+        assert!(extract_asset_ids("(/api/assets/abc)").is_empty());
     }
 
     #[test]
@@ -363,53 +357,24 @@ mod tests {
     }
 
     #[test]
-    fn rewrites_to_a_depth_aware_relative_path() {
-        let out = rewrite_asset_links(
-            &format!("![pic](/api/assets/{ID})"),
-            "Root/Child/Child.md",
-            &asset_paths(&[(ID, &format!("assets/{ID}-pic.png"))]),
-        );
-        assert_eq!(out, format!("![pic](../../assets/{ID}-pic.png)"));
-    }
-
-    #[test]
-    fn rewrites_absolute_urls_and_links() {
-        let out = rewrite_asset_links(
-            &format!("[f](https://site.example/api/assets/{ID})"),
-            "Doc.md",
-            &asset_paths(&[(ID, &format!("assets/{ID}-f.pdf"))]),
-        );
-        assert_eq!(out, format!("[f](assets/{ID}-f.pdf)"));
-    }
-
-    #[test]
-    fn rewrites_an_uppercase_id_through_its_lowercase_path() {
-        let out = rewrite_asset_links(
-            &format!("![x](/api/assets/{})", ID.to_uppercase()),
-            "Doc.md",
-            &asset_paths(&[(ID, "assets/x.png")]),
-        );
-        assert_eq!(out, "![x](assets/x.png)");
-    }
-
-    #[test]
-    fn leaves_unknown_ids_untouched() {
+    fn rewrites_to_depth_aware_percent_encoded_relative_paths() {
+        // (Markdown, file it's in, the upload's path, expected): absolute URLs and plain links
+        // too, an uppercase id through its lowercase path.
+        for (md, from, path, expected) in [
+            (format!("![pic](/api/assets/{ID})"), "Root/Child/Child.md", format!("assets/{ID}-pic.png"), format!("![pic](../../assets/{ID}-pic.png)")),
+            (format!("[f](https://site.example/api/assets/{ID})"), "Doc.md", format!("assets/{ID}-f.pdf"), format!("[f](assets/{ID}-f.pdf)")),
+            (format!("![x](/api/assets/{})", ID.to_uppercase()), "Doc.md", "assets/x.png".into(), "![x](assets/x.png)".into()),
+            (format!("![pic](/api/assets/{ID})"), "Doc.md", format!("assets/{ID}-my pic (1).png"), format!("![pic](assets/{ID}-my%20pic%20%281%29.png)")),
+        ] {
+            assert_eq!(rewrite_asset_links(&md, from, &asset_paths(&[(ID, &path)])), expected, "{md}");
+        }
+        // Unknown ids are left untouched.
         let md = format!("![pic](/api/assets/{ID}) and ![b](/api/assets/{ID2})");
         assert_eq!(rewrite_asset_links(&md, "Doc.md", &HashMap::new()), md);
         assert_eq!(
             rewrite_asset_links(&md, "Doc.md", &asset_paths(&[(ID2, "assets/b.png")])),
             format!("![pic](/api/assets/{ID}) and ![b](assets/b.png)")
         );
-    }
-
-    #[test]
-    fn percent_encodes_what_would_break_a_link() {
-        let out = rewrite_asset_links(
-            &format!("![pic](/api/assets/{ID})"),
-            "Doc.md",
-            &asset_paths(&[(ID, &format!("assets/{ID}-my pic (1).png"))]),
-        );
-        assert_eq!(out, format!("![pic](assets/{ID}-my%20pic%20%281%29.png)"));
     }
 
     #[test]
@@ -439,10 +404,7 @@ mod tests {
             ),
             "See [🗺️ Roadmap \\[Q4\\]](../Plans/Roadmap.md), Not exported and Untitled."
         );
-    }
-
-    #[test]
-    fn page_links_from_blocks_to_markdown() {
+        // What blocks_to_markdown writes.
         let mut text = RichText::plain("a [b see Plans");
         text.format(9..14, &MarkPatch::Page(Some(A.into())));
         let md = blocks_to_markdown(&[Block {
@@ -471,10 +433,16 @@ mod tests {
                 &A[1..]
             )
         );
+        // Page and sub-page placeholders don't mix.
+        let md = format!("[subpage](notes-subpage:{A}) [page](notes-page:{A})");
+        assert_eq!(
+            rewrite_page_links(&md, "x.md", &HashMap::new(), &by_id(&pages)),
+            format!("[subpage](notes-subpage:{A}) A")
+        );
     }
 
     #[test]
-    fn links_an_exported_sub_page() {
+    fn links_an_exported_sub_page_and_names_the_rest() {
         let pages = [page(A, "Child Notes", Some("📝")), page(B, "", None)];
         let (md, linked) = rewrite_subpage_links(
             &format!("Intro\n\n[subpage](notes-subpage:{A})\n"),
@@ -484,10 +452,7 @@ mod tests {
         );
         assert_eq!(md, "Intro\n\n[📝 Child Notes](Child%20Notes.md)\n");
         assert_eq!(linked, HashSet::from([id(A)]));
-    }
-
-    #[test]
-    fn writes_plain_text_for_a_sub_page_that_isnt_exported() {
+        // Plain text for a sub-page that isn't exported.
         let pages = [page(A, "Child Notes", Some("ms:home")), page(B, "", None)];
         let (md, linked) = rewrite_subpage_links(
             &format!("[subpage](notes-subpage:{B})"),
@@ -504,10 +469,7 @@ mod tests {
             &by_id(&pages),
         );
         assert_eq!(md, "📄 Child Notes");
-    }
-
-    #[test]
-    fn handles_an_unknown_sub_page() {
+        // An unknown one too.
         let (md, _) = rewrite_subpage_links(
             &format!("[subpage](notes-subpage:{C})"),
             "Root.md",
@@ -515,15 +477,5 @@ mod tests {
             &HashMap::new(),
         );
         assert_eq!(md, "📄 Untitled");
-    }
-
-    #[test]
-    fn page_and_sub_page_placeholders_do_not_mix() {
-        let pages = [page(A, "A", None)];
-        let md = format!("[subpage](notes-subpage:{A}) [page](notes-page:{A})");
-        assert_eq!(
-            rewrite_page_links(&md, "x.md", &HashMap::new(), &by_id(&pages)),
-            format!("[subpage](notes-subpage:{A}) A")
-        );
     }
 }

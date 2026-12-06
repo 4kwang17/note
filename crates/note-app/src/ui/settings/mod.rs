@@ -7,9 +7,9 @@ mod appearance;
 mod general;
 mod invites;
 mod members;
-mod parts;
+pub(crate) mod parts;
 mod profile;
-mod server;
+pub(crate) mod server;
 mod voice;
 
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -73,20 +73,21 @@ impl Section {
         }
     }
 
-    /// The label with the notes in a vault, where the server section is about the vault.
-    pub fn label_in(self, vault: bool) -> &'static str {
-        match self {
-            Section::Server if vault => "Vault",
-            other => other.label(),
+    /// The label where the notes are: in a vault the server section is about the vault, for a
+    /// guest about the hosted page.
+    pub fn label_in(self, place: Place) -> &'static str {
+        match (self, place) {
+            (Section::Server, Place::Vault) => "Vault",
+            (Section::Server, Place::Guest) => "Hosted page",
+            (other, _) => other.label(),
         }
     }
 
     /// The label on a tab, where room is short.
-    fn short_label(self, vault: bool) -> &'static str {
-        match self {
-            Section::Server if vault => "Vault",
-            Section::Server => "Server",
-            other => other.label(),
+    fn short_label(self, place: Place) -> &'static str {
+        match (self, place) {
+            (Section::Server, Place::Server) => "Server",
+            (other, place) => other.label_in(place),
         }
     }
 
@@ -101,6 +102,25 @@ impl Section {
             Section::Voice => ICON_RECORD_VOICE_OVER,
             Section::Server => ICON_DNS,
         }
+    }
+}
+
+/// Where the notes are, which changes what some sections are about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Place {
+    Server,
+    Vault,
+    /// A page someone hosts on their Wi-Fi, joined as a guest.
+    Guest,
+}
+
+fn place(st: &State) -> Place {
+    if st.is_guest() {
+        Place::Guest
+    } else if st.is_vault() {
+        Place::Vault
+    } else {
+        Place::Server
     }
 }
 
@@ -149,18 +169,20 @@ fn role_phrase(role: Role) -> &'static str {
 /// Whether a section applies to the current workspace and role.
 fn available(st: &State, section: Section) -> bool {
     match section {
-        Section::General => st.workspace.is_some(),
+        // A guest's page is someone else's: its name, members and the guest's own account are theirs.
+        Section::General => st.workspace.is_some() && !st.is_guest(),
         // A vault is one person's.
-        Section::Members => st.workspace.is_some() && !st.is_vault(),
-        Section::Invites => st.role() == Some(Role::Owner) && !st.is_vault(),
-        Section::Profile | Section::Appearance | Section::Ai | Section::Voice | Section::Server => true,
+        Section::Members => st.workspace.is_some() && !st.is_vault() && !st.is_guest(),
+        Section::Invites => st.role() == Some(Role::Owner) && !st.is_vault() && !st.is_guest(),
+        Section::Profile => !st.is_guest(),
+        Section::Appearance | Section::Ai | Section::Voice | Section::Server => true,
     }
 }
 
 /// The chosen section, or the nearest one that's available.
 fn current(st: &State) -> Section {
     let chosen = st.ui.settings.section;
-    [chosen, Section::Members, Section::General, Section::Profile].into_iter().find(|s| available(st, *s)).unwrap_or(Section::Profile)
+    [chosen, Section::Members, Section::General, Section::Profile].into_iter().find(|s| available(st, *s)).unwrap_or(Section::Appearance)
 }
 
 pub fn show(ui: &mut Ui, st: &mut State) {
@@ -168,7 +190,7 @@ pub fn show(ui: &mut Ui, st: &mut State) {
     let section = current(st);
     st.ui.settings.section = section;
     let p = st.palette;
-    let label = section.label_in(st.is_vault());
+    let label = section.label_in(place(st));
     widgets::top_bar(ui, st, |ui, _| {
         ui.spacing_mut().item_spacing.x = 0.0;
         ui.label(RichText::new("Settings").font(font(13.5)).color(p.muted));
@@ -253,7 +275,7 @@ fn narrow(ui: &mut Ui, st: &mut State, area: Rect, section: Section) -> Option<S
     tabs.spacing_mut().item_spacing = vec2(2.0, 0.0);
     let mut picked = None;
     for s in Section::WORKSPACE.into_iter().chain(Section::ACCOUNT).filter(|s| available(st, *s)) {
-        if tab(&mut tabs, &p, s, s == section, st.is_vault()).clicked() {
+        if tab(&mut tabs, &p, s, s == section, place(st)).clicked() {
             picked = Some(s);
         }
     }
@@ -270,19 +292,19 @@ fn nav(ui: &mut Ui, st: &mut State, section: Section) -> Option<Section> {
     ui.spacing_mut().item_spacing.y = 1.0;
     ui.add_space(28.0);
     let mut picked = None;
-    if let Some(ws) = st.current_workspace() {
+    if let Some(ws) = st.current_workspace().filter(|_| !st.is_guest()) {
         let name = crate::editor::view::truncate(&ws.name, 24);
         nav_heading(ui, &p, &name);
         for s in Section::WORKSPACE.into_iter().filter(|s| available(st, *s)) {
-            if nav_row(ui, &p, s, s == section, false).clicked() {
+            if nav_row(ui, &p, s, s == section, Place::Server).clicked() {
                 picked = Some(s);
             }
         }
         ui.add_space(16.0);
     }
-    nav_heading(ui, &p, if st.is_vault() { "You" } else { "Account" });
-    for s in Section::ACCOUNT {
-        if nav_row(ui, &p, s, s == section, st.is_vault()).clicked() {
+    nav_heading(ui, &p, if st.is_vault() || st.is_guest() { "You" } else { "Account" });
+    for s in Section::ACCOUNT.into_iter().filter(|s| available(st, *s)) {
+        if nav_row(ui, &p, s, s == section, place(st)).clicked() {
             picked = Some(s);
         }
     }
@@ -295,16 +317,16 @@ fn nav_heading(ui: &mut Ui, p: &Palette, text: &str) {
 }
 
 /// A section in the list, like the sidebar's rows.
-fn nav_row(ui: &mut Ui, p: &Palette, s: Section, active: bool, vault: bool) -> egui::Response {
+fn nav_row(ui: &mut Ui, p: &Palette, s: Section, active: bool, place: Place) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
-    let label = s.label_in(vault);
+    let label = s.label_in(place);
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, active, label));
     if active {
         ui.painter().rect_filled(rect, CornerRadius::same(6), p.selected);
     } else if resp.hovered() {
         ui.painter().rect_filled(rect, CornerRadius::same(6), p.hover);
     }
-    let icon = s.icon();
+    let icon = if (s, place) == (Section::Server, Place::Guest) { ICON_WIFI_TETHERING } else { s.icon() };
     ui.painter().text(pos2(rect.left() + 18.0, rect.center().y), Align2::CENTER_CENTER, icon.codepoint, FontId::new(18.0, icon.font_family()), p.muted);
     ui.painter().text(
         pos2(rect.left() + 36.0, rect.center().y),
@@ -317,10 +339,10 @@ fn nav_row(ui: &mut Ui, p: &Palette, s: Section, active: bool, vault: bool) -> e
 }
 
 /// A section as a text tab, underlined when it's the one on show.
-fn tab(ui: &mut Ui, p: &Palette, s: Section, active: bool, vault: bool) -> egui::Response {
-    let g = ui.painter().layout_no_wrap(s.short_label(vault).to_owned(), font(13.5), Color32::PLACEHOLDER);
+fn tab(ui: &mut Ui, p: &Palette, s: Section, active: bool, place: Place) -> egui::Response {
+    let g = ui.painter().layout_no_wrap(s.short_label(place).to_owned(), font(13.5), Color32::PLACEHOLDER);
     let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + 20.0, 38.0), Sense::click());
-    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, active, s.label_in(vault)));
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, active, s.label_in(place)));
     let color = if active || resp.hovered() { p.text } else { p.muted };
     ui.painter().galley(pos2(rect.left() + 10.0, rect.center().y - g.size().y / 2.0), g, color);
     if active {

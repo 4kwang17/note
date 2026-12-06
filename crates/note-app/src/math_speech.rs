@@ -140,6 +140,9 @@ mod tests {
         assert_eq!(said("x \\in \\R"), "x is a member of the real numbers");
         assert_eq!(said("h(x)."), said("h(x)"), "the sentence's full stop isn't read as \"dot\"");
         assert_eq!(speak("  "), None);
+        for s in ["\\frac{", "x^", "\\begin{matrix} a & b", "\\left( x", "}}{{", "\\unknowncmd{x}"] {
+            let _ = speak(s);
+        }
     }
 
     #[test]
@@ -153,12 +156,5 @@ mod tests {
         // English after Chinese: the thread switches back.
         assert_eq!(said("x^2", "en"), "x squared");
         assert_ne!(said("x^2", "zh"), "x squared");
-    }
-
-    #[test]
-    fn broken_input_still_reads() {
-        for s in ["\\frac{", "x^", "\\begin{matrix} a & b", "\\left( x", "}}{{", "\\unknowncmd{x}"] {
-            let _ = speak(s);
-        }
     }
 }

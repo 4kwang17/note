@@ -9,7 +9,6 @@ use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, State};
 use axum::{Json, Router, routing};
 use note_core::api::{Id, ImportOptions, ImportResult, Topic};
 use note_core::doc::{BlockDoc, BlockType, NewBlock, Placement, ROOT, extract};
-use note_core::export::safe_name;
 use note_core::import::archive::{ArchiveError, MAX_ARCHIVE, unpack};
 use note_core::import::{ASSET_REF, ImportFile, ImportPlan, PAGE_REF, PlanOptions, asset_file_name, plan_import};
 use note_core::position::keys_between;
@@ -178,7 +177,7 @@ async fn import(State(st): State<AppState>, user: AuthUser, Path(workspace): Pat
         }
         let id = Id::new_v4();
         let page = page_ids[*page_index];
-        let rel = format!("{}/{id}-{}", st.config.upload_folder(workspace, page), safe_name(&file_name));
+        let rel = crate::vault::upload_path(&st, workspace, page, id, &file_name).await;
         let abs = st.config.assets_dir().join(&rel);
         if let Some(dir) = abs.parent() {
             tokio::fs::create_dir_all(dir).await?;

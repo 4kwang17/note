@@ -444,21 +444,20 @@ mod tests {
         t.format(16..20, &MarkPatch::Code(true));
         t.format(21..25, &MarkPatch::Link(Some("https://e.com/a b".into())));
         assert_eq!(inline_markdown(&t), "**bold** and *italic* `code` [link](https://e.com/a%20b)");
-    }
-
-    #[test]
-    fn edge_whitespace_moves_outside_delimiters() {
+        // Edge whitespace moves outside the delimiters.
         let mut t = RichText::plain("a bold b");
         t.format(1..7, &MarkPatch::Bold(true));
         assert_eq!(inline_markdown(&t), "a **bold** b");
-    }
-
-    #[test]
-    fn nested_marks_share_delimiters() {
+        // Nested marks share delimiters.
         let mut t = RichText::plain("abc");
         t.format(0..3, &MarkPatch::Bold(true));
         t.format(1..2, &MarkPatch::Italic(true));
         assert_eq!(inline_markdown(&t), "**a*b*c**");
+        // Page links become placeholders; maths is $-delimited.
+        let mut t = RichText::plain("see Other and x^2");
+        t.format(4..9, &MarkPatch::Page(Some("11111111-2222-3333-4444-555555555555".into())));
+        t.format(14..17, &MarkPatch::Math(true));
+        assert_eq!(inline_markdown(&t), "see [page](notes-page:11111111-2222-3333-4444-555555555555) and $x^2$");
     }
 
     #[test]
@@ -466,14 +465,6 @@ mod tests {
         assert_eq!(inline_markdown(&RichText::plain("2*3 [x] snake_case _y_")), "2\\*3 \\[x\\] snake_case \\_y\\_");
         let b = block(BlockType::Paragraph, "# not a heading");
         assert_eq!(blocks_to_markdown(&[b]), "\\# not a heading\n");
-    }
-
-    #[test]
-    fn page_links_and_math() {
-        let mut t = RichText::plain("see Other and x^2");
-        t.format(4..9, &MarkPatch::Page(Some("11111111-2222-3333-4444-555555555555".into())));
-        t.format(14..17, &MarkPatch::Math(true));
-        assert_eq!(inline_markdown(&t), "see [page](notes-page:11111111-2222-3333-4444-555555555555) and $x^2$");
     }
 
     #[test]
@@ -506,10 +497,7 @@ mod tests {
             blocks_to_markdown(&blocks),
             "## Title\n\ntext\n\n- one\n- two\n1. first\n2. second\n- [x] done\n\n> quoted\n\n> 🔥 tip\n\n```rust\nfn main() {}\n```\n\n---\n\n![a \\[pic\\]](/api/assets/abc)\n"
         );
-    }
-
-    #[test]
-    fn nested_lists() {
+        // Nested lists.
         let mut parent = block(BlockType::Bullet, "parent");
         parent.children = vec![block(BlockType::Bullet, "child"), block(BlockType::Numbered, "n")];
         let mut num = block(BlockType::Numbered, "top");
@@ -518,16 +506,18 @@ mod tests {
             blocks_to_markdown(&[parent, num]),
             "- parent\n  - child\n  1. n\n1. top\n\n   para under item\n"
         );
-    }
-
-    #[test]
-    fn tables() {
+        // Tables escape pipes.
         let mut t = Block::new(BlockType::Table);
         t.rows = vec![
             vec![RichText::plain("a"), RichText::plain("b|c")],
             vec![RichText::plain("1"), RichText::plain("")],
         ];
         assert_eq!(blocks_to_markdown(&[t]), "| a | b\\|c |\n| --- | --- |\n| 1 |  |\n");
+        // Soft breaks, and fences longer than the code's.
+        let b = block(BlockType::Paragraph, "line1\nline2");
+        assert_eq!(blocks_to_markdown(&[b]), "line1\\\nline2\n");
+        let c = block(BlockType::Code, "```inner```");
+        assert_eq!(blocks_to_markdown(&[c]), "````\n```inner```\n````\n");
     }
 
     #[test]
@@ -539,13 +529,5 @@ mod tests {
         assert_eq!(back.len(), 1);
         assert_eq!((back[0].kind, back[0].text.as_str()), (BlockType::Quiz, src));
         assert_eq!(blocks_to_markdown(&[block(BlockType::Quiz, " ")]), "", "an empty quiz writes nothing");
-    }
-
-    #[test]
-    fn soft_breaks_and_fences() {
-        let b = block(BlockType::Paragraph, "line1\nline2");
-        assert_eq!(blocks_to_markdown(&[b]), "line1\\\nline2\n");
-        let c = block(BlockType::Code, "```inner```");
-        assert_eq!(blocks_to_markdown(&[c]), "````\n```inner```\n````\n");
     }
 }

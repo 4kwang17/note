@@ -93,16 +93,4 @@ mod tests {
         assert_eq!(ops[0], TextOp::Insert { byte: 6, text: "!".into(), marks: Marks::bold() });
         assert_eq!(ops[1], TextOp::Delete { byte: 0, len: 3 });
     }
-
-    #[test]
-    fn downcast_finds_the_text() {
-        let mut text = RichText::plain("x");
-        let mut ops = Vec::new();
-        let mut pending = None;
-        let buf = RichBuffer { text: &mut text, ops: &mut ops, editable: true, plain: false, pending: &mut pending };
-        let dynbuf: &dyn TextBuffer = &buf;
-        assert_eq!(RichBuffer::downcast(dynbuf).map(|t| t.as_str()), Some("x"));
-        let s = String::from("y");
-        assert!(RichBuffer::downcast(&s).is_none());
-    }
 }

@@ -194,6 +194,16 @@ CREATE INDEX health_foods_ws ON health_foods (workspace_id);
 -- Full-text search over titles and bodies. The trigram tokenizer matches any substring
 -- of three or more characters, which also covers Korean and other CJK text.
 CREATE VIRTUAL TABLE page_search USING fts5 (page_id UNINDEXED, title, body, tokenize = 'trigram');
+"#, r#"
+-- Each page's row in `page_search`, whose `page_id` isn't indexed: finding it by that
+-- scanned the whole table, so filling it (a vault read afresh) took time squared.
+CREATE TABLE page_search_rows (page_id TEXT PRIMARY KEY, row INTEGER NOT NULL);
+INSERT OR REPLACE INTO page_search_rows (page_id, row) SELECT page_id, rowid FROM page_search ORDER BY rowid;
+DELETE FROM page_search WHERE rowid NOT IN (SELECT row FROM page_search_rows);
+"#, r#"
+-- A vault's files as they were when its sync stopped cleanly, so the next start reads only
+-- the files changed meanwhile (`vault::resume`); taken out when read, so a crash leaves none.
+CREATE TABLE vault_state (key TEXT PRIMARY KEY, value BLOB NOT NULL);
 "#];
 
 pub type DbPool = Pool<SqliteConnectionManager>;
@@ -211,7 +221,8 @@ impl Db {
                 "PRAGMA journal_mode = WAL;
                  PRAGMA synchronous = NORMAL;
                  PRAGMA foreign_keys = ON;
-                 PRAGMA busy_timeout = 5000;",
+                 PRAGMA busy_timeout = 5000;
+                 PRAGMA journal_size_limit = 67108864;",
             )
         });
         let pool = Pool::builder().max_size(8).build(manager)?;
@@ -249,6 +260,15 @@ impl Db {
             Ok(out)
         })
         .await
+    }
+
+    /// Folds the write-ahead log back into the database and empties it. SQLite does that by
+    /// itself only while no reader holds an older snapshot, so through a long reading of a
+    /// vault the log only grew (1.6 GB beside a 120 MB database); called after each round of
+    /// the vault's sync. Waits for readers as long as `busy_timeout`; a log it couldn't empty
+    /// is emptied next time.
+    pub async fn checkpoint(&self) {
+        let _ = self.run(|c| Ok(c.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?)).await;
     }
 
     /// A connection for synchronous code (CLI commands, tests).

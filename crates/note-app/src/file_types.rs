@@ -26,6 +26,30 @@ const MIME_TYPES: &[&str] = &[
     "application/vnd.oasis.opendocument.presentation",
     "text/markdown",
     "text/plain",
+    "text/x-python",
+    "text/rust",
+    "text/javascript",
+    "application/javascript",
+    "text/typescript",
+    "application/json",
+    "text/html",
+    "text/css",
+    "application/xml",
+    "text/xml",
+    "application/x-yaml",
+    "text/yaml",
+    "application/toml",
+    "text/x-csrc",
+    "text/x-c++src",
+    "text/x-chdr",
+    "text/x-c++hdr",
+    "text/x-java",
+    "text/x-go",
+    "text/x-shellscript",
+    "application/x-shellscript",
+    "text/x-sql",
+    "text/x-diff",
+    "text/x-tex",
     "image/png",
     "image/jpeg",
     "image/gif",
@@ -33,6 +57,9 @@ const MIME_TYPES: &[&str] = &[
     "image/bmp",
     "image/svg+xml",
 ];
+
+/// The icon sizes written into the user's icon theme.
+const ICON_SIZES: [u32; 8] = [16, 24, 32, 48, 64, 128, 256, 512];
 
 /// Writes Notes' entry (and its icon) into the user's applications.
 pub fn register() {
@@ -42,13 +69,26 @@ pub fn register() {
     let (Ok(exe), Some(dirs)) = (std::env::current_exe(), directories::BaseDirs::new()) else { return };
     let Some(exe) = exe.to_str().filter(|e| !e.contains('\n')).map(str::to_owned) else { return };
     let applications = dirs.data_dir().join("applications");
-    let icon = dirs.data_dir().join("icons/hicolor/256x256/apps").join(format!("{ICON_NAME}.png"));
+    let icons = dirs.data_dir().join("icons/hicolor");
     let written = (|| -> std::io::Result<()> {
-        if !icon.is_file() {
-            std::fs::create_dir_all(icon.parent().unwrap_or(&applications))?;
-            crate::icon::render(256).save(&icon).map_err(std::io::Error::other)?;
+        // Every size the desktop picks from (the top bar, the dock, the app switcher take the
+        // nearest), written again when it differs, so a new icon replaces each one an older
+        // Notes put there.
+        let mut changed = false;
+        for size in ICON_SIZES {
+            let icon = icons.join(format!("{size}x{size}/apps/{ICON_NAME}.png"));
+            let mut png = Vec::new();
+            crate::icon::render(size).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).map_err(std::io::Error::other)?;
+            if std::fs::read(&icon).ok().as_deref() != Some(&png[..]) {
+                write_atomically(&icon, &png)?;
+                changed = true;
+            }
         }
-        write_atomically(&applications.join(DESKTOP_FILE), &desktop_entry(&exe))
+        // The desktop reads the theme's folders again when the theme's own changes.
+        if changed {
+            drop(std::fs::File::open(&icons).and_then(|dir| dir.set_modified(std::time::SystemTime::now())));
+        }
+        write_atomically(&applications.join(DESKTOP_FILE), desktop_entry(&exe))
     })();
     match written {
         // For "Open with" lists, which read the database (it may be missing: then they read the files).
@@ -70,7 +110,7 @@ pub fn default_is_notes(path: &Path) -> bool {
 /// Notes' `.desktop` entry, starting the program at `exe` with the files it's given.
 fn desktop_entry(exe: &str) -> String {
     format!(
-        "[Desktop Entry]\nType=Application\nName=Notes\nComment=Notes, and a reader for documents\nExec={} %F\nTryExec={}\nIcon={ICON_NAME}\nTerminal=false\nCategories=Office;Viewer;\nStartupWMClass={ICON_NAME}\nMimeType={};\n",
+        "[Desktop Entry]\nType=Application\nName=Notes\nComment=Notes, document reader, and text/code editor\nExec={} %F\nTryExec={}\nIcon={ICON_NAME}\nTerminal=false\nCategories=Office;TextEditor;Viewer;\nStartupWMClass={ICON_NAME}\nMimeType={};\n",
         exec_value(exe),
         string_value(exe),
         MIME_TYPES.join(";")
@@ -102,7 +142,7 @@ fn exec_value(path: &str) -> String {
 }
 
 /// Written beside the file and moved over it: a failed write leaves the old one whole.
-fn write_atomically(path: &Path, text: &str) -> std::io::Result<()> {
+fn write_atomically(path: &Path, text: impl AsRef<[u8]>) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -123,10 +163,7 @@ mod tests {
         assert!(entry.contains("\nIcon=app.notes.Notes\n") && entry.contains("\nStartupWMClass=app.notes.Notes\n"), "{entry}");
         assert!(entry.contains("application/pdf;") && entry.contains("text/csv;"), "{entry}");
         assert!(!entry.contains("inode/directory"), "never the app for folders: {entry}");
-    }
-
-    #[test]
-    fn a_path_is_escaped_for_the_entry() {
+        // A path is escaped for the entry.
         let entry = desktop_entry("/my apps/100% $x\\bin/notes");
         assert!(entry.contains("\nExec=\"/my apps/100%% \\\\$x\\\\\\\\bin/notes\" %F\n"), "{entry}");
         assert!(entry.contains("\nTryExec=/my apps/100% $x\\\\bin/notes\n"), "{entry}");

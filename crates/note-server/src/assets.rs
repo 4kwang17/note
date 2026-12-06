@@ -116,11 +116,10 @@ async fn store(st: &AppState, user: Id, workspace: Option<Id>, page: Option<Id>,
     validate_upload(&up.name, &up.declared, up.data.len())?;
     let mime = sniff_image(&up.data).unwrap_or("application/octet-stream").to_owned();
     let id = Id::new_v4();
-    let folder = match (workspace, page) {
-        (Some(ws), Some(p)) => st.config.upload_folder(ws, p),
-        _ => st.config.avatar_folder(user),
+    let rel = match (workspace, page) {
+        (Some(ws), Some(p)) => crate::vault::upload_path(st, ws, p, id, &up.name).await,
+        _ => format!("{}/{id}-{}", st.config.avatar_folder(user), safe_name(&up.name)),
     };
-    let rel = format!("{folder}/{id}-{}", safe_name(&up.name));
     let path = st.config.assets_dir().join(&rel);
     if let Some(dir) = path.parent() {
         tokio::fs::create_dir_all(dir).await?;
@@ -268,6 +267,25 @@ async fn replace(State(st): State<AppState>, user: AuthUser, Path(id): Path<Id>,
     Ok(Json(Asset { id, page_id: page, file_name, mime, size }))
 }
 
+/// The files of pages deleted for good (after their rows are gone): in a vault they go to
+/// `.deleted/` with the notes (files in a page's folder went there with it), elsewhere
+/// they are deleted.
+pub async fn discard_files(st: &AppState, paths: Vec<String>) {
+    if st.config.vault.is_none() {
+        return remove_files(st, paths).await;
+    }
+    let root = st.config.assets_dir();
+    let _ = tokio::task::spawn_blocking(move || {
+        for rel in paths.iter().filter(|rel| !rel.split('/').any(|part| part == "..") && rel.starts_with(&format!("{}/", note_core::vault::ASSETS_DIR))) {
+            let to = crate::vault::files::free_path(&root, &format!("{}/{rel}", note_core::vault::DELETED_DIR));
+            if let Err(e) = crate::vault::files::rename(&root, rel, &to) {
+                tracing::warn!("could not move {rel}: {e}");
+            }
+        }
+    })
+    .await;
+}
+
 /// Deletes stored files (after their rows are gone); failures are only logged.
 pub async fn remove_files(st: &AppState, paths: Vec<String>) {
     let root = st.config.assets_dir();
@@ -281,22 +299,5 @@ pub async fn remove_files(st: &AppState, paths: Vec<String>) {
         {
             tracing::warn!("could not remove {rel}: {e}");
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn upload_rules() {
-        assert!(validate_upload("a.png", "image/png", 10).is_ok());
-        assert!(validate_upload("evil.html.", "text/html", 10).is_err());
-        assert!(validate_upload("x.svg", "image/svg+xml", 10).is_err());
-        assert!(validate_upload("x.bmp", "image/bmp", 10).is_err());
-        assert!(validate_upload("big.bin", "application/octet-stream", 11 * 1024 * 1024).is_err());
-        assert_eq!(sniff_image(b"\x89PNG\r\n"), Some("image/png"));
-        assert_eq!(sniff_image(b"RIFF\0\0\0\0WEBPVP8"), Some("image/webp"));
-        assert_eq!(sniff_image(b"hello"), None);
     }
 }

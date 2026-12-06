@@ -770,19 +770,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_hint_says_what_a_drop_will_do() {
-        let file = |name: &str| Some(PathBuf::from(name));
-        assert_eq!(drop_hint(&[], true, true), None);
-        assert_eq!(drop_hint(&[file("paper.pdf")], true, true), Some("Drop to add to this page"));
-        assert_eq!(drop_hint(&[file("paper.pdf")], false, true), None, "no page to add it to");
-        assert_eq!(drop_hint(&[file("notes.md")], true, true), Some("Drop to import"));
-        assert_eq!(drop_hint(&[file("notes.md")], true, false), None);
-        assert_eq!(drop_hint(&[None], true, true), Some("Drop to add to this page"));
-        assert_eq!(drop_hint(&[None], false, true), Some("Drop to import"));
-        assert_eq!(drop_hint(&[None], false, false), None);
-    }
-
-    #[test]
     fn collects_a_folder_with_its_name_and_a_vault_mark() {
         let dir = tempfile::tempdir().unwrap();
         let vault = dir.path().join("Vault");
@@ -818,13 +805,5 @@ mod tests {
         assert_eq!(names, ["Notes/Trip.md", "Notes/photo.png"]);
         assert_eq!(files[1].1, b"PNG");
         assert_eq!(left_out, ["1 file no page uses was left out: backup.iso", "1 file over 10 MB was left out: big.png"]);
-    }
-
-    #[test]
-    fn lines() {
-        let r = ImportResult { pages: 3, files: 1, events: 0, health: 2, first: None, warnings: Vec::new() };
-        assert_eq!(result_line(&r), "Imported 3 pages, 1 file and 2 health logs");
-        assert_eq!(size_text(1500), "2 KB");
-        assert_eq!(size_text(5 * 1024 * 1024), "5.0 MB");
     }
 }

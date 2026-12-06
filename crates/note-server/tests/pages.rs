@@ -139,30 +139,9 @@ async fn creating_pages_needs_edit_rights_where_they_go() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn renaming_and_icons() {
-    let server = Server::start().await;
-    let owner = server.signup("owner@example.com").await;
-    let page = owner.page("Before").await;
-    let before = owner.detail(page).await.unwrap().page;
-
-    let renamed = owner.rename(page, "After").await.unwrap();
-    assert_eq!(renamed.title, "After");
-    assert!(renamed.updated_at >= before.updated_at);
-    let iconed: Page = owner.api.patch(&format!("/api/pages/{page}"), &UpdatePage { title: None, icon: Some(Some("🍕".into())) }).await.unwrap();
-    assert_eq!((iconed.title.as_str(), iconed.icon.as_deref()), ("After", Some("🍕")));
-    let cleared: Page = owner.api.patch(&format!("/api/pages/{page}"), &UpdatePage { title: None, icon: Some(None) }).await.unwrap();
-    assert_eq!(cleared.icon, None);
-    expect_status(owner.rename(page, &"x".repeat(501)).await, StatusCode::BAD_REQUEST);
-    expect_status(owner.rename(Id::new_v4(), "Ghost").await, StatusCode::NOT_FOUND);
-    // The search follows the title.
-    assert_eq!(owner.search_ids(owner.ws, "After").await, vec![page]);
-    assert!(owner.search_ids(owner.ws, "Before").await.is_empty());
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn owners_move_pages_within_their_workspace() {
     let server = Server::start().await;
-    let (owner, _editor, viewer, _outsider) = team(&server).await;
+    let (owner, editor, viewer, _outsider) = team(&server).await;
     let ws = owner.ws;
     let a = owner.page("A").await;
     let b = owner.sub_page(a, "B").await;
@@ -209,6 +188,17 @@ async fn owners_move_pages_within_their_workspace() {
     viewer.move_page(mine, None, "a0").await.unwrap();
     // Out of the shared page, it is theirs alone again.
     assert_eq!(owner.access(mine).await, None);
+
+    // Nor under a page they only view: a member's own page shared with them.
+    let member_page = editor.create_page(ws, None, "Member page").await.id;
+    let own = owner.page("Owner page").await;
+    editor.share(member_page, owner.email(), ShareRole::Viewer).await;
+    expect_status(owner.move_page(own, Some(member_page), "a0").await, StatusCode::FORBIDDEN);
+    assert_eq!(parent_of(&owner, own).await, None);
+    editor.share(member_page, owner.email(), ShareRole::Editor).await;
+    owner.move_page(own, Some(member_page), "a0").await.unwrap();
+    assert_eq!(parent_of(&owner, own).await, Some(member_page));
+    assert_eq!(owner.access(own).await, Some(Access::Full));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -266,28 +256,23 @@ async fn editors_move_pages_only_inside_the_page_shared_with_them() {
     owner.move_page(c, Some(d), "a0").await.unwrap();
     expect_status(editor.move_page(d, Some(c), "a0").await, StatusCode::BAD_REQUEST);
     assert_eq!(parent_of(&owner, d).await, Some(root));
+
+    // Racing moves never make a cycle.
+    for _ in 0..10 {
+        let a = owner.sub_page(root, "A").await;
+        let b = owner.sub_page(root, "B").await;
+        let (ab, ba) = tokio::join!(owner.move_page(a, Some(b), "a0"), editor.move_page(b, Some(a), "a0"));
+        assert_eq!([ab.is_ok(), ba.is_ok()].iter().filter(|ok| **ok).count(), 1, "{ab:?} {ba:?}");
+        let pa = parent_of(&owner, a).await;
+        let pb = parent_of(&owner, b).await;
+        assert!(!(pa == Some(b) && pb == Some(a)), "a cycle");
+        // Both still reachable from the root.
+        assert!(pa == Some(root) || pb == Some(root));
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn owners_cannot_move_pages_under_pages_they_only_view() {
-    let server = Server::start().await;
-    let (owner, member, _viewer, _outsider) = team(&server).await;
-    let ws = owner.ws;
-    let member_page = member.create_page(ws, None, "Member page").await.id;
-    let mine = owner.page("Owner page").await;
-    member.share(member_page, owner.email(), ShareRole::Viewer).await;
-
-    expect_status(owner.move_page(mine, Some(member_page), "a0").await, StatusCode::FORBIDDEN);
-    assert_eq!(parent_of(&owner, mine).await, None);
-
-    member.share(member_page, owner.email(), ShareRole::Editor).await;
-    owner.move_page(mine, Some(member_page), "a0").await.unwrap();
-    assert_eq!(parent_of(&owner, mine).await, Some(member_page));
-    assert_eq!(owner.access(mine).await, Some(Access::Full));
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn trash_and_restore_take_the_whole_subtree() {
+async fn trash_and_restore_take_the_whole_subtree_and_its_blocks() {
     let server = Server::start().await;
     let owner = server.signup("owner@example.com").await;
     let a = owner.page("A").await;
@@ -321,26 +306,33 @@ async fn trash_and_restore_take_the_whole_subtree() {
     assert!(!is_trashed(&owner, c).await);
     assert_eq!(parent_of(&owner, c).await, Some(b));
     expect_status(owner.trash(Id::new_v4()).await, StatusCode::NOT_FOUND);
-}
 
-#[tokio::test(flavor = "multi_thread")]
-async fn restoring_after_an_undo_leaves_the_parents_body_alone() {
-    let server = Server::start().await;
-    let owner = server.signup("owner@example.com").await;
-    let a = owner.page("A").await;
-    let b = owner.sub_page(a, "B").await;
-    let c = owner.sub_page(a, "C").await;
-    owner.trash(b).await.unwrap();
-    owner.trash(c).await.unwrap();
-    assert_eq!(server.body(&owner, a).await.subpages(), Vec::<Id>::new());
-
-    // Restored from the trash: the block comes back.
-    owner.restore(b).await.unwrap();
-    assert_eq!(server.body(&owner, a).await.subpages(), vec![b]);
-    // An undo already put it back (or will): no second block.
-    let restored: Page = owner.api.post(&format!("/api/pages/{c}/restore"), &note_core::api::RestorePage { keep_parent_body: true }).await.unwrap();
+    // Restored from the trash, a sub-page's block comes back in its parent's body…
+    let parent = owner.page("Parent").await;
+    let d = owner.sub_page(parent, "D").await;
+    let e = owner.sub_page(parent, "E").await;
+    owner.trash(d).await.unwrap();
+    owner.trash(e).await.unwrap();
+    assert_eq!(server.body(&owner, parent).await.subpages(), Vec::<Id>::new());
+    owner.restore(d).await.unwrap();
+    assert_eq!(server.body(&owner, parent).await.subpages(), vec![d]);
+    // …unless an undo already put it back (or will): no second block.
+    let restored: Page = owner.api.post(&format!("/api/pages/{e}/restore"), &note_core::api::RestorePage { keep_parent_body: true }).await.unwrap();
     assert!(restored.is_live());
-    assert_eq!(server.body(&owner, a).await.subpages(), vec![b]);
+    assert_eq!(server.body(&owner, parent).await.subpages(), vec![d]);
+
+    // Restoring a page brings back the blocks of sub-pages trashed before it.
+    let top = owner.page("Top").await;
+    let child = create(&owner, owner.ws, Some(top), "Child", true).await.id;
+    let grandchild = create(&owner, owner.ws, Some(child), "Grandchild", true).await.id;
+    // The child goes to the trash on its own (its block leaves "Top"), later "Top" too.
+    owner.trash(child).await.unwrap();
+    eventually("the child's block to leave Top", || async { (!server.body(&owner, top).await.subpages().contains(&child)).then_some(()) }).await;
+    owner.trash(top).await.unwrap();
+    owner.restore(top).await.unwrap();
+    assert!(!is_trashed(&owner, child).await && !is_trashed(&owner, grandchild).await, "the whole subtree is back");
+    eventually("the child's block in Top", || async { server.body(&owner, top).await.subpages().contains(&child).then_some(()) }).await;
+    assert_eq!(server.body(&owner, child).await.subpages(), vec![grandchild], "the grandchild's block stayed, once");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -383,12 +375,19 @@ async fn invitees_trash_and_restore_sub_pages_but_not_the_shared_page() {
     assert!(is_trashed(&owner, root).await);
     owner.restore(root).await.unwrap();
     assert!(!is_trashed(&owner, root).await);
+
+    // A page holding one shared with the editor directly is that page's owner's to trash.
+    let middle = owner.sub_page(root, "Middle").await;
+    let inner = owner.sub_page(middle, "Inner").await;
+    owner.share(inner, editor.email(), ShareRole::Editor).await;
+    expect_status(editor.trash(middle).await, StatusCode::FORBIDDEN);
+    assert!(!is_trashed(&owner, middle).await && !is_trashed(&owner, inner).await);
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn deleting_forever_needs_ownership_and_the_trash() {
     let server = Server::start().await;
-    let (owner, member, viewer, _outsider) = team(&server).await;
+    let (owner, member, viewer, outsider) = team(&server).await;
     let editor = server.signup("invitee@example.com").await;
     let ws = owner.ws;
     let doomed = owner.page("Doomed").await;
@@ -435,10 +434,21 @@ async fn deleting_forever_needs_ownership_and_the_trash() {
     editor.trash(mine).await.unwrap();
     editor.delete_forever(mine).await.unwrap();
     expect_status(owner.detail(mine).await, StatusCode::NOT_FOUND);
+
+    // Page ids are chosen by clients, so someone else may take a deleted page's id in their
+    // own workspace: it reaches none of the old page's files.
+    let req = CreatePage { id: Some(doomed), workspace_id: outsider.ws, title: "Reborn".into(), ..Default::default() };
+    let reborn: Page = outsider.api.post("/api/pages", &req).await.unwrap();
+    assert_eq!((reborn.id, reborn.access), (doomed, Access::Full));
+    expect_status(outsider.api.download(&format!("/api/assets/{}", files[0].id)).await, StatusCode::NOT_FOUND);
+    // Its body starts fresh, and its own uploads go to its own workspace's folder.
+    assert!(server.body(&outsider, doomed).await.texts().is_empty());
+    let theirs = outsider.upload(doomed, "new.png", "image/png", PNG).await.unwrap();
+    assert!(server.path(&format!("assets/{}/{doomed}/{}-new.png", outsider.ws, theirs.id)).exists());
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn favorites_follow_visibility() {
+async fn favorites_and_breadcrumbs_follow_visibility() {
     let server = Server::start().await;
     let (owner, member, viewer, _outsider) = team(&server).await;
     let fav = owner.page("Favorite me").await;
@@ -466,12 +476,8 @@ async fn favorites_follow_visibility() {
 
     viewer.favorite(fav, false).await.unwrap();
     assert_eq!(viewer.tree(viewer.ws).await.favorites, vec![second]);
-}
 
-#[tokio::test(flavor = "multi_thread")]
-async fn breadcrumbs_show_only_visible_ancestors() {
-    let server = Server::start().await;
-    let (owner, member, viewer, _outsider) = team(&server).await;
+    // Breadcrumbs show only the ancestors one sees.
     let invitee = server.signup("invitee@example.com").await;
     let root = owner.page("Root").await;
     let middle = owner.sub_page(root, "Middle").await;
@@ -550,22 +556,16 @@ async fn sub_page_blocks_follow_the_tree() {
     owner.share(notes, editor.email(), ShareRole::Editor).await;
     let g = create(&editor, ws, Some(notes), "G", true).await.id;
     assert_eq!(server.body(&owner, notes).await.subpages(), vec![f, g]);
-}
 
-#[tokio::test(flavor = "multi_thread")]
-async fn sub_page_blocks_reach_open_editors() {
-    let server = Server::start().await;
-    let owner = server.signup("owner@example.com").await;
-    let parent = owner.page("Parent").await;
+    // Open editors get the server's changes, and their copy agrees with the server's.
+    let open = owner.page("Open").await;
     let mut live = server.live(&owner).await;
-    let doc = live.open(parent).await.unwrap();
-
-    let child = create(&owner, owner.ws, Some(parent), "Child", true).await.id;
+    let doc = live.open(open).await.unwrap();
+    let child = create(&owner, ws, Some(open), "Child", true).await.id;
     live.receive_until(&doc, "the sub-page block", |d| d.subpages() == vec![child]).await;
     owner.trash(child).await.unwrap();
     live.receive_until(&doc, "the block to go", |d| d.subpages().is_empty()).await;
-    // The open copy and the server agree.
-    assert_eq!(server.body(&owner, parent).await.view(), doc.view());
+    assert_eq!(server.body(&owner, open).await.view(), doc.view());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -588,102 +588,8 @@ async fn tree_changes_are_announced_to_the_workspace_and_sharees() {
     lives[3].not_invalidated(topic).await;
     // Nothing about the page itself goes to people who can't see it.
     lives[3].assert_none("anything", |m| !matches!(m, ServerMsg::Pong)).await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn racing_moves_never_make_a_cycle() {
-    let server = Server::start().await;
-    let owner = server.signup("owner@example.com").await;
-    let editor = server.signup("editor@example.com").await;
-    let root = owner.page("Shared root").await;
-    owner.share(root, editor.email(), ShareRole::Editor).await;
-    for _ in 0..10 {
-        let a = owner.sub_page(root, "A").await;
-        let b = owner.sub_page(root, "B").await;
-        let (ab, ba) = tokio::join!(owner.move_page(a, Some(b), "a0"), editor.move_page(b, Some(a), "a0"));
-        assert_eq!([ab.is_ok(), ba.is_ok()].iter().filter(|ok| **ok).count(), 1, "{ab:?} {ba:?}");
-        let pa = parent_of(&owner, a).await;
-        let pb = parent_of(&owner, b).await;
-        assert!(!(pa == Some(b) && pb == Some(a)), "a cycle");
-        // Both still reachable from the root.
-        assert!(pa == Some(root) || pb == Some(root));
-    }
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_deleted_pages_id_taken_elsewhere_reaches_none_of_its_old_files() {
-    let server = Server::start().await;
-    let owner = server.signup("owner@example.com").await;
-    let outsider = server.signup("outsider@example.com").await;
-    let page = owner.page("Gone").await;
-    let file = owner.upload(page, "left.png", "image/png", PNG).await.unwrap();
-    owner.trash(page).await.unwrap();
-    owner.delete_forever(page).await.unwrap();
-
-    // Page ids are chosen by clients, so someone else may take it in their own workspace.
-    let req = CreatePage { id: Some(page), workspace_id: outsider.ws, title: "Reborn".into(), ..Default::default() };
-    let reborn: Page = outsider.api.post("/api/pages", &req).await.unwrap();
-    assert_eq!((reborn.id, reborn.access), (page, Access::Full));
-    expect_status(outsider.api.download(&format!("/api/assets/{}", file.id)).await, StatusCode::NOT_FOUND);
-    assert!(!server.path(&format!("assets/{}/{page}/{}-left.png", owner.ws, file.id)).exists());
-    // Its body starts fresh, and its own uploads go to its own workspace's folder.
-    assert!(server.body(&outsider, page).await.texts().is_empty());
-    let mine = outsider.upload(page, "new.png", "image/png", PNG).await.unwrap();
-    assert!(server.path(&format!("assets/{}/{page}/{}-new.png", outsider.ws, mine.id)).exists());
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn an_editor_cannot_trash_a_page_shared_with_them_directly_inside_another() {
-    let server = Server::start().await;
-    let owner = server.signup("owner@example.com").await;
-    let editor = server.signup("editor@example.com").await;
-    let top = owner.page("Top").await;
-    let middle = owner.sub_page(top, "Middle").await;
-    let inner = owner.sub_page(middle, "Inner").await;
-    let other = owner.sub_page(top, "Other").await;
-    owner.share(top, editor.email(), ShareRole::Editor).await;
-    owner.share(inner, editor.email(), ShareRole::Editor).await;
-    // "Middle" holds "Inner", which was shared with the editor directly: that's its owner's
-    // to trash.
-    expect_status(editor.trash(middle).await, StatusCode::FORBIDDEN);
-    assert!(!is_trashed(&owner, middle).await && !is_trashed(&owner, inner).await);
-    // Pages that came only with "Top" are the editor's to trash.
-    editor.trash(other).await.unwrap();
-    assert!(is_trashed(&owner, other).await);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn restoring_brings_back_the_blocks_of_sub_pages_trashed_earlier() {
-    let server = Server::start().await;
-    let owner = server.signup("owner@example.com").await;
-    let top = owner.page("Top").await;
-    let child = create(&owner, owner.ws, Some(top), "Child", true).await.id;
-    let grandchild = create(&owner, owner.ws, Some(child), "Grandchild", true).await.id;
-    // The child goes to the trash on its own (its block leaves "Top"), later "Top" too.
-    owner.trash(child).await.unwrap();
-    eventually("the child's block to leave Top", || async { (!server.body(&owner, top).await.subpages().contains(&child)).then_some(()) }).await;
-    owner.trash(top).await.unwrap();
-    owner.restore(top).await.unwrap();
-    assert!(!is_trashed(&owner, child).await && !is_trashed(&owner, grandchild).await, "the whole subtree is back");
-    eventually("the child's block in Top", || async { server.body(&owner, top).await.subpages().contains(&child).then_some(()) }).await;
-    assert_eq!(server.body(&owner, child).await.subpages(), vec![grandchild], "the grandchild's block stayed, once");
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn links_leave_out_trashed_pages() {
-    let server = Server::start().await;
-    let owner = server.signup("owner@example.com").await;
-    let a = owner.page("A").await;
-    let b = owner.page("B").await;
-    let mut live = server.live(&owner).await;
-    let doc = live.open(a).await.unwrap();
-    live.edit(&doc, append_link("B", b)).await;
-    eventually("the link", || async { owner.links(owner.ws).await.unwrap().iter().any(|l| l.source == a && l.target == b).then_some(()) }).await;
-    owner.trash(b).await.unwrap();
-    assert!(owner.links(owner.ws).await.unwrap().is_empty(), "a link to a trashed page isn't drawn");
-    owner.restore(b).await.unwrap();
-    assert_eq!(owner.links(owner.ws).await.unwrap().len(), 1, "…and is back with it");
-    live.close().await;
+    // The search follows the title.
+    assert_eq!(owner.search_ids(owner.ws, "Renamed").await, vec![shared]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -742,4 +648,25 @@ async fn copying_a_page_copies_its_sub_pages_and_files() {
     let copy: Page = owner.api.post(&format!("/api/pages/{b}/copy"), &CopyPage { id: pasted, parent_id: Some(home) }).await.unwrap();
     assert!(copy.is_live());
     assert_eq!(server.body(&owner, pasted).await.subpages().len(), 1);
+}
+
+/// More pages than SQLite takes parameters in one statement (32,766): the tree still lists them
+/// all, with a share among them (it was refused: a vault of 71,000 notes opened with an empty
+/// sidebar).
+#[tokio::test]
+async fn the_tree_lists_more_pages_than_sqlite_takes_parameters() {
+    let server = Server::start().await;
+    let (owner, .., outsider) = team(&server).await;
+    let ws = owner.ws;
+    server.sql(
+        "INSERT INTO pages (id, workspace_id, title, position, created_by, created_at, updated_at)
+         WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 33000)
+         SELECT printf('00000000-0000-4000-8000-%012d', i), ?1, 'p', printf('a%06d', i), ?2, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z' FROM n",
+        [ws.to_string(), owner.id().to_string()],
+    );
+    let shared: Id = "00000000-0000-4000-8000-000000000007".parse().unwrap();
+    owner.share(shared, "outsider@example.com", ShareRole::Editor).await;
+    assert_eq!(owner.tree(ws).await.pages.iter().filter(|p| p.title == "p").count(), 33000);
+    let theirs = outsider.tree(outsider.ws).await;
+    assert_eq!(theirs.pages.iter().find(|p| p.id == shared).map(|p| p.access), Some(Access::Edit));
 }

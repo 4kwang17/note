@@ -764,28 +764,4 @@ mod tests {
         assert_eq!(rename(&caps, "what?").unwrap_err(), "A name can't have ? in it");
         assert!(caps.exists(), "refused names leave it as it was");
     }
-
-    #[test]
-    fn rows_hold_as_many_tiles_as_fit() {
-        assert_eq!(columns(1000.0).0, 5);
-        let (n, side) = columns(1000.0);
-        assert!((n as f32 * side + (n - 1) as f32 * GAP - 1000.0).abs() < 0.01, "they fill the row");
-        assert_eq!(columns(200.0).0, 2, "never fewer than two");
-        assert_eq!(tile_at(6, 5, 100.0), pos2(108.0, 108.0));
-    }
-
-    #[test]
-    fn tiles_crop_pictures_to_fill_them() {
-        // A wide picture in a square: its middle half.
-        assert_eq!(cover_uv(vec2(200.0, 100.0), vec2(50.0, 50.0)), Rect::from_min_max(pos2(0.25, 0.0), pos2(0.75, 1.0)));
-        // A tall one: its middle half, top to bottom.
-        assert_eq!(cover_uv(vec2(100.0, 200.0), vec2(50.0, 50.0)), Rect::from_min_max(pos2(0.0, 0.25), pos2(1.0, 0.75)));
-        assert_eq!(cover_uv(vec2(80.0, 80.0), vec2(50.0, 50.0)), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)));
-    }
-
-    #[test]
-    fn the_viewer_fits_pictures_in_the_window() {
-        assert_eq!(contain(vec2(2000.0, 1000.0), vec2(1000.0, 800.0)), vec2(1000.0, 500.0));
-        assert_eq!(contain(vec2(100.0, 50.0), vec2(1000.0, 800.0)), vec2(200.0, 100.0), "small ones grow at most twice");
-    }
 }

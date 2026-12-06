@@ -51,7 +51,7 @@ pub fn vault_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("NOTES_VAULT") {
         return PathBuf::from(dir);
     }
-    notes_folder(&exe_dir()).join("NOTE")
+    notes_dir().join("NOTE")
 }
 
 /// Notes' voice server (`server.py`, its Python in `.venv/`, its models): `voice/` in the
@@ -60,7 +60,7 @@ pub fn voice_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("NOTES_VOICE_DIR") {
         return PathBuf::from(dir);
     }
-    notes_folder(&exe_dir()).join("voice")
+    notes_dir().join("voice")
 }
 
 /// Where the study site is kept (its lessons in `content/`, slide pictures in `slides/`):
@@ -69,12 +69,17 @@ pub fn study_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("NOTES_STUDY_SITE") {
         return PathBuf::from(dir);
     }
-    notes_folder(&exe_dir()).join("study")
+    notes_dir().join("study")
 }
 
 /// The study site the import finds by itself: [`study_dir`], when its lessons are there.
 pub fn study_site_dir() -> Option<PathBuf> {
     Some(study_dir()).filter(|d| crate::ui::import::is_study_site(d))
+}
+
+/// The Notes folder of this Notes (see [`notes_folder`]).
+pub fn notes_dir() -> PathBuf {
+    notes_folder(&exe_dir())
 }
 
 fn exe_dir() -> PathBuf {

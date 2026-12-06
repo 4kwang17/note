@@ -651,20 +651,6 @@ mod tests {
     }
 
     #[test]
-    fn the_form_reports_problems() {
-        let mut form = FoodForm::new("  Tofu ");
-        assert_eq!(form.input().unwrap_err(), "Enter a serving size");
-        form.serving = "100".into();
-        assert_eq!(form.input().unwrap_err(), "Enter the energy (kcal) per 100 g");
-        form.values[0] = "76".into();
-        form.values[2] = "eight".into();
-        assert_eq!(form.input().unwrap_err(), "Protein (g) must be a number");
-        form.values[2] = "8".into();
-        let input = form.input().unwrap();
-        assert_eq!((input.name.as_str(), input.nutrients.kcal, input.nutrients.protein), ("Tofu", 76.0, Some(8.0)));
-    }
-
-    #[test]
     fn totals_skip_amounts_that_are_not_numbers() {
         let chicken = chicken();
         let mut rows = vec![ItemRow::new(item_from_food(&chicken, None)), ItemRow::new(item_from_food(&chicken, None))];

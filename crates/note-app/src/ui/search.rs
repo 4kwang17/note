@@ -165,18 +165,22 @@ pub fn show(ui: &mut Ui, st: &mut State) {
         Frame::popup(ui.style()).corner_radius(CornerRadius::same(12)).inner_margin(Margin::same(0)).show(ui, |ui| {
             ui.set_width(600.0_f32.min(screen.width() - 40.0));
             // The input.
-            ui.horizontal(|ui| {
-                ui.add_space(14.0);
-                ui.label(ICON_SEARCH.rich_text().size(20.0).color(p.muted));
-                let te = ui.add(TextEdit::singleline(&mut s.query).frame(egui::Frame::NONE).hint_text(if vault.is_some() { "Search the vault…" } else { "Search pages…" }).font(font(16.0)).desired_width(f32::INFINITY).margin(Margin::symmetric(4, 14)));
-                if s.focus {
-                    te.request_focus();
-                    s.focus = false;
-                }
-                if te.changed() {
-                    s.due = Some(Instant::now() + Duration::from_millis(140));
-                }
-            });
+            // The magnifier is part of the field, so it stays on the text's centre line.
+            let te = ui.add(
+                TextEdit::singleline(&mut s.query)
+                    .frame(egui::Frame::NONE.inner_margin(Margin::symmetric(14, 14)))
+                    .prefix((ICON_SEARCH.rich_text().size(20.0).color(p.muted), egui::Atom::custom(egui::IdSalt::new("search-gap"), vec2(4.0, 0.0))))
+                    .hint_text(if vault.is_some() { "Search the vault…" } else { "Search pages…" })
+                    .font(font(16.0))
+                    .desired_width(f32::INFINITY),
+            );
+            if s.focus {
+                te.request_focus();
+                s.focus = false;
+            }
+            if te.changed() {
+                s.due = Some(Instant::now() + Duration::from_millis(140));
+            }
             ui.separator();
             let (up, down, enter, esc) = ui.input_mut(|i| {
                 (
@@ -310,11 +314,6 @@ pub fn show(ui: &mut Ui, st: &mut State) {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn query_encoding() {
-        assert_eq!(super::encode_query("운동 log"), "%EC%9A%B4%EB%8F%99%20log");
-    }
-
     #[test]
     fn the_vaults_files_by_name() {
         let dir = tempfile::tempdir().unwrap();

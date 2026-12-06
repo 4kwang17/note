@@ -92,11 +92,11 @@ pub fn insert_page(
     body: Option<&[u8]>,
 ) -> ApiResult<()> {
     let now = db::now_ts();
-    tx.execute(
+    tx.prepare_cached(
         "INSERT INTO pages (id, workspace_id, parent_id, title, icon, position, created_by, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        params![id_str(id), id_str(workspace), parent.map(id_str), title, icon, position, id_str(user), now, now],
-    )?;
+    )?
+    .execute(params![id_str(id), id_str(workspace), parent.map(id_str), title, icon, position, id_str(user), now, now])?;
     let state = match body {
         Some(b) => b.to_vec(),
         None => docs::initial_state(),
@@ -135,32 +135,39 @@ async fn tree(State(st): State<AppState>, user: AuthUser, Path(workspace): Path<
         .db
         .run(move |c| {
             require_member(c, workspace, user.id)?;
-            let pages = access::visible_pages(c, user.id, &user.email, workspace)?;
-            let shares = access::relevant_shares(c, &user.email, &pages)?;
-            let visible: std::collections::HashSet<Id> = pages.iter().map(|p| p.id).collect();
-            let mut stmt = c.prepare("SELECT page_id FROM favorites WHERE user_id = ? ORDER BY created_at, rowid")?;
-            let favorites: Vec<Id> = stmt
-                .query_map([id_str(user.id)], |r| db::get_id(r, "page_id"))?
-                .collect::<Result<Vec<_>, _>>()?
-                .into_iter()
-                .filter(|id| visible.contains(id))
-                .collect();
-            let mut sharer_names = HashMap::new();
-            for s in shares.iter().filter(|s| s.email == user.email) {
-                if let Some(by) = s.created_by
-                    && !sharer_names.contains_key(&by)
-                    && let Some(name) = optional(c.query_row("SELECT name, email FROM users WHERE id = ?", [id_str(by)], |r| {
-                        let (n, e): (String, String) = (r.get(0)?, r.get(1)?);
-                        Ok(if n.trim().is_empty() { e } else { n })
-                    }))?
-                {
-                    sharer_names.insert(by, name);
-                }
-            }
-            Ok(PageTree { pages, shares, favorites, sharer_names })
+            page_tree(c, &user, workspace)
         })
         .await?;
     Ok(Json(tree))
+}
+
+/// What the sidebar shows of a workspace: the pages the user can see (with pages shared with
+/// them from elsewhere), the shares among them, favourites and who shared what. Membership is
+/// the caller's to check (a hosted page's guests see it without being members).
+pub fn page_tree(c: &Connection, user: &AuthUser, workspace: Id) -> ApiResult<PageTree> {
+    let pages = access::visible_pages(c, user.id, &user.email, workspace)?;
+    let shares = access::relevant_shares(c, &user.email, &pages)?;
+    let visible: std::collections::HashSet<Id> = pages.iter().map(|p| p.id).collect();
+    let mut stmt = c.prepare("SELECT page_id FROM favorites WHERE user_id = ? ORDER BY created_at, rowid")?;
+    let favorites: Vec<Id> = stmt
+        .query_map([id_str(user.id)], |r| db::get_id(r, "page_id"))?
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .filter(|id| visible.contains(id))
+        .collect();
+    let mut sharer_names = HashMap::new();
+    for s in shares.iter().filter(|s| s.email == user.email) {
+        if let Some(by) = s.created_by
+            && !sharer_names.contains_key(&by)
+            && let Some(name) = optional(c.query_row("SELECT name, email FROM users WHERE id = ?", [id_str(by)], |r| {
+                let (n, e): (String, String) = (r.get(0)?, r.get(1)?);
+                Ok(if n.trim().is_empty() { e } else { n })
+            }))?
+        {
+            sharer_names.insert(by, name);
+        }
+    }
+    Ok(PageTree { pages, shares, favorites, sharer_names })
 }
 
 async fn create(State(st): State<AppState>, user: AuthUser, Json(req): Json<CreatePage>) -> ApiResult<Json<Page>> {
@@ -350,7 +357,15 @@ async fn trash(State(st): State<AppState>, user: AuthUser, Path(id): Path<Id>) -
             }
             let (ws, parent): (Id, Option<Id>) =
                 tx.query_row("SELECT workspace_id, parent_id FROM pages WHERE id = ?", [id_str(id)], |r| Ok((db::get_id(r, "workspace_id")?, db::get_opt_id(r, "parent_id")?)))?;
-            let now = db::now_ts();
+            // Restoring tells sub-pages trashed on their own before by their earlier time, so
+            // this time comes after theirs, also within the same millisecond.
+            let mut now = db::now_ts();
+            for page in &subtree {
+                let at: Option<String> = tx.query_row("SELECT deleted_at FROM pages WHERE id = ?", [id_str(*page)], |r| r.get(0))?;
+                if let Some(at) = at.filter(|at| *at >= now) {
+                    now = db::ts(db::parse_ts(&at) + chrono::Duration::milliseconds(1));
+                }
+            }
             for page in subtree {
                 tx.execute("UPDATE pages SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL", params![now, id_str(page)])?;
             }
@@ -530,7 +545,7 @@ async fn copy(State(st): State<AppState>, user: AuthUser, Path(id): Path<Id>, Js
     let mut copied_files = Vec::new();
     for (old, path, name, mime, size) in files {
         let (asset, page) = (Id::new_v4(), owner[&old]);
-        let rel = format!("{}/{asset}-{}", st.config.upload_folder(workspace, page), note_core::export::safe_name(&name));
+        let rel = crate::vault::upload_path(&st, workspace, page, asset, &name).await;
         let to = root.join(&rel);
         if let Some(dir) = to.parent() {
             tokio::fs::create_dir_all(dir).await?;
@@ -631,7 +646,7 @@ async fn delete_forever(State(st): State<AppState>, user: AuthUser, Path(id): Pa
     for page in ids {
         st.docs.close(page, "This page was deleted");
     }
-    crate::assets::remove_files(&st, files).await;
+    crate::assets::discard_files(&st, files).await;
     notify_pages(&st, workspace).await;
     Ok(Json(()))
 }

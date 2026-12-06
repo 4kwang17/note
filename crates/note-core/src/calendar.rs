@@ -564,26 +564,28 @@ mod tests {
     }
 
     #[test]
-    fn month_grid_has_42_days_from_the_monday_on_or_before_the_1st() {
+    fn month_grid_has_42_days_and_weeks_start_on_monday_and_step() {
         let days = month_grid(day(2026, 10, 15));
         assert_eq!(days.len(), 42);
         assert_eq!(days[0], day(2026, 9, 28));
         assert_eq!(days[3], day(2026, 10, 1));
         assert_eq!(days[41], day(2026, 11, 8));
         assert_eq!(month_grid(day(2026, 6, 20))[0], day(2026, 6, 1));
-    }
-
-    #[test]
-    fn week_runs_monday_to_sunday() {
+        // Weeks run Monday to Sunday.
         assert_eq!(
             week_days(day(2026, 10, 11)),
             (5..=11).map(|d| day(2026, 10, d)).collect::<Vec<_>>()
         );
         assert_eq!(week_days(day(2026, 10, 5))[0], day(2026, 10, 5));
-    }
-
-    #[test]
-    fn steps_by_month_from_the_1st_and_by_week() {
+        assert_eq!(
+            visible_range(day(2026, 10, 9), CalendarView::Week),
+            (day(2026, 10, 5), day(2026, 10, 11))
+        );
+        assert_eq!(
+            visible_range(day(2026, 10, 9), CalendarView::Month),
+            (day(2026, 9, 28), day(2026, 11, 8))
+        );
+        // Steps go by month from the 1st, and by week.
         assert_eq!(
             step_anchor(day(2026, 1, 31), CalendarView::Month, 1),
             day(2026, 2, 1)
@@ -607,19 +609,7 @@ mod tests {
     }
 
     #[test]
-    fn visible_range_spans_the_grid() {
-        assert_eq!(
-            visible_range(day(2026, 10, 9), CalendarView::Week),
-            (day(2026, 10, 5), day(2026, 10, 11))
-        );
-        assert_eq!(
-            visible_range(day(2026, 10, 9), CalendarView::Month),
-            (day(2026, 9, 28), day(2026, 11, 8))
-        );
-    }
-
-    #[test]
-    fn range_instants_run_from_local_midnight_to_the_midnight_after() {
+    fn ranges_run_from_local_midnight_to_the_midnight_after() {
         let r = range_instants(day(2026, 10, 5), day(2026, 10, 11), &zone(9));
         assert_eq!(
             (r.first_day, r.last_day),
@@ -630,12 +620,9 @@ mod tests {
         let dst = range_instants(day(2026, 3, 23), day(2026, 3, 29), &Berlin);
         assert_eq!(dst.from, utc("2026-03-22T23:00:00Z"));
         assert_eq!(dst.to, utc("2026-03-29T22:00:00Z"));
-    }
 
-    #[test]
-    fn events_in_range() {
+        // What's in a range.
         let tz = zone(9);
-        let r = range_instants(day(2026, 10, 5), day(2026, 10, 11), &tz);
         assert!(event_in_range(
             &timed(
                 at(&tz, (2026, 10, 4), 23, 0),
@@ -664,7 +651,7 @@ mod tests {
     }
 
     #[test]
-    fn timed_event_ending_at_midnight_does_not_spill_into_the_next_day() {
+    fn timed_events_cover_their_days_without_spilling_past_midnight() {
         for tz in zones() {
             let e = timed(
                 at(&tz, (2026, 10, 9), 22, 0),
@@ -684,12 +671,7 @@ mod tests {
                 event_day_range(&zero, &tz),
                 (day(2026, 10, 10), day(2026, 10, 10))
             );
-        }
-    }
-
-    #[test]
-    fn overnight_event_covers_both_days() {
-        for tz in zones() {
+            // An overnight event covers both days.
             let e = timed(
                 at(&tz, (2026, 10, 9), 22, 0),
                 at(&tz, (2026, 10, 10), 2, 0),
@@ -739,7 +721,7 @@ mod tests {
     }
 
     #[test]
-    fn moving_an_all_day_event_shifts_its_dates() {
+    fn moving_shifts_dates_and_keeps_the_local_time_of_day() {
         let e = all_day(day(2026, 10, 8), day(2026, 10, 10), "e");
         let moved = move_event(&(&e).into(), day(2026, 10, 9), day(2026, 10, 20), &zone(0));
         assert_eq!(
@@ -747,24 +729,8 @@ mod tests {
             (Some(day(2026, 10, 19)), Some(day(2026, 10, 21)))
         );
         assert!(moved.all_day && moved.starts_at.is_none());
-    }
 
-    #[test]
-    fn moving_keeps_the_local_time_of_day() {
-        for tz in zones() {
-            let e = timed(
-                at(&tz, (2026, 3, 20), 9, 30),
-                at(&tz, (2026, 3, 20), 10, 15),
-                "e",
-            );
-            let moved = move_event(&(&e).into(), day(2026, 3, 20), day(2026, 4, 3), &tz);
-            assert_eq!(moved.starts_at, Some(at(&tz, (2026, 4, 3), 9, 30)));
-            assert_eq!(moved.ends_at, Some(at(&tz, (2026, 4, 3), 10, 15)));
-        }
-    }
-
-    #[test]
-    fn moving_keeps_the_local_time_of_day_across_a_dst_change() {
+        // A timed one keeps its local time of day, across a DST change too.
         let e = timed(
             at(&Berlin, (2026, 3, 20), 9, 30),
             at(&Berlin, (2026, 3, 20), 10, 15),
@@ -808,7 +774,7 @@ mod tests {
     }
 
     #[test]
-    fn timed_slot_places_an_event_by_minutes_from_midnight() {
+    fn timed_slot_places_events_by_minutes_from_midnight_scaled_on_dst_days() {
         for tz in zones() {
             let e = timed(
                 at(&tz, (2026, 10, 9), 9, 30),
@@ -816,12 +782,7 @@ mod tests {
                 "e",
             );
             assert_eq!(timed_slot(&e, day(2026, 10, 9), &tz), Some((570.0, 90.0)));
-        }
-    }
-
-    #[test]
-    fn timed_slot_clips_overnight_events_and_keeps_a_minimum_height() {
-        for tz in zones() {
+            // Overnight events are clipped; short ones keep a minimum height.
             let e = timed(
                 at(&tz, (2026, 10, 9), 23, 0),
                 at(&tz, (2026, 10, 10), 1, 0),
@@ -839,10 +800,7 @@ mod tests {
                 Some(15.0)
             );
         }
-    }
-
-    #[test]
-    fn timed_slot_ignores_all_day_events_and_other_days() {
+        // All-day events and other days have no slot.
         let tz = zone(9);
         assert_eq!(
             timed_slot(
@@ -858,10 +816,8 @@ mod tests {
             "e",
         );
         assert_eq!(timed_slot(&e, day(2026, 10, 12), &tz), None);
-    }
 
-    #[test]
-    fn timed_slot_scales_short_and_long_dst_days_to_the_grid() {
+        // Short and long DST days are scaled to the grid.
         let close =
             |(a, b): (f32, f32), (c, d): (f32, f32)| (a - c).abs() < 1e-3 && (b - d).abs() < 1e-3;
         let noon = timed(
