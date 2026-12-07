@@ -19,7 +19,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use note_core::api::{Id, Topic};
-use note_core::vault::{CalendarMeta, FoodsMeta, HealthMeta, PageMeta, VaultMeta};
+use note_core::vault::{FoodsMeta, HealthMeta, PageMeta, VaultMeta};
 use rusqlite::params;
 
 use crate::AppState;
@@ -37,7 +37,6 @@ const POLL: Duration = Duration::from_secs(30);
 pub(crate) struct Dirty {
     pages: HashSet<Id>,
     tree: bool,
-    calendar: bool,
     health: bool,
     foods: bool,
     meta: bool,
@@ -45,11 +44,11 @@ pub(crate) struct Dirty {
 
 impl Dirty {
     fn any(&self) -> bool {
-        !self.pages.is_empty() || self.tree || self.calendar || self.health || self.foods || self.meta
+        !self.pages.is_empty() || self.tree || self.health || self.foods || self.meta
     }
 
     fn everything() -> Dirty {
-        Dirty { pages: HashSet::new(), tree: true, calendar: true, health: true, foods: true, meta: true }
+        Dirty { pages: HashSet::new(), tree: true, health: true, foods: true, meta: true }
     }
 }
 
@@ -57,7 +56,6 @@ impl Dirty {
 #[derive(Default)]
 pub(crate) struct Synced {
     pages: HashMap<Id, PageMeta>,
-    calendar: CalendarMeta,
     health: HealthMeta,
     foods: FoodsMeta,
     meta: VaultMeta,
@@ -101,7 +99,6 @@ impl Vault {
             let mut d = self.dirty.lock().expect("vault");
             match topic {
                 Topic::Pages { .. } | Topic::Shares => d.tree = true,
-                Topic::Calendar { .. } => d.calendar = true,
                 Topic::Health { .. } | Topic::Profile => d.health = true,
                 Topic::Foods { .. } => d.foods = true,
                 Topic::Workspaces | Topic::Favorites => d.meta = true,
@@ -125,12 +122,10 @@ pub(crate) struct PageRow {
     pub icon: Option<String>,
     pub position: String,
     pub deleted: bool,
-    pub daily_root: bool,
-    pub daily_date: Option<chrono::NaiveDate>,
 }
 
 pub(crate) fn load_rows(conn: &rusqlite::Connection, workspace: Id) -> ApiResult<Vec<PageRow>> {
-    let mut stmt = conn.prepare("SELECT id, parent_id, title, icon, position, deleted_at, daily_root, daily_date FROM pages WHERE workspace_id = ?")?;
+    let mut stmt = conn.prepare("SELECT id, parent_id, title, icon, position, deleted_at FROM pages WHERE workspace_id = ?")?;
     let rows = stmt
         .query_map([id_str(workspace)], |r| {
             Ok(PageRow {
@@ -140,8 +135,6 @@ pub(crate) fn load_rows(conn: &rusqlite::Connection, workspace: Id) -> ApiResult
                 icon: r.get("icon")?,
                 position: r.get("position")?,
                 deleted: r.get::<_, Option<String>>("deleted_at")?.is_some(),
-                daily_root: r.get::<_, i64>("daily_root")? != 0,
-                daily_date: db::get_opt_date(r, "daily_date")?,
             })
         })?
         .collect::<Result<_, _>>()?;
@@ -321,9 +314,6 @@ async fn resume(st: &AppState, vault: &Vault, s: &mut Synced) -> anyhow::Result<
     })
     .await??;
     let unchanged = |path: &str| std::fs::metadata(files::abs(&vault.root, path)).ok().map(|m| Seen::of(&m)).is_some_and(|now| seen.get(path) == Some(&now));
-    if unchanged(note_core::vault::CALENDAR_META) {
-        s.calendar = ingest::read_json(&vault.root, note_core::vault::CALENDAR_META).unwrap_or_default();
-    }
     if unchanged(note_core::vault::HEALTH_META) {
         s.health = ingest::read_json(&vault.root, note_core::vault::HEALTH_META).unwrap_or_default();
     }
@@ -360,13 +350,9 @@ pub fn spawn(st: AppState, mut stop: tokio::sync::oneshot::Receiver<()>) -> Opti
     let vault = st.vault.clone()?;
     Some(tokio::spawn(async move {
         let (tx, mut changes) = tokio::sync::mpsc::unbounded_channel::<()>();
-        let root = vault.root.clone();
-        // Changes in the gallery's folder aren't the workspace's.
-        let in_gallery = move |path: &std::path::Path| path.strip_prefix(&root).ok().and_then(|rel| rel.components().next()).is_some_and(|c| c.as_os_str().to_string_lossy().eq_ignore_ascii_case(note_core::vault::GALLERY_DIR));
         let watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
             if let Ok(event) = res
                 && !event.kind.is_access()
-                && !(!event.paths.is_empty() && event.paths.iter().all(|p| in_gallery(p)))
             {
                 let _ = tx.send(());
             }

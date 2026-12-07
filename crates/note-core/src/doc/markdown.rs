@@ -54,7 +54,7 @@ pub fn escape_link_text(s: &str) -> String {
 }
 
 fn is_word(c: Option<char>) -> bool {
-    c.is_some_and(|c| c.is_alphanumeric())
+    c.is_some_and(char::is_alphanumeric)
 }
 
 /// Escapes inline Markdown syntax in plain text.
@@ -93,7 +93,7 @@ fn escape_line_start(line: &str) -> String {
         }
         Some(d) if d.is_ascii_digit() => {
             // `1. ` / `1) ` would start an ordered list.
-            let digits: String = trimmed.chars().take_while(|c| c.is_ascii_digit()).collect();
+            let digits: String = trimmed.chars().take_while(char::is_ascii_digit).collect();
             let after = &trimmed[digits.len()..];
             if (after.starts_with(". ") || after.starts_with(") ") || after == "." || after == ")") && digits.len() <= 9 {
                 format!("{indent}{digits}\\{after}")
@@ -275,7 +275,7 @@ fn fenced(text: &str, info: &str) -> String {
 }
 
 fn media_markdown(b: &Block) -> String {
-    let url = if !b.props.asset.is_empty() { asset_url(&b.props.asset) } else { b.props.url.trim().to_owned() };
+    let url = if b.props.asset.is_empty() { b.props.url.trim().to_owned() } else { asset_url(&b.props.asset) };
     if url.is_empty() {
         return String::new();
     }

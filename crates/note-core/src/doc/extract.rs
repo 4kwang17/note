@@ -3,7 +3,7 @@
 use super::{Block, BlockType, DocView};
 
 fn cell_texts(b: &Block) -> impl Iterator<Item = &str> {
-    b.rows.iter().flatten().map(|c| c.as_str()).filter(|s| !s.is_empty())
+    b.rows.iter().flatten().map(super::super::rich::RichText::as_str).filter(|s| !s.is_empty())
 }
 
 /// One line per block (children after their parent); blocks without text are skipped.

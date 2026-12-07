@@ -5,21 +5,13 @@ use std::time::{Duration, Instant};
 
 use egui_kittest::Harness;
 use note_app::NotesApp;
-use note_app::app::State;
 use note_app::editor::CursorReq;
 use note_app::net::LiveStatus;
-use note_core::api::{AuthResponse, Me, SignupRequest};
 use note_core::doc::TextTarget;
 
-fn wait(h: &mut Harness<'_, NotesApp>, what: &str, cond: impl Fn(&State) -> bool) {
-    let start = Instant::now();
-    while !cond(&h.state().state) {
-        h.step();
-        std::thread::sleep(Duration::from_millis(10));
-        assert!(start.elapsed() < Duration::from_secs(30), "timed out waiting for {what}");
-    }
-    h.run_steps(3);
-}
+mod common;
+
+use common::{local_account, wait};
 
 #[test]
 fn offline_edits_sync_after_reconnect() {
@@ -27,7 +19,6 @@ fn offline_edits_sync_after_reconnect() {
     // SAFETY: the only test in this binary.
     unsafe {
         std::env::set_var("NOTES_HOME", home.path());
-        std::env::set_var("NOTES_FILES_HOME", home.path().join("Home"));
     }
     // A fixed free port, so the restarted server is found at the same address.
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
@@ -35,13 +26,7 @@ fn offline_edits_sync_after_reconnect() {
     {
         let st = &mut h.state_mut().state;
         st.prefs.local_port = port;
-        st.start_local().expect("local server");
-        let api = st.net.api.clone();
-        let req = SignupRequest { email: "off@example.com".into(), password: "correct horse".into(), name: "Off".into() };
-        let auth: AuthResponse = st.net.rt.block_on(api.post("/api/auth/signup", &req)).unwrap();
-        api.set_token(Some(auth.token));
-        let me: Me = st.net.rt.block_on(api.get("/api/me")).unwrap();
-        st.signed_in(me);
+        local_account(st, "off@example.com", "Off");
     }
     wait(&mut h, "the page", |st| st.editor.as_ref().is_some_and(|e| e.synced) && st.live == LiveStatus::Connected);
     let page = h.state().state.editor.as_ref().unwrap().page_id;

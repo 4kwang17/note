@@ -257,7 +257,7 @@ impl Docs {
     }
 
     /// Starts syncing a page for a connection; replies with `Synced` and others' presence.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "who asks (connection, user, email, name, outbox) and for what (page, state vector)")]
     pub async fn subscribe(&self, st: &AppState, conn: u64, user: Id, email: &str, name: &str, tx: Outbox, page: Id, sv: &[u8]) {
         let deny = |reason: &str| {
             let _ = tx.send(ServerMsg::Denied { page, reason: reason.into() });
@@ -584,27 +584,12 @@ pub fn user_color(user: Id) -> [u8; 3] {
 
 /// Appends a sub-page block for `child` to `parent`'s body unless it has one.
 pub async fn add_subpage_block(st: &AppState, parent: Id, child: Id) -> ApiResult<()> {
-    insert_subpage_block(st, parent, child, false).await
+    st.docs.edit(st, parent, move |blocks, txn| insert_subpages(blocks, txn, &[child])).await
 }
 
-/// Like [`add_subpage_block`], at the top of the body (daily notes: newest first).
-pub async fn add_subpage_block_first(st: &AppState, parent: Id, child: Id) -> ApiResult<()> {
-    insert_subpage_block(st, parent, child, true).await
-}
-
-async fn insert_subpage_block(st: &AppState, parent: Id, child: Id, first: bool) -> ApiResult<()> {
-    st.docs.edit(st, parent, move |blocks, txn| insert_subpage(blocks, txn, child, first)).await
-}
-
-/// Puts a sub-page block for `child` in a body (at the end, or at the top when `first`) unless
-/// it has one.
-pub(crate) fn insert_subpage(blocks: &BlockDoc, txn: &mut TransactionMut, child: Id, first: bool) {
-    insert_subpages(blocks, txn, &[child], first);
-}
-
-/// [`insert_subpage`] for several children, in order, reading the body once (a folder of a
+/// Appends sub-page blocks for `children` that the body lacks, in order, reading the body once (a folder of a
 /// thousand notes read it a thousand times).
-pub(crate) fn insert_subpages(blocks: &BlockDoc, txn: &mut TransactionMut, children: &[Id], first: bool) {
+pub(crate) fn insert_subpages(blocks: &BlockDoc, txn: &mut TransactionMut, children: &[Id]) {
     let view = blocks.read(txn);
     let mut shown: HashSet<String> = extract::subpage_blocks(&view).into_iter().map(|(_, p)| p).collect();
     let new: Vec<String> = children.iter().map(|c| id_str(*c)).filter(|c| shown.insert(c.clone())).collect();
@@ -620,8 +605,7 @@ pub(crate) fn insert_subpages(blocks: &BlockDoc, txn: &mut TransactionMut, child
         blocks.remove(txn, &only.id);
     }
     let made: Vec<NewBlock> = new.iter().map(|c| NewBlock::new(BlockType::Subpage).with_props(BlockProps::subpage(c))).collect();
-    let at = if first { Placement::Start(ROOT.into()) } else { Placement::End(ROOT.into()) };
-    blocks.insert_many(txn, &made, &at);
+    blocks.insert_many(txn, &made, &Placement::End(ROOT.into()));
 }
 
 /// Removes `child`'s sub-page blocks from `parent`'s body.

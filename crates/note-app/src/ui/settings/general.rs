@@ -28,11 +28,11 @@ pub fn show(ui: &mut Ui, st: &mut State) {
     parts::group(ui, &p, "Import and export");
     let (mut import, mut export) = (false, false);
     if ws.role.can_edit() {
-        parts::row(ui, &p, "Import", "Notion, Obsidian, Markdown, HTML, CSV or calendar files, or a Notes export.", |ui| {
+        parts::row(ui, &p, "Import", "Notion, Obsidian, Markdown, HTML or CSV files, or a Notes export.", |ui| {
             import = parts::button(ui, format!("{}  Import", ICON_UPLOAD.codepoint), true).clicked();
         });
     }
-    parts::row(ui, &p, "Export workspace", "Every page as Markdown with its files, plus the calendar and health logs, in one .zip file.", |ui| {
+    parts::row(ui, &p, "Export workspace", "Every page as Markdown with its files, plus the health logs, in one .zip file.", |ui| {
         export = parts::button(ui, format!("{}  Export", ICON_DOWNLOAD.codepoint), true).clicked();
     });
     if import {
@@ -197,7 +197,7 @@ fn confirm_delete(st: &mut State, ws: &Workspace) {
     let (id, name) = (ws.id, ws.name.clone());
     st.ui.confirm = Some(Confirm {
         title: format!("Delete \u{201c}{name}\u{201d}?"),
-        body: "Every page, file, calendar event and health log in it will be deleted for everyone. This can't be undone.".into(),
+        body: "Every page, file and health log in it will be deleted for everyone. This can't be undone.".into(),
         confirm: "Delete workspace".into(),
         danger: true,
         action: Box::new(move |st| {

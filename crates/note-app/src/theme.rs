@@ -566,21 +566,6 @@ impl Palette {
         Color32::from_rgb(r, g, b)
     }
 
-    /// Chip colours of a calendar event colour: (fill, bar, text).
-    pub fn event_colors(&self, color: note_core::api::EventColor) -> (Color32, Color32, Color32) {
-        use note_core::api::EventColor;
-        let base = match color {
-            EventColor::Default => self.muted,
-            EventColor::Blue => Color32::from_rgb(59, 130, 246),
-            EventColor::Violet => Color32::from_rgb(139, 92, 246),
-            EventColor::Green => Color32::from_rgb(34, 197, 94),
-            EventColor::Rose => Color32::from_rgb(244, 63, 94),
-            EventColor::Orange => Color32::from_rgb(249, 115, 22),
-        };
-        let fill = if color == EventColor::Default { self.code_bg } else { base.gamma_multiply(if self.dark { 0.3 } else { 0.16 }) };
-        (fill, base, self.text)
-    }
-
     /// A stable colour for a person (avatars), matching the server's cursor colours.
     pub fn person(&self, rgb: [u8; 3]) -> Color32 {
         Color32::from_rgb(rgb[0], rgb[1], rgb[2])

@@ -1,5 +1,6 @@
 //! `note-server` command line: run the server, or manage the sign-up allowlist and
 //! passwords on its data directory.
+#![cfg_attr(not(test), warn(clippy::unwrap_used))]
 
 use std::path::PathBuf;
 

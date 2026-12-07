@@ -5,7 +5,7 @@ use chrono::{Datelike, Days, NaiveDate, NaiveTime};
 use egui::{Align, Align2, Color32, CornerRadius, Frame, Layout, Margin, Rect, Response, RichText, Role, Sense, Stroke, StrokeKind, TextEdit, Ui, WidgetInfo, pos2, vec2};
 use egui_material_icons::MaterialIcon;
 use egui_material_icons::icons::{ICON_CHEVRON_LEFT, ICON_CHEVRON_RIGHT, ICON_CLOSE};
-use note_core::calendar::{date_key, parse_date_key};
+use note_core::dates::{date_key, parse_date_key};
 
 use crate::theme::{Palette, bold, font};
 use crate::ui::widgets;
@@ -255,7 +255,7 @@ pub fn stars(ui: &mut Ui, value: &mut Option<u8>, names: &[&str; 5], p: &Palette
             resp
         })
         .collect();
-    let hovered = responses.iter().position(|r| r.hovered()).map(|i| i as u8 + 1);
+    let hovered = responses.iter().position(egui::Response::hovered).map(|i| i as u8 + 1);
     for (i, resp) in (1..=5u8).zip(&responses) {
         let color = match (hovered, *value) {
             (Some(h), _) if i <= h => p.text_color("yellow").gamma_multiply(0.75),

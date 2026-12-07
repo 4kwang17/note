@@ -75,7 +75,8 @@ pub fn send(st: &mut State) {
     let request = panel.requests;
     panel.waiting = Some(request);
     let index = panel.chat.len() - 1;
-    st.ai_request(Tier::Main, ai::ask_system(&title, &page), turns, 16_000, "medium", true, move |st, res| {
+    let req = ai::Request { effort: "medium", cache: true, ..st.prefs.ai.request(Tier::Main, ai::ask_system(&title, &page), turns, 16_000) };
+    st.ai_request(req, move |st, res| {
         let panel = &mut st.ui.ask;
         if panel.waiting != Some(request) {
             return;

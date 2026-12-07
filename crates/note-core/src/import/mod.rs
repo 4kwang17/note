@@ -1,10 +1,9 @@
-//! Importing notes: exports of this app (pages, files, the calendar and health logs), Notion
+//! Importing notes: exports of this app (pages, files and health logs), Notion
 //! exports (Markdown & CSV, or HTML), Obsidian vaults and other folders of Markdown, single
-//! Markdown, text, HTML and CSV files, iCalendar (`.ics`) files, and the study site's lessons
-//! ([`study`]).
+//! Markdown, text, HTML and CSV files.
 //!
 //! [`plan_import`] reads the files into an [`ImportPlan`]: pages (parents first) with their
-//! blocks, the archive files they use, calendar events and health log rows. Links between
+//! blocks, the archive files they use and health log rows. Links between
 //! pages and to files are placeholders ([`PAGE_REF`], [`ASSET_REF`]) that whoever creates
 //! the pages swaps for real ids.
 //!
@@ -24,8 +23,6 @@
 pub mod archive;
 pub mod data;
 pub mod html;
-pub mod ics;
-pub mod study;
 pub mod syntax;
 pub mod table;
 pub mod xlsx;
@@ -33,11 +30,10 @@ pub mod xlsx;
 use std::collections::{HashMap, HashSet};
 
 use base64::Engine as _;
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{DateTime, Utc};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::api::EventInput;
 use crate::doc::{BlockProps, BlockType, NewBlock, parse};
 use crate::rich::{Marks, RichText};
 use archive::decode_text;
@@ -69,9 +65,6 @@ pub enum ImportSource {
     Html,
     Spreadsheet,
     Text,
-    Calendar,
-    /// The study site's lessons and quizzes ([`study`]).
-    StudySite,
 }
 
 impl ImportSource {
@@ -84,8 +77,6 @@ impl ImportSource {
             ImportSource::Html => "HTML",
             ImportSource::Spreadsheet => "CSV",
             ImportSource::Text => "Text",
-            ImportSource::Calendar => "Calendar",
-            ImportSource::StudySite => "Study site",
         }
     }
 }
@@ -99,17 +90,6 @@ pub struct ImportedPage {
     pub blocks: Vec<NewBlock>,
     /// The file it was read from (the folder, for a page made for a folder).
     pub path: String,
-    /// The "Daily notes" page of an export.
-    pub daily_root: bool,
-    /// A daily note of an export.
-    pub daily_date: Option<NaiveDate>,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct ImportedEvent {
-    pub input: EventInput,
-    /// The page it links to, as an index into [`ImportPlan::pages`].
-    pub page: Option<usize>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -121,7 +101,6 @@ pub struct ImportPlan {
     pub assets: Vec<String>,
     /// Files that were written inside pages (`data:` images).
     pub inline_files: Vec<ImportFile>,
-    pub events: Vec<ImportedEvent>,
     /// Health log rows of an export, with the member who logged them.
     pub health: Vec<HealthRow>,
     /// What was left out or changed, in words.
@@ -147,14 +126,14 @@ impl ImportPlan {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.pages.is_empty() && self.events.is_empty() && self.health.is_empty()
+        self.pages.is_empty() && self.health.is_empty()
     }
 }
 
 /// How to read times.
 #[derive(Clone, Debug)]
 pub struct PlanOptions {
-    /// The importer's time zone (floating calendar times, sleep times of an export).
+    /// The importer's time zone (sleep times of an export).
     pub zone: Option<chrono_tz::Tz>,
     pub now: DateTime<Utc>,
     /// The files are a vault this app keeps (see `crate::vault`): only Markdown files are
@@ -239,7 +218,8 @@ fn resolve(from: &str, href: &str) -> Option<String> {
     Some(parts.join("/"))
 }
 
-fn percent_decode(s: &str) -> String {
+/// `%20` and the like in a link's path, decoded.
+pub fn percent_decode(s: &str) -> String {
     let bytes = s.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -370,10 +350,10 @@ fn kind_of(path: &str) -> Option<Kind> {
     }
 }
 
-/// Whether planning reads what's in the file (notes, tables, calendars, archives). Of other
+/// Whether planning reads what's in the file (notes, tables, archives). Of other
 /// files it needs only the path, to see whether a page uses them.
 pub fn reads_contents(path: &str) -> bool {
-    kind_of(path).is_some() || matches!(ext_of(path).as_str(), "ics" | "zip")
+    kind_of(path).is_some() || ext_of(path) == "zip"
 }
 
 /// A page to make: from a file, or for a folder (`kind` is `None`).
@@ -400,9 +380,10 @@ struct Shape {
 
 fn shape(files: &[&ImportFile], obsidian_folder: bool) -> Shape {
     let notion = files.iter().any(|f| f.path.split('/').any(|seg| notion_id(strip_ext_any(seg).strip_suffix("_all").unwrap_or(strip_ext_any(seg))).is_some()));
-    // `Calendar.md` or `Health/Sleep.md` at the root, or one folder down (a zipped folder).
+    // `Health/Sleep.md` (`Diet.md`, `Workouts.md`) at the root, or one folder down (a zipped
+    // folder).
     let data_root = files.iter().find_map(|f| {
-        let rest = f.path.strip_suffix(crate::export::CALENDAR_FILE).or_else(|| f.path.strip_suffix("Health/Sleep.md"))?;
+        let rest = ["Health/Sleep.md", "Health/Diet.md", "Health/Workouts.md"].iter().find_map(|h| f.path.strip_suffix(h))?;
         (rest.is_empty() || (rest.ends_with('/') && !rest[..rest.len() - 1].contains('/'))).then(|| rest.trim_end_matches('/').to_owned())
     });
     let notes = !notion && (data_root.is_some() || files.iter().any(|f| is_export_asset(&f.path) || name_of(&f.path) == crate::export::ERRORS_FILE));
@@ -447,26 +428,15 @@ type ReadPage = (HashSet<String>, Option<Vec<String>>, ImportedPage, Vec<String>
 fn plan_files(files: &[ImportFile], opts: &PlanOptions, loose: &HashSet<String>, mut reuse: Read) -> (ImportPlan, Read) {
     let obsidian_folder = opts.vault || files.iter().any(|f| f.path.split('/').any(|s| s == ".obsidian"));
     let files: Vec<&ImportFile> = files.iter().filter(|f| !archive::is_ignored(&f.path)).collect();
-    if !opts.vault
-        && let Some(root) = study::root_of(&files)
-    {
-        return (study::plan(&files, &root), Read::default());
-    }
     let shape = if opts.vault { Shape { notes: false, notion: false, obsidian: true, vault: true, data_root: None } } else { shape(&files, obsidian_folder) };
     let mut plan = ImportPlan::default();
     let mut warnings: Vec<String> = Vec::new();
 
-    // A Notes export's calendar and health logs.
+    // A Notes export's health logs.
     let mut data_paths: HashSet<String> = HashSet::new();
-    let mut calendar_rows: Vec<(String, data::CalendarRow)> = Vec::new();
     if shape.notes
         && let Some(root) = &shape.data_root
     {
-        let calendar = join(root, crate::export::CALENDAR_FILE);
-        if let Some(f) = files.iter().find(|f| f.path == calendar) {
-            calendar_rows = data::parse_calendar(&decode_text(&f.data)).into_iter().map(|r| (calendar.clone(), r)).collect();
-            data_paths.insert(calendar);
-        }
         let mut bad = 0;
         for kind in ["Sleep", "Diet", "Workouts"] {
             let path = join(root, &format!("Health/{kind}.md"));
@@ -479,17 +449,6 @@ fn plan_files(files: &[ImportFile], opts: &PlanOptions, loose: &HashSet<String>,
         }
         if bad > 0 {
             warnings.push(format!("{bad} health log {} couldn't be read and {} left out", plural(bad, "row", "rows"), if bad == 1 { "was" } else { "were" }));
-        }
-    }
-
-    // Calendars.
-    let mut ics_files = 0;
-    for f in files.iter().filter(|f| ext_of(&f.path) == "ics") {
-        ics_files += 1;
-        let read = ics::parse_ics(&decode_text(&f.data), opts.zone, opts.now);
-        plan.events.extend(read.events.into_iter().map(|input| ImportedEvent { input, page: None }));
-        for w in read.warnings {
-            warnings.push(if files.len() > 1 { format!("{}: {w}", name_of(&f.path)) } else { w });
         }
     }
 
@@ -687,7 +646,7 @@ fn plan_files(files: &[ImportFile], opts: &PlanOptions, loose: &HashSet<String>,
                     warnings = w;
                     page
                 }
-                (None, _) => ImportedPage { parent: None, title: node.name.clone(), icon: None, blocks: Vec::new(), path: node.path.clone(), daily_root: false, daily_date: None },
+                (None, _) => ImportedPage { parent: None, title: node.name.clone(), icon: None, blocks: Vec::new(), path: node.path.clone() },
                 (Some(kind), _) => {
                     let data = by_file.get(node.path.as_str()).map(|f| f.data.as_slice()).unwrap_or_default();
                     read_page(kind, node, data, &shape, &child_paths, parent_csv.as_deref(), &mut warnings)
@@ -725,7 +684,7 @@ fn plan_files(files: &[ImportFile], opts: &PlanOptions, loose: &HashSet<String>,
                 let kind = if syntax::is_image_name(path) { BlockType::Image } else { BlockType::File };
                 let mut b = NewBlock::new(kind);
                 b.props.name = file_name_of(path);
-                b.props.asset = assets.add(path.clone());
+                b.props.asset = assets.add(path);
                 page.blocks.push(b);
             }
         }
@@ -740,33 +699,9 @@ fn plan_files(files: &[ImportFile], opts: &PlanOptions, loose: &HashSet<String>,
     plan.assets = assets.paths;
     plan.inline_files = assets.inline;
 
-    // An export's daily notes.
-    if shape.notes {
-        for i in 0..plan.pages.len() {
-            let p = &plan.pages[i];
-            if p.parent.is_none() && p.title == "Daily notes" && p.icon.as_deref() == Some("📅") && !plan.pages.iter().any(|q| q.daily_root) {
-                plan.pages[i].daily_root = true;
-                let mut seen = HashSet::new();
-                for q in plan.pages.iter_mut().filter(|q| q.parent == Some(i)) {
-                    if let Ok(d) = NaiveDate::parse_from_str(&q.title, "%Y-%m-%d")
-                        && seen.insert(d)
-                    {
-                        q.daily_date = Some(d);
-                    }
-                }
-            }
-        }
-    }
-
-    // Calendar events and their pages.
-    for (from, row) in calendar_rows {
-        let page = row.link.as_deref().and_then(|l| resolve(&from, l)).and_then(|p| idx.page_by_path.get(&p).copied());
-        plan.events.push(ImportedEvent { input: row.input, page });
-    }
-
     // Files nothing uses.
     let used: HashSet<&str> = plan.assets.iter().map(String::as_str).chain(nodes.iter().map(|n| n.path.as_str())).chain(data_paths.iter().map(String::as_str)).collect();
-    let unused: Vec<&str> = files.iter().map(|f| f.path.as_str()).filter(|p| !used.contains(p) && ext_of(p) != "ics" && name_of(p) != crate::export::ERRORS_FILE && !(shape.notion && ext_of(p) == "csv")).collect();
+    let unused: Vec<&str> = files.iter().map(|f| f.path.as_str()).filter(|p| !used.contains(p) && name_of(p) != crate::export::ERRORS_FILE && !(shape.notion && ext_of(p) == "csv")).collect();
     if !unused.is_empty() {
         let names: Vec<&str> = unused.iter().take(3).map(|p| name_of(p)).collect();
         let more = if unused.len() > 3 { format!(" and {} more", unused.len() - 3) } else { String::new() };
@@ -779,8 +714,6 @@ fn plan_files(files: &[ImportFile], opts: &PlanOptions, loose: &HashSet<String>,
         ImportSource::Notion
     } else if shape.obsidian && obsidian_folder {
         ImportSource::Obsidian
-    } else if page_files.is_empty() && ics_files > 0 {
-        ImportSource::Calendar
     } else if !page_files.is_empty() && page_files.iter().all(|(_, _, k)| *k == Kind::Csv) {
         ImportSource::Spreadsheet
     } else if !page_files.is_empty() && page_files.iter().all(|(_, _, k)| *k == Kind::Html) {
@@ -876,7 +809,7 @@ fn read_page(kind: Kind, node: &Node, data: &[u8], shape: &Shape, children: &Has
         table.rows = props.iter().map(|(k, v)| vec![RichText::styled(k, Marks::bold()), RichText::plain(v)]).collect();
         blocks.insert(0, table);
     }
-    ImportedPage { parent: None, title: title.chars().take(500).collect(), icon, blocks, path: node.path.clone(), daily_root: false, daily_date: None }
+    ImportedPage { parent: None, title: title.chars().take(500).collect(), icon, blocks, path: node.path.clone() }
 }
 
 /// Plain text: a paragraph per run of lines, lines kept as line breaks.
@@ -908,7 +841,7 @@ fn database_file(node: &Node, data: &[u8], index: usize, assets: &mut Assets) ->
     // A folder each: two databases may share a name.
     let path = format!("inline/database-{}/{}", index + 1, name.replace('/', "-"));
     assets.inline.push(ImportFile { path: path.clone(), data: xlsx::write(&node.name, &plain(&t.header), &rows) });
-    let asset = assets.add(path);
+    let asset = assets.add(&path);
     Some(NewBlock::new(BlockType::File).with_props(BlockProps { asset, name, ..Default::default() }))
 }
 
@@ -1022,9 +955,9 @@ struct Assets {
 }
 
 impl Assets {
-    fn add(&mut self, path: String) -> String {
-        if self.known.insert(path.clone()) {
-            self.paths.push(path.clone());
+    fn add(&mut self, path: &str) -> String {
+        if self.known.insert(path.to_owned()) {
+            self.paths.push(path.to_owned());
         }
         format!("{ASSET_REF}{path}")
     }
@@ -1044,7 +977,7 @@ impl Assets {
         let data = if meta.ends_with(";base64") { base64::engine::general_purpose::STANDARD.decode(payload.trim()).ok()? } else { percent_decode(payload).into_bytes() };
         let path = format!("inline/image-{}.{ext}", self.inline.len() + 1);
         self.inline.push(ImportFile { path: path.clone(), data });
-        Some(self.add(path))
+        Some(self.add(&path))
     }
 }
 
@@ -1070,7 +1003,7 @@ impl Relink<'_> {
                 if b.props.name.is_empty() {
                     b.props.name = file_name_of(&path);
                 }
-                b.props.asset = self.assets.add(path);
+                b.props.asset = self.assets.add(&path);
                 b.props.url.clear();
             }
         }
@@ -1093,7 +1026,7 @@ impl Relink<'_> {
                         let label: String = segs.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>().join(" ");
                         let kind = if syntax::is_image_name(&path) { BlockType::Image } else { BlockType::File };
                         let name = if kind == BlockType::File { label } else { String::new() };
-                        let props = BlockProps { name, asset: self.assets.add(path), ..Default::default() };
+                        let props = BlockProps { name, asset: self.assets.add(&path), ..Default::default() };
                         *b = NewBlock::new(kind).with_props(props).with_children(std::mem::take(&mut b.children));
                         return;
                     }

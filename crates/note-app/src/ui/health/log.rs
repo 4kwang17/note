@@ -7,7 +7,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use chrono::{DateTime, Local, NaiveDate, NaiveTime, Timelike, Utc};
 use egui::{Align, Key, Layout, Modifiers, RichText, Ui};
 use note_core::api::{Food, FoodInput, HealthData, HealthEntry, HealthInput, HealthKind, Id, Intensity, MealData, MealItem, MealType, SleepData, WorkoutData};
-use note_core::calendar::{date_key, local_instant, to_local};
+use note_core::dates::{date_key, local_instant, to_local};
 use note_core::health::{self as rules};
 
 use super::fields::{self, Look, caption, pair, parse_count, parse_number, parse_time};
@@ -156,7 +156,7 @@ impl LogDialog {
 
     /// The entry as typed, checked; or the first problem.
     fn input(&self) -> Result<HealthInput, String> {
-        let date = note_core::calendar::parse_date_key(self.date.trim()).ok_or("Enter the date as YYYY-MM-DD")?;
+        let date = note_core::dates::parse_date_key(self.date.trim()).ok_or("Enter the date as YYYY-MM-DD")?;
         let data = match self.kind {
             HealthKind::Sleep => {
                 let bed = parse_time(&self.bed).ok_or("Enter the bedtime as HH:MM")?;
@@ -301,7 +301,7 @@ fn sleep_fields(ui: &mut Ui, d: &mut LogDialog, p: &Palette) {
             fields::field(ui, "Wake time", &mut d.wake, "07:00", ui.available_width(), p);
         },
     );
-    let day = note_core::calendar::parse_date_key(d.date.trim());
+    let day = note_core::dates::parse_date_key(d.date.trim());
     let feedback = match (day, parse_time(&d.bed), parse_time(&d.wake)) {
         (Some(day), Some(bed), Some(wake)) => {
             let (bed_at, wake_at) = sleep_span(day, bed, wake);

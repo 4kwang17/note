@@ -1,9 +1,8 @@
 //! A workspace kept as a folder of Markdown files: a vault, as in Obsidian.
 //!
 //! Each page is `Title.md`; its sub-pages sit in the folder `Title/` beside it. A page with
-//! sub-pages and no text of its own may be just the folder. Uploads go to `assets/`, the
-//! calendar to `Calendar.md` and the health logs to `Health/`, as an export writes them.
-//! `.gallery/` holds the vault's pictures and videos for the app's Gallery, not pages.
+//! sub-pages and no text of its own may be just the folder. Uploads go to their page's folder,
+//! the health logs to `Health/`, as an export writes them.
 //! The files are what counts: other apps may change them, and the app reads them back
 //! (with [`crate::import::plan_import`] in vault mode).
 //!
@@ -14,10 +13,9 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 
-use crate::api::{CalendarEvent, Food, HealthEntry, Id};
+use crate::api::{Food, HealthEntry, Id};
 use crate::doc::markdown::blocks_to_markdown;
 use crate::doc::{Block, BlockProps, BlockType, NewBlock};
 use crate::export::{UNTITLED, dedupe_name, safe_name};
@@ -34,18 +32,13 @@ pub const DELETED_DIR: &str = ".deleted";
 pub const ASSETS_DIR: &str = "assets";
 /// The health logs, as an export writes them.
 pub const HEALTH_DIR: &str = "Health";
-/// The pictures and videos the app's Gallery shows: hidden like the app's other folders, so
-/// it's never read into the workspace and no page's file (never named with a leading dot)
-/// can take its name.
-pub const GALLERY_DIR: &str = ".gallery";
-pub const CALENDAR_META: &str = ".notes/calendar.json";
 pub const HEALTH_META: &str = ".notes/health.json";
 pub const FOODS_META: &str = ".notes/foods.json";
 pub const VAULT_META: &str = ".notes/vault.json";
 
-/// Names a page can't take at the root (compared ignoring case): the uploads, the
-/// calendar and the health logs.
-const RESERVED: [&str; 3] = ["assets", "calendar", "health"];
+/// Names a page can't take at the root (compared ignoring case): the uploads and the health
+/// logs.
+const RESERVED: [&str; 2] = ["assets", "health"];
 
 /// A page's file: `{base}.md`, or `{base}/{name}.md` when it sits `inside` its folder.
 pub fn file_of(base: &str, inside: bool) -> String {
@@ -134,7 +127,7 @@ pub fn layout(pages: &[TreePage]) -> HashMap<Id, String> {
         let Some(list) = children.get(&parent) else { continue };
         let mut taken: HashSet<String> = HashSet::new();
         if dir.is_empty() {
-            taken.extend(RESERVED.iter().map(|s| s.to_string()));
+            taken.extend(RESERVED.iter().map(std::string::ToString::to_string));
         }
         let mut placed: Vec<(Id, String)> = Vec::new();
         // Pages that can stay first, so a new page never takes their name.
@@ -262,10 +255,6 @@ pub struct PageMeta {
     /// In the trash: `base` is under `.trash/`, the page's folder with it.
     #[serde(default, skip_serializing_if = "is_default")]
     pub trashed: bool,
-    #[serde(default, skip_serializing_if = "is_default")]
-    pub daily_root: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub daily_date: Option<NaiveDate>,
     /// [`hash`] of the file as last written or read.
     #[serde(default)]
     pub file_hash: String,
@@ -277,7 +266,7 @@ pub struct PageMeta {
     pub blocks: Vec<SavedBlock>,
 }
 
-/// The calendar or health logs as last synced with their Markdown.
+/// The health logs (or foods) as last synced with their Markdown.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DataMeta<T> {
     #[serde(default)]
@@ -294,7 +283,6 @@ impl<T> Default for DataMeta<T> {
     }
 }
 
-pub type CalendarMeta = DataMeta<CalendarEvent>;
 pub type HealthMeta = DataMeta<HealthEntry>;
 pub type FoodsMeta = DataMeta<Food>;
 
@@ -375,19 +363,17 @@ mod tests {
             tp(1, None, "Trips", "a0", None),
             tp(2, Some(1), "Japan", "a0", None),
             tp(3, Some(1), "japan", "a1", None),
-            tp(4, None, "Calendar", "a1", None),
+            tp(4, None, "Health", "a1", None),
             tp(5, None, "a/b: c?", "a2", None),
             tp(6, None, "", "a3", None),
-            tp(7, None, "Gallery", "a4", None),
         ];
         let l = layout(&pages);
         assert_eq!(l[&id(1)], "Trips");
         assert_eq!(l[&id(2)], "Trips/Japan");
         assert_eq!(l[&id(3)], "Trips/japan (2)");
-        assert_eq!(l[&id(4)], "Calendar (2)", "the calendar's name is taken at the root");
+        assert_eq!(l[&id(4)], "Health (2)", "the health logs' name is taken at the root");
         assert_eq!(l[&id(5)], "ab c");
         assert_eq!(l[&id(6)], "Untitled");
-        assert_eq!(l[&id(7)], "Gallery", "the gallery's folder (`.gallery`) doesn't take the name");
     }
 
     #[test]

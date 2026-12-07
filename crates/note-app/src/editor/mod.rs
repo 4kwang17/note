@@ -305,6 +305,10 @@ pub struct PageEditor {
     /// Blocks were selected from the keyboard: the text gives up its focus (a focused text
     /// clears the block selection).
     pub(crate) ui_blur: bool,
+    /// What this frame's drawing asks the app to do, handed back by `ui`.
+    pub(crate) ui_events: Vec<EditorEvent>,
+    /// The texts drawn this frame and where; last frame's in `galleys` once drawn.
+    pub(crate) ui_drawn: HashMap<TextTarget, (Arc<Galley>, Pos2)>,
 }
 
 impl PageEditor {
@@ -369,6 +373,8 @@ impl PageEditor {
             ui_continue_after: None,
             ui_to_title: false,
             ui_blur: false,
+            ui_events: Vec::new(),
+            ui_drawn: HashMap::new(),
             scroll_to: None,
             find: None,
         }
@@ -1150,10 +1156,7 @@ impl PageEditor {
             return;
         }
         if i == 0 {
-            if parent != ROOT {
-                let mut txn = self.session.txn();
-                blocks.move_block(&mut txn, id, &Placement::After(parent));
-            } else {
+            if parent == ROOT {
                 // The caret goes up to the title; an empty first block goes with it (not the
                 // only one: a page keeps a block to type in).
                 if self.rows.len() > 1 && self.rows[0].block.text.is_empty() && !self.rows[0].has_children {
@@ -1161,6 +1164,9 @@ impl PageEditor {
                     blocks.remove(&mut txn, id);
                 }
                 self.ui_to_title = true;
+            } else {
+                let mut txn = self.session.txn();
+                blocks.move_block(&mut txn, id, &Placement::After(parent));
             }
             return;
         }
@@ -1302,11 +1308,11 @@ impl PageEditor {
             let _ = start;
             let ids = blocks.insert_many(&mut txn, &new, &Placement::After(id.clone()));
             let after = ids.last().cloned().unwrap_or(id.clone());
-            if !tail.is_empty() {
+            if tail.is_empty() {
+                vec![after]
+            } else {
                 let tail_id = blocks.insert(&mut txn, &NewBlock::paragraph(tail.clone()), &Placement::After(after.clone()));
                 vec![tail_id]
-            } else {
-                vec![after]
             }
         };
         if let Some(last) = last_ids.last() {

@@ -25,6 +25,23 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1.29", features = ["v4", "serde"] }
 yrs = "0.28"
 
+# Lints every crate takes (`[lints] workspace = true`). Clippy must stay at 0 warnings, so a
+# warning here is as good as an error. `#[allow]` is refused: an exception is `#[expect]`
+# with a reason, which fails once it's no longer needed. `expect` stays allowed: its message
+# names the invariant, where `unwrap` names nothing: `unwrap_used` is set in each crate's root, so tests may unwrap.
+[workspace.lints.clippy]
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+cloned_instead_of_copied = "warn"
+if_not_else = "warn"
+manual_let_else = "warn"
+redundant_closure_for_method_calls = "warn"
+semicolon_if_nothing_returned = "warn"
+uninlined_format_args = "warn"
+
 [profile.dev]
 # Keeps debug builds of the GUI responsive.
 opt-level = 1

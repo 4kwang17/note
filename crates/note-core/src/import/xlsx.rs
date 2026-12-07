@@ -65,7 +65,7 @@ pub fn write(sheet: &str, header: &[String], rows: &[Vec<String>]) -> Vec<u8> {
         // Writing to memory doesn't fail.
         let _ = zip.start_file(name, SimpleFileOptions::default()).and_then(|()| Ok(zip.write_all(xml.as_bytes())?));
     }
-    zip.finish().map(|c| c.into_inner()).unwrap_or_default()
+    zip.finish().map(std::io::Cursor::into_inner).unwrap_or_default()
 }
 
 /// `A`, `B`, … `Z`, `AA`, … for a column from 0.
@@ -103,17 +103,7 @@ fn sheet_name(name: &str) -> String {
 
 /// Text for XML: escaped, without the control characters XML can't hold, at most a cell long.
 fn escape(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars().filter(|c| !c.is_control() || matches!(c, '\t' | '\n' | '\r')).take(MAX_CELL) {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            c => out.push(c),
-        }
-    }
-    out
+    crate::doc::html::escape(&s.chars().filter(|c| !c.is_control() || matches!(c, '\t' | '\n' | '\r')).take(MAX_CELL).collect::<String>())
 }
 
 #[cfg(test)]

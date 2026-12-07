@@ -204,6 +204,13 @@ DELETE FROM page_search WHERE rowid NOT IN (SELECT row FROM page_search_rows);
 -- A vault's files as they were when its sync stopped cleanly, so the next start reads only
 -- the files changed meanwhile (`vault::resume`); taken out when read, so a crash leaves none.
 CREATE TABLE vault_state (key TEXT PRIMARY KEY, value BLOB NOT NULL);
+"#, r#"
+-- The calendar and daily notes were removed (2026-12-07).
+DROP TABLE calendar_events;
+DROP INDEX pages_daily_date_key;
+DROP INDEX pages_daily_root_key;
+ALTER TABLE pages DROP COLUMN daily_date;
+ALTER TABLE pages DROP COLUMN daily_root;
 "#];
 
 pub type DbPool = Pool<SqliteConnectionManager>;

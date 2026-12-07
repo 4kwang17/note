@@ -4,9 +4,7 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
 
 use egui::{Key, Modifiers};
 use egui_kittest::Harness;
@@ -15,10 +13,13 @@ use note_app::NotesApp;
 use note_app::ai::{Provider, this_month};
 use note_app::app::State;
 use note_app::editor::{Cmd, CursorReq, SuggestionState};
-use note_core::api::{AuthResponse, Me, SignupRequest};
 use note_core::doc::{NewBlock, TextTarget};
 use note_core::rich::RichText;
 use serde_json::{Value, json};
+
+mod common;
+
+use common::{local_account, shot_hovering, wait};
 
 /// A request the stand-in got: path, headers (lower-case names) and JSON body.
 #[derive(Clone, Debug)]
@@ -86,25 +87,6 @@ fn stand_in() -> (String, Arc<Mutex<Vec<Seen>>>) {
     (url, seen)
 }
 
-fn wait(h: &mut Harness<'_, NotesApp>, what: &str, cond: impl Fn(&State) -> bool) {
-    let start = Instant::now();
-    while !cond(&h.state().state) {
-        h.step();
-        std::thread::sleep(Duration::from_millis(10));
-        assert!(start.elapsed() < Duration::from_secs(30), "timed out waiting for {what}");
-    }
-    h.run_steps(3);
-}
-
-fn shot(h: &mut Harness<'_, NotesApp>, name: &str) {
-    let dir = std::env::var("NOTES_SCREENS").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("screens"));
-    std::fs::create_dir_all(&dir).unwrap();
-    h.run_steps(3);
-    let path = dir.join(format!("{name}.png"));
-    h.render().expect("render").save(&path).unwrap();
-    println!("screenshot: {}", path.display());
-}
-
 fn texts(st: &State) -> Vec<String> {
     st.editor.as_ref().unwrap().rows.iter().map(|r| r.block.text.as_str().to_owned()).collect()
 }
@@ -129,7 +111,6 @@ fn ask_ai_and_suggestions() {
     // SAFETY: the only test in this binary, before the app starts.
     unsafe {
         std::env::set_var("NOTES_HOME", home.path());
-        std::env::set_var("NOTES_FILES_HOME", home.path().join("Home"));
         std::env::set_var("ANTHROPIC_API_KEY", "test-anthropic-key");
         std::env::set_var("ANTHROPIC_BASE_URL", &url);
         std::env::set_var("GEMINI_API_KEY", "test-gemini-key");
@@ -138,14 +119,7 @@ fn ask_ai_and_suggestions() {
     let mut h = Harness::builder().with_size([1280.0, 820.0]).build_eframe(|cc| NotesApp::new(cc));
     {
         let st = &mut h.state_mut().state;
-        st.prefs.local_port = 0;
-        st.start_local().expect("local server");
-        let api = st.net.api.clone();
-        let req = SignupRequest { email: "kim@example.com".into(), password: "correct horse".into(), name: "Kim".into() };
-        let auth: AuthResponse = st.net.rt.block_on(api.post("/api/auth/signup", &req)).expect("signup");
-        api.set_token(Some(auth.token));
-        let me: Me = st.net.rt.block_on(api.get("/api/me")).expect("me");
-        st.signed_in(me);
+        local_account(st, "kim@example.com", "Kim");
     }
     wait(&mut h, "the first page", |st| st.editor.as_ref().is_some_and(|e| e.synced));
     let first = h.state().state.editor.as_ref().unwrap().page_id;
@@ -166,7 +140,7 @@ fn ask_ai_and_suggestions() {
     h.key_press_modifiers(Modifiers::COMMAND, Key::J);
     h.run_steps(3);
     assert!(h.state().state.ui.ask.open);
-    shot(&mut h, "ai-1-panel");
+    shot_hovering(&mut h, "ai-1-panel");
     h.state_mut().state.ui.ask.input = "Summarise this page".into();
     h.run_steps(2);
     click(&mut h, "Send");
@@ -181,7 +155,7 @@ fn ask_ai_and_suggestions() {
     let system = req.body["system"].as_str().unwrap();
     assert!(system.contains("Trip notes") && system.contains("We fly to Osaka"), "the page goes with the question: {system}");
     assert_eq!(req.body["messages"], json!([{"role": "user", "content": "Summarise this page"}]));
-    shot(&mut h, "ai-2-answer");
+    shot_hovering(&mut h, "ai-2-answer");
     click(&mut h, "Add to page");
     wait(&mut h, "the answer in the page", |st| texts(st).iter().any(|t| t == "one point"));
     let usage = h.state().state.prefs.ai.month_total(&this_month());
@@ -200,13 +174,13 @@ fn ask_ai_and_suggestions() {
     h.run_steps(6);
     h.get_all_by_label(egui_material_icons::icons::ICON_EXPAND_MORE.codepoint).last().unwrap().click();
     h.run_steps(3);
-    shot(&mut h, "ai-3-rewrite-menu");
+    shot_hovering(&mut h, "ai-3-rewrite-menu");
     click(&mut h, "Make shorter");
     wait(&mut h, "the rewrite", ready);
     let req = last(&seen);
     assert_eq!((req.body["model"].as_str(), req.body["output_config"]["effort"].as_str()), (Some("claude-sonnet-5-5"), Some("low")));
     assert!(req.body["messages"][0]["content"].as_str().unwrap().contains("We fly to Osaka on Friday an"));
-    shot(&mut h, "ai-4-rewrite");
+    shot_hovering(&mut h, "ai-4-rewrite");
     click(&mut h, "Replace selection");
     wait(&mut h, "the replaced text", |st| texts(st).iter().any(|t| t == "A short sentence. the trip is long"));
 
@@ -220,7 +194,7 @@ fn ask_ai_and_suggestions() {
         h.step();
     }
     assert!(h.state().state.editor.as_ref().unwrap().caret.is_some(), "the toolbar stays while its field is typed in");
-    shot(&mut h, "ai-4b-edit-with-ai");
+    shot_hovering(&mut h, "ai-4b-edit-with-ai");
     h.key_press(Key::Enter);
     wait(&mut h, "the rewrite as asked", ready);
     let asked = last(&seen).body["messages"][0]["content"].as_str().unwrap().to_owned();
@@ -238,7 +212,7 @@ fn ask_ai_and_suggestions() {
     assert!(h.state().state.editor.as_ref().unwrap().suggestion.is_none(), "autocomplete is off by default");
     h.state_mut().state.prefs.ai.autocomplete = true;
     h.run_steps(3);
-    shot(&mut h, "ai-5-autocomplete-button");
+    shot_hovering(&mut h, "ai-5-autocomplete-button");
     h.key_press_modifiers(Modifiers::CTRL, Key::Space);
     wait(&mut h, "the completion", ready);
     let req = last(&seen);
@@ -246,7 +220,7 @@ fn ask_ai_and_suggestions() {
     assert_eq!(req.body["thinking"], json!({"type": "disabled"}));
     assert!(req.body.get("fallbacks").is_none());
     assert!(req.body["messages"][0]["content"].as_str().unwrap().ends_with("the trip is long<caret/>"));
-    shot(&mut h, "ai-6-autocomplete");
+    shot_hovering(&mut h, "ai-6-autocomplete");
     h.key_press(Key::Tab);
     wait(&mut h, "the completion in the text", |st| texts(st).iter().any(|t| t.ends_with("the trip is long and it ends here.")));
 
@@ -262,12 +236,12 @@ fn ask_ai_and_suggestions() {
         h.step();
     }
     h.run_steps(3);
-    shot(&mut h, "ai-7-slash");
+    shot_hovering(&mut h, "ai-7-slash");
     h.key_press(Key::Enter);
     wait(&mut h, "the next paragraph", ready);
     assert_eq!(last(&seen).body["model"], "claude-haiku-5-5");
     assert!(last(&seen).body["messages"][0]["content"].as_str().unwrap().contains("and it ends here."), "the page so far");
-    shot(&mut h, "ai-8-continue");
+    shot_hovering(&mut h, "ai-8-continue");
     click(&mut h, "Insert");
     wait(&mut h, "the paragraph in the page", |st| texts(st).iter().any(|t| t == "The next paragraph, written for you."));
     assert!(!texts(&h.state().state).iter().any(|t| t.contains("/continue")), "the command is gone");
@@ -291,7 +265,7 @@ fn ask_ai_and_suggestions() {
     h.state_mut().state.navigate(note_app::app::Route::Settings);
     h.set_size(egui::vec2(1280.0, 1460.0));
     h.run_steps(4);
-    shot(&mut h, "ai-9-settings");
+    shot_hovering(&mut h, "ai-9-settings");
     assert!(!format!("{:?}", h.state().state.ai_keys).contains("test-anthropic-key"), "keys are never shown");
     h.state_mut().state.shutdown();
 }

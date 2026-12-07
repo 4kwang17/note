@@ -51,7 +51,7 @@ impl Document {
 
     /// Pages drawn since last asked.
     pub fn take_drawn(&self) -> Vec<Drawn> {
-        std::mem::take(&mut *self.drawn.lock().unwrap_or_else(|e| e.into_inner()))
+        std::mem::take(&mut *self.drawn.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
     }
 }
 
@@ -133,7 +133,7 @@ fn draw_pages(data: Vec<u8>, rx: &Receiver<Vec<(usize, f32)>>, ready: &Sender<Re
             ColorImage::from_rgba_premultiplied([pixmap.width() as usize, pixmap.height() as usize], pixmap.data_as_u8_slice())
         }))
         .ok();
-        out.lock().unwrap_or_else(|e| e.into_inner()).push(Drawn { page: i, scale, image });
+        out.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(Drawn { page: i, scale, image });
         ctx.request_repaint();
     }
 }

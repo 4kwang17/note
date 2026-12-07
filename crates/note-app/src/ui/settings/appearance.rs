@@ -33,7 +33,7 @@ pub fn show(ui: &mut Ui, st: &mut State) {
     }
 
     let mut style = None;
-    parts::row(ui, &p, "Style", "Mute, Notes' own look, or Sharp, the study site's: its font, neutral greys and rounder corners.", |ui| {
+    parts::row(ui, &p, "Style", "Mute, Notes' own look, or Sharp: the Geist font, neutral greys and rounder corners.", |ui| {
         let options = [(Style::Notes, ICON_EDIT_NOTE, Style::Notes.label()), (Style::Study, ICON_SCHOOL, Style::Study.label())];
         style = parts::segmented(ui, &p, st.prefs.style, &options);
     });
@@ -57,7 +57,7 @@ pub fn show(ui: &mut Ui, st: &mut State) {
 
     let mut zoom = None;
     parts::row(ui, &p, "Text size", "Makes everything larger or smaller. \u{2318}+ and \u{2318}\u{2212} work anywhere.", |ui| {
-        zoom = stepper(ui, &p, st.prefs.zoom)
+        zoom = stepper(ui, &p, st.prefs.zoom);
     });
     if let Some(z) = zoom {
         st.prefs.zoom = z;

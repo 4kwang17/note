@@ -1,12 +1,9 @@
 //! Screens and shared UI state.
 
 pub mod ask;
-pub mod calendar;
 pub mod code_edit;
 pub mod emoji;
 pub mod files;
-pub mod gallery;
-pub mod graph;
 pub mod highlight;
 pub mod health;
 pub mod host;
@@ -49,10 +46,7 @@ pub struct UiState {
     pub host: Option<host::HostDialog>,
     pub import: Option<import::ImportDialog>,
     pub sidebar: sidebar::SidebarState,
-    pub calendar: calendar::CalendarState,
-    pub graph: graph::GraphState,
     pub health: health::HealthState,
-    pub gallery: gallery::GalleryState,
     pub settings: settings::SettingsState,
     /// The Ask AI panel beside pages.
     pub ask: ask::AskPanel,
@@ -69,10 +63,7 @@ pub struct UiState {
 
 impl UiState {
     pub fn on_workspace_change(&mut self) {
-        self.calendar = calendar::CalendarState::default();
-        self.graph = graph::GraphState::default();
         self.health = health::HealthState::default();
-        self.gallery = gallery::GalleryState::default();
         self.settings = settings::SettingsState::default();
         self.backlinks.clear();
         self.search = None;
@@ -81,27 +72,16 @@ impl UiState {
         }
     }
 
-    pub fn on_route_change(&mut self, route: &Route) {
+    pub fn on_route_change(&mut self) {
         self.search = None;
-        // Pages may have changed since it was last open.
-        if *route == Route::Gallery {
-            self.gallery.invalidate();
-        }
     }
 
     /// Marks data a server notice says changed.
     pub fn invalidate(&mut self, topic: &Topic) {
         match topic {
-            Topic::Calendar { .. } => self.calendar.invalidate(),
-            Topic::Health { .. } => {
-                self.health.invalidate();
-                self.calendar.invalidate();
-            }
+            Topic::Health { .. } => self.health.invalidate(),
             Topic::Foods { .. } => self.health.invalidate_foods(),
-            Topic::Links { .. } => {
-                self.graph.invalidate();
-                self.backlinks.clear();
-            }
+            Topic::Links { .. } => self.backlinks.clear(),
             Topic::Members { .. } => self.settings.invalidate(),
             Topic::Invites { .. } => self.settings.invalidate(),
             _ => {}
@@ -109,11 +89,8 @@ impl UiState {
     }
 
     pub fn invalidate_all(&mut self) {
-        self.calendar.invalidate();
         self.health.invalidate();
         self.health.invalidate_foods();
-        self.graph.invalidate();
-        self.gallery.invalidate();
         self.settings.invalidate();
         self.backlinks.clear();
     }
@@ -160,10 +137,7 @@ pub fn show(ui: &mut Ui, st: &mut State) {
 fn window_title(ui: &Ui, st: &State) {
     let title = match &st.route {
         Route::Page(id) => format!("{} — Notes", st.page_title(*id)),
-        Route::Calendar => "Calendar — Notes".into(),
-        Route::Graph => "Graph — Notes".into(),
         Route::Health => "Health — Notes".into(),
-        Route::Gallery => "Gallery — Notes".into(),
         Route::Settings => "Settings — Notes".into(),
         Route::Home => "Notes".into(),
         Route::File(path) => format!("{} — Notes", path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned())),
@@ -186,8 +160,6 @@ fn shell(ui: &mut Ui, st: &mut State) -> egui::Rect {
     // Full, or a rail of icons (dragging the edge across the rail's width switches), or hidden
     // (⌘\ shows it again, and so does dragging its edge open).
     let frame = Frame::new().fill(p.sidebar).inner_margin(Margin::symmetric(8, 8));
-    // Where the sidebar ends (files dragged from Files land on the page right of it).
-    let mut sidebar_right = 0.0;
     let full_panel = egui::Panel::left("sidebar").resizable(true).default_size(st.prefs.sidebar_width).min_size(200.0).max_size(480.0).frame(frame);
     if st.prefs.sidebar_open {
         let rail = egui::Panel::left("sidebar-icons").resizable(true).exact_size(sidebar::RAIL).frame(frame);
@@ -205,8 +177,7 @@ fn shell(ui: &mut Ui, st: &mut State) -> egui::Rect {
         }
         let mut full = was_full;
         let r = egui::Panel::show_switched(ui, &mut full, rail, full_panel, |ui, full| if full { sidebar::show(ui, st) } else { sidebar::rail(ui, st) });
-        sidebar_right = r.response.rect.right();
-        st.ui.sidebar.edge = sidebar_right;
+        st.ui.sidebar.edge = r.response.rect.right();
         let w = r.response.rect.width();
         if full && !st.prefs.sidebar_icons && w >= 200.0 && (w - st.prefs.sidebar_width).abs() > 1.0 {
             st.prefs.sidebar_width = w;
@@ -237,15 +208,11 @@ fn shell(ui: &mut Ui, st: &mut State) -> egui::Rect {
     ask::show(ui, st);
     let main = egui::CentralPanel::no_frame().show(ui, |ui| match st.route.clone() {
         Route::Page(id) => page::show(ui, st, id),
-        Route::Calendar => calendar::show(ui, st),
-        Route::Graph => graph::show(ui, st),
         Route::Health => health::show(ui, st),
-        Route::Gallery => gallery::show(ui, st),
         Route::Settings => settings::show(ui, st),
         Route::Home => home(ui, st),
         Route::File(_) => files::main(ui, st),
     });
-    files::drag_ui(ui, st, sidebar_right);
     search::show(ui, st);
     share::show(ui, st);
     host::show(ui, st);

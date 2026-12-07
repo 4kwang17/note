@@ -2,38 +2,15 @@
 //! `cargo test -p note-app --test screens -- --nocapture`. Set `NOTES_SCREENS` to choose
 //! where the PNGs go.
 
-use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use egui_kittest::Harness;
 use note_app::NotesApp;
-use note_app::app::State;
 use note_app::prefs::ServerChoice;
-use note_core::api::{AuthResponse, Me, SignupRequest};
 
-fn screens_dir() -> PathBuf {
-    std::env::var("NOTES_SCREENS").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("screens"))
-}
+mod common;
 
-fn shot(h: &mut Harness<'_, NotesApp>, name: &str) {
-    let dir = screens_dir();
-    std::fs::create_dir_all(&dir).unwrap();
-    h.run_steps(2);
-    let img = h.render().expect("render");
-    let path = dir.join(format!("{name}.png"));
-    img.save(&path).unwrap();
-    println!("screenshot: {}", path.display());
-}
-
-fn wait(h: &mut Harness<'_, NotesApp>, what: &str, cond: impl Fn(&State) -> bool) {
-    let start = Instant::now();
-    while !cond(&h.state().state) {
-        h.step();
-        std::thread::sleep(Duration::from_millis(15));
-        assert!(start.elapsed() < Duration::from_secs(30), "timed out waiting for {what}");
-    }
-    h.run_steps(4);
-}
+use common::{local_account, shot_hovering, wait};
 
 #[test]
 fn walkthrough() {
@@ -41,10 +18,9 @@ fn walkthrough() {
     // SAFETY: the only test in this binary; nothing else reads the environment concurrently.
     unsafe {
         std::env::set_var("NOTES_HOME", home.path());
-        std::env::set_var("NOTES_FILES_HOME", home.path().join("Home"));
     }
     let mut h = Harness::builder().with_size([1280.0, 820.0]).with_theme(egui::Theme::Light).build_eframe(|cc| NotesApp::new(cc));
-    shot(&mut h, "01-welcome");
+    shot_hovering(&mut h, "01-welcome");
 
     // Hosting a server here starts the built-in one and asks for an account.
     h.state_mut().state.prefs.local_port = 0;
@@ -55,22 +31,16 @@ fn walkthrough() {
     wait(&mut h, "the account form", |st| matches!(&st.phase, note_app::app::Phase::Welcome(_)) && st.local.is_some());
     std::thread::sleep(Duration::from_millis(200));
     h.run_steps(10);
-    shot(&mut h, "01b-create-account");
+    shot_hovering(&mut h, "01b-create-account");
 
     // Create the account (through the API, as the form would).
     {
         let st = &mut h.state_mut().state;
-        st.start_local().expect("local server");
-        let api = st.net.api.clone();
-        let req = SignupRequest { email: "choi@example.com".into(), password: "correct horse".into(), name: "Choi".into() };
-        let auth: AuthResponse = st.net.rt.block_on(api.post("/api/auth/signup", &req)).expect("signup");
-        api.set_token(Some(auth.token));
         st.prefs.server = ServerChoice::Local;
-        let me: Me = st.net.rt.block_on(api.get("/api/me")).expect("me");
-        st.signed_in(me);
+        local_account(st, "choi@example.com", "Choi");
     }
     wait(&mut h, "the getting-started page", |st| st.editor.as_ref().is_some_and(|e| e.synced && !e.rows.is_empty()));
-    shot(&mut h, "02-getting-started");
+    shot_hovering(&mut h, "02-getting-started");
 
     // A new page: title and a few blocks typed through the keyboard.
     let first_page = h.state().state.editor.as_ref().map(|e| e.page_id);
@@ -93,7 +63,7 @@ fn walkthrough() {
         h.run_steps(3);
     }
     h.run_steps(10);
-    shot(&mut h, "03-typed-page");
+    shot_hovering(&mut h, "03-typed-page");
     let rows: Vec<(String, String)> = h
         .state()
         .state
@@ -114,7 +84,7 @@ fn walkthrough() {
     // Slash menu.
     h.event(egui::Event::Text("/".into()));
     h.run_steps(4);
-    shot(&mut h, "04-slash-menu");
+    shot_hovering(&mut h, "04-slash-menu");
     h.key_press(egui::Key::Escape);
     h.run_steps(3);
     assert!(h.state().state.editor.as_ref().unwrap().slash.is_none(), "Esc closes the slash menu");
@@ -130,7 +100,7 @@ fn walkthrough() {
     wait(&mut h, "search results", |st| st.ui.search.is_some());
     std::thread::sleep(Duration::from_millis(300));
     h.run_steps(20);
-    shot(&mut h, "05-search");
+    shot_hovering(&mut h, "05-search");
     // Recent pages show the title just typed, though it's saved a moment later.
     let titles: Vec<String> = h.state().state.ui.search.as_ref().unwrap().titles().into_iter().map(str::to_owned).collect();
     assert_eq!(titles.first().map(String::as_str), Some("Weekly plan"), "recent pages: {titles:?}");
@@ -143,6 +113,6 @@ fn walkthrough() {
         st.apply_theme();
     }
     h.run_steps(4);
-    shot(&mut h, "06-dark");
+    shot_hovering(&mut h, "06-dark");
     h.state_mut().state.shutdown();
 }

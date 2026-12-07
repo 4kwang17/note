@@ -1,16 +1,9 @@
-//! The workspace data of a Notes export, read back: `Calendar.md` and
-//! the health tables under `Health/` (see `crate::export`).
+//! The workspace data of a Notes export, read back: the health tables under `Health/` (see
+//! `crate::export`).
 
 use chrono::{DateTime, Duration, NaiveDate, NaiveTime, TimeZone, Utc};
 
-use crate::api::{EventColor, EventInput, HealthData, HealthInput, Intensity, MealData, MealType, SleepData, WorkoutData};
-
-/// An event of `Calendar.md`, with the link to its page as written (relative to the file).
-#[derive(Clone, Debug, PartialEq)]
-pub struct CalendarRow {
-    pub input: EventInput,
-    pub link: Option<String>,
-}
+use crate::api::{HealthData, HealthInput, Intensity, MealData, MealType, SleepData, WorkoutData};
 
 /// A health log row and the name in its "Member" column.
 #[derive(Clone, Debug, PartialEq)]
@@ -19,80 +12,8 @@ pub struct HealthRow {
     pub input: HealthInput,
 }
 
-/// Undoes the exporter's backslash escapes.
-fn unescape(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars();
-    while let Some(c) = chars.next() {
-        if c == '\\'
-            && let Some(next) = chars.next()
-        {
-            out.push(next);
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
-
-/// `2026-10-09T09:00Z`.
-fn utc_minute(s: &str) -> Option<DateTime<Utc>> {
-    let s = s.trim().strip_suffix('Z')?;
-    let naive = chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M").ok()?;
-    Some(Utc.from_utc_datetime(&naive))
-}
-
 fn date(s: &str) -> Option<NaiveDate> {
     NaiveDate::parse_from_str(s.trim(), "%Y-%m-%d").ok()
-}
-
-/// Splits `**title** rest` (the title's `*` are escaped) into the title and the rest.
-fn bold_title(s: &str) -> Option<(String, &str)> {
-    let body = s.strip_prefix("**")?;
-    let mut escaped = false;
-    for (i, c) in body.char_indices() {
-        if escaped {
-            escaped = false;
-        } else if c == '\\' {
-            escaped = true;
-        } else if body[i..].starts_with("**") {
-            return Some((unescape(&body[..i]), &body[i + 2..]));
-        }
-    }
-    None
-}
-
-/// The link target of a trailing `[label](target)`.
-fn trailing_link(s: &str) -> Option<String> {
-    let s = s.trim_end();
-    let inner = s.strip_suffix(')')?;
-    let open = inner.rfind("](")?;
-    Some(inner[open + 2..].to_owned())
-}
-
-/// The events listed in `Calendar.md`. Lines that don't read as events are skipped.
-pub fn parse_calendar(md: &str) -> Vec<CalendarRow> {
-    let mut out = Vec::new();
-    for line in md.lines() {
-        let Some(item) = line.strip_prefix("- ") else { continue };
-        let Some((when, rest)) = item.split_once(" · ") else { continue };
-        let Some((title, after)) = bold_title(rest) else { continue };
-        let link = after.strip_prefix(" — ").and_then(trailing_link);
-        let mut input = EventInput { title, all_day: false, starts_at: None, ends_at: None, start_date: None, end_date: None, page_id: None, color: EventColor::Default };
-        if let Some(days) = when.strip_suffix(" (all day)") {
-            let (start, end) = days.split_once(" – ").unwrap_or((days, days));
-            input.all_day = true;
-            input.start_date = date(start);
-            input.end_date = date(end);
-        } else if let Some((start, end)) = when.split_once(" – ") {
-            input.starts_at = utc_minute(start);
-            input.ends_at = utc_minute(end);
-        }
-        if crate::calendar::validate_event(&input).is_ok() {
-            out.push(CalendarRow { input, link });
-        }
-    }
-    out
 }
 
 /// Cells of a `| a | b \| c |` row, unescaped; `None` for the separator and other lines.
@@ -224,7 +145,7 @@ mod tests {
     use std::collections::HashMap;
 
     use super::*;
-    use crate::api::{CalendarEvent, HealthEntry, Id};
+    use crate::api::{HealthEntry, Id};
     use crate::export::{ExportExtras, ExportInput, ExportOutput, ExportPage, ExportSource, build_export};
 
     struct Empty;
@@ -239,7 +160,7 @@ mod tests {
     }
 
     /// The files a workspace export writes for these events and entries.
-    fn export(events: Vec<CalendarEvent>, entries: Vec<HealthEntry>, names: &[(Id, &str)]) -> HashMap<String, String> {
+    fn export(entries: Vec<HealthEntry>, names: &[(Id, &str)]) -> HashMap<String, String> {
         let page = ExportPage { id: Id::from_u128(1), parent_id: None, title: "Launch plan".into(), icon: Some("🚀".into()), position: "a".into() };
         let names = names.iter().map(|(id, n)| (*id, n.to_string())).collect();
         let input = ExportInput {
@@ -247,44 +168,10 @@ mod tests {
             root_ids: vec![Id::from_u128(1)],
             mode: crate::api::ExportScope::Workspace,
             archive_name: "W".into(),
-            extras: Some(ExportExtras { events, health: Some((entries, names)) }),
+            extras: Some(ExportExtras { health: Some((entries, names)) }),
         };
         let ExportOutput::Archive { files, .. } = build_export(&input, &Empty).unwrap() else { panic!("an archive") };
         files.into_iter().map(|f| (f.path, String::from_utf8(f.data).unwrap())).collect()
-    }
-
-    fn event(title: &str, all_day: bool, a: &str, b: &str, page: Option<u128>) -> CalendarEvent {
-        let (mut starts_at, mut ends_at, mut start_date, mut end_date) = (None, None, None, None);
-        if all_day {
-            start_date = Some(a.parse().unwrap());
-            end_date = Some(b.parse().unwrap());
-        } else {
-            starts_at = Some(a.parse().unwrap());
-            ends_at = Some(b.parse().unwrap());
-        }
-        CalendarEvent { id: Id::nil(), workspace_id: Id::nil(), title: title.into(), all_day, starts_at, ends_at, start_date, end_date, page_id: page.map(Id::from_u128), color: EventColor::Blue, created_by: None }
-    }
-
-    #[test]
-    fn calendar_round_trips() {
-        let events = vec![
-            event("Launch [v2] *big*", false, "2026-11-02T15:30:00Z", "2026-11-02T16:00:00Z", Some(1)),
-            event("Offsite", true, "2026-10-30", "2026-10-31", None),
-            event("Review", true, "2026-10-09", "2026-10-09", Some(99)),
-        ];
-        let files = export(events.clone(), Vec::new(), &[]);
-        let rows = parse_calendar(&files["Calendar.md"]);
-        assert_eq!(rows.len(), 3);
-        let launch = rows.iter().find(|r| r.input.title == "Launch [v2] *big*").expect("launch");
-        assert_eq!(launch.input.starts_at, events[0].starts_at);
-        assert_eq!(launch.input.ends_at, events[0].ends_at);
-        assert_eq!(launch.link.as_deref(), Some("Launch%20plan.md"));
-        let offsite = rows.iter().find(|r| r.input.title == "Offsite").unwrap();
-        assert!(offsite.input.all_day);
-        assert_eq!(offsite.input.end_date, events[1].end_date);
-        let review = rows.iter().find(|r| r.input.title == "Review").unwrap();
-        assert_eq!(review.link, None, "a page that wasn't exported is plain text");
-        assert!(parse_calendar("# Calendar\n\nNo events.\n").is_empty());
     }
 
     #[test]
@@ -300,7 +187,7 @@ mod tests {
             entry("2026-10-09", "", HealthData::Meal(meal.clone())),
             entry("2026-10-10", "felt good", HealthData::Workout(run.clone())),
         ];
-        let files = export(Vec::new(), entries, &[(ann, "Ann")]);
+        let files = export(entries, &[(ann, "Ann")]);
         let seoul = Some(chrono_tz::Asia::Seoul);
         let (rows, bad) = parse_health("Sleep", &files["Health/Sleep.md"], seoul);
         assert_eq!(bad, 0);

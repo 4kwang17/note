@@ -4,41 +4,17 @@
 //! selected. Screenshots go to `NOTES_SCREENS`:
 //! `cargo test -p note-app --test page_find -- --nocapture`.
 
-use std::path::PathBuf;
-use std::time::{Duration, Instant};
 
 use egui::{Key, Modifiers};
 use egui_kittest::Harness;
 use note_app::NotesApp;
-use note_app::app::State;
 use note_app::editor::{Cmd, CursorReq};
 use note_core::doc::{BlockType, NewBlock, TextTarget};
 use note_core::rich::RichText;
 
-fn screens_dir() -> PathBuf {
-    std::env::var("NOTES_SCREENS").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("page-find"))
-}
+mod common;
 
-fn shot(h: &mut Harness<'_, NotesApp>, name: &str) {
-    let dir = screens_dir();
-    std::fs::create_dir_all(&dir).unwrap();
-    h.state_mut().state.toasts.clear();
-    h.remove_cursor();
-    h.run_steps(3);
-    let path = dir.join(format!("{name}.png"));
-    h.render().expect("render").save(&path).unwrap();
-    println!("screenshot: {}", path.display());
-}
-
-fn wait(h: &mut Harness<'_, NotesApp>, what: &str, cond: impl Fn(&State) -> bool) {
-    let start = Instant::now();
-    while !cond(&h.state().state) {
-        h.step();
-        std::thread::sleep(Duration::from_millis(10));
-        assert!(start.elapsed() < Duration::from_secs(30), "timed out waiting for {what}");
-    }
-    h.run_steps(3);
-}
+use common::{shot, wait};
 
 fn type_text(h: &mut Harness<'_, NotesApp>, text: &str) {
     for c in text.chars() {
@@ -61,7 +37,6 @@ fn page(n: usize, size: [f32; 2]) -> (Harness<'static, NotesApp>, tempfile::Temp
     // SAFETY: the only test in this binary.
     unsafe {
         std::env::set_var("NOTES_HOME", home.path());
-        std::env::set_var("NOTES_FILES_HOME", home.path().join("Home"));
     }
     let mut h = Harness::builder().with_size(size).with_theme(egui::Theme::Light).build_eframe(|cc| NotesApp::new(cc));
     h.state_mut().state.open_vault(vault.path().join("Notes")).expect("vault");

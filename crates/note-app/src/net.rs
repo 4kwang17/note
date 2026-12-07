@@ -305,7 +305,7 @@ pub enum LiveStatus {
 /// How many threads background work gets: every core but one, which the window keeps, so
 /// reading a large vault uses the whole computer without the window stalling.
 pub fn workers() -> usize {
-    std::thread::available_parallelism().map_or(2, |n| n.get()).saturating_sub(1).max(1)
+    std::thread::available_parallelism().map_or(2, std::num::NonZero::get).saturating_sub(1).max(1)
 }
 
 /// Sizes the pool that reads and writes vaults and plans imports (rayon's, which would
@@ -400,7 +400,7 @@ impl Net {
             self.live_task = Some(self.rt.spawn(async move {
                 let Some(token) = api.token() else { return };
                 let Some((to_server, mut from_server)) = server.live(&token).await else {
-                    poster.post(|st| st.on_session_expired());
+                    poster.post(super::app::State::on_session_expired);
                     return;
                 };
                 poster.post(|st| st.on_live_status(LiveStatus::Connected));
@@ -467,7 +467,7 @@ impl Net {
                     Err(e) => {
                         let unauthorized = matches!(&e, tokio_tungstenite::tungstenite::Error::Http(r) if r.status() == 401);
                         if unauthorized {
-                            poster.post(|st| st.on_session_expired());
+                            poster.post(super::app::State::on_session_expired);
                             return;
                         }
                     }

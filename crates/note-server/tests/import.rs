@@ -1,5 +1,5 @@
-//! Imports: a workspace export comes back whole (pages, files, calendar, health logs, daily
-//! notes) and a second import adds nothing twice; Notion, Obsidian and calendar files;
+//! Imports: a workspace export comes back whole (pages, files, health logs) and a second import
+//! adds no health logs twice; Notion and Obsidian files;
 //! whose health logs; who may import; large uploads.
 
 mod common;
@@ -8,8 +8,7 @@ use std::io::Write;
 
 use common::*;
 use note_core::api::{
-    CalendarEvent, CreatePage, DailyNote, EventColor, EventInput, EventRange, HealthData, HealthEntry, HealthInput, Id, ImportOptions, ImportResult, Intensity,
-    OpenDailyNote, Page, Role, SleepData, WorkoutData,
+    CreatePage, HealthData, HealthEntry, HealthInput, Id, ImportOptions, ImportResult, Intensity, Page, Role, SleepData, WorkoutData,
 };
 use note_core::doc::BlockType;
 
@@ -24,11 +23,6 @@ fn zip_of(files: &[(&str, &[u8])]) -> Vec<u8> {
 
 fn seoul() -> ImportOptions {
     ImportOptions { time_zone: Some("Asia/Seoul".into()), ..Default::default() }
-}
-
-async fn events(user: &User, ws: Id) -> Vec<CalendarEvent> {
-    let range = EventRange { first_day: "2000-01-01".parse().unwrap(), last_day: "2100-01-01".parse().unwrap(), from: "2000-01-01T00:00:00Z".parse().unwrap(), to: "2100-01-01T00:00:00Z".parse().unwrap() };
-    user.api.get_query(&format!("/api/workspaces/{ws}/events"), &range).await.unwrap()
 }
 
 async fn health(user: &User, ws: Id) -> Vec<HealthEntry> {
@@ -46,7 +40,7 @@ async fn a_workspace_export_comes_back_whole() {
     let ws = ann.ws;
 
     // Pages: a parent with a sub-page (made from the sidebar, so its body shows it) and an
-    // uploaded image, an event linked to it, health logs and a daily note.
+    // uploaded image, and health logs.
     let trip: Page = ann.api.post("/api/pages", &CreatePage { workspace_id: ws, title: "Trip".into(), icon: Some("✈️".into()), ..Default::default() }).await.unwrap();
     let _packing: Page = ann.api.post("/api/pages", &CreatePage { workspace_id: ws, parent_id: Some(trip.id), title: "Packing".into(), add_block: true, ..Default::default() }).await.unwrap();
     let asset = ann.upload(trip.id, "map.png", "image/png", PNG).await.unwrap();
@@ -58,23 +52,19 @@ async fn a_workspace_export_comes_back_whole() {
         live.close().await;
     }
     write_body(&server, &ann, trip.id, &["Last line"]).await;
-    let event = EventInput { title: "Flight".into(), all_day: false, starts_at: Some("2026-10-09T00:30:00Z".parse().unwrap()), ends_at: Some("2026-10-09T02:00:00Z".parse().unwrap()), start_date: None, end_date: None, page_id: Some(trip.id), color: EventColor::Blue };
-    let _: CalendarEvent = ann.api.post(&format!("/api/workspaces/{ws}/events"), &event).await.unwrap();
     // Slept 23:00–07:00 in Seoul, woke on the 9th.
     let sleep = HealthData::Sleep(SleepData { bed_at: "2026-10-08T14:00:00Z".parse().unwrap(), wake_at: "2026-10-08T22:00:00Z".parse().unwrap(), quality: Some(4) });
     let run = HealthData::Workout(WorkoutData { activity: "Run".into(), duration_sec: 2400, distance_km: Some(8.0), intensity: Intensity::High, calories: Some(350) });
     for (date, data) in [("2026-10-09", sleep.clone()), ("2026-10-10", run.clone())] {
         let _: HealthEntry = ann.api.post(&format!("/api/workspaces/{ws}/health"), &HealthInput { date: date.parse().unwrap(), note: String::new(), data }).await.unwrap();
     }
-    let daily: DailyNote = ann.api.post(&format!("/api/workspaces/{ws}/daily-notes"), &OpenDailyNote { date: "2026-10-09".parse().unwrap() }).await.unwrap();
-    write_body(&server, &ann, daily.page_id, &["Packed everything"]).await;
 
     let zip = ann.api.download_query("/api/export", &[("scope", "workspace"), ("workspace", &ws.to_string())]).await.unwrap().bytes;
 
     // Into a new workspace.
     let ws2 = ann.workspace("Copy").await;
     let result = ann.api.import(ws2, vec![("export.zip", zip.clone())], &seoul()).await.unwrap();
-    assert_eq!((result.files, result.events, result.health), (1, 1, 2), "{result:?}");
+    assert_eq!((result.files, result.health), (1, 2), "{result:?}");
     assert!(result.warnings.is_empty(), "{:?}", result.warnings);
     let tree = ann.tree(ws2).await;
     let trip2 = by_title(&tree.pages, ws2, "Trip");
@@ -95,33 +85,20 @@ async fn a_workspace_export_comes_back_whole() {
     assert_ne!(new_asset, asset.id);
     assert_eq!(ann.api.download(&format!("/api/assets/{new_asset}")).await.unwrap().bytes, PNG);
 
-    // The event links the imported page; the health logs are Ann's again, at the same times.
-    let evs = events(&ann, ws2).await;
-    assert_eq!(evs.len(), 1);
-    assert_eq!((evs[0].title.as_str(), evs[0].page_id), ("Flight", Some(trip2.id)));
-    assert_eq!(evs[0].starts_at, event.starts_at);
+    // The health logs are Ann's again, at the same times.
     let logs = health(&ann, ws2).await;
     assert_eq!(logs.len(), 2);
     assert!(logs.iter().all(|e| e.user_id == ann.id()));
     assert!(logs.iter().any(|e| e.data == sleep && e.date.to_string() == "2026-10-09"));
     assert!(logs.iter().any(|e| e.data == run));
 
-    // The daily note is a daily note again.
-    let note: DailyNote = ann.api.post(&format!("/api/workspaces/{ws2}/daily-notes"), &OpenDailyNote { date: "2026-10-09".parse().unwrap() }).await.unwrap();
-    assert!(!note.created);
-    assert_eq!(server.body(&ann, note.page_id).await.texts(), vec!["Packed everything"]);
-
-    // Searchable, and linked from the calendar.
+    // Searchable.
     assert!(ann.search_ids(ws2, "snacks").await.contains(&trip2.id));
 
-    // Again: the pages come twice (as with any import), the calendar and logs don't.
+    // Again: the pages come twice (as with any import), the logs don't.
     let again = ann.api.import(ws2, vec![("export.zip", zip)], &seoul()).await.unwrap();
-    assert_eq!((again.events, again.health), (0, 0));
-    assert_eq!(again.warnings, vec!["1 calendar event was already in the calendar", "2 health entries were already logged"]);
-    assert_eq!(events(&ann, ws2).await.len(), 1);
-    // The second "Daily notes" is an ordinary page: Ann already has daily notes here.
-    let roots: i64 = server.sql_value("SELECT count(*) FROM pages WHERE workspace_id = ? AND daily_root = 1", [ws2.to_string()]);
-    assert_eq!(roots, 1);
+    assert_eq!(again.health, 0);
+    assert_eq!(again.warnings, vec!["2 health entries were already logged"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -129,7 +106,7 @@ async fn health_logs_are_imported_as_the_chosen_members() {
     let server = Server::start().await;
     let bob = server.signup_named("bob@example.com", "Bob").await;
     let table = "# Workouts\n\n| Date | Member | Activity | Duration | Distance (km) | Pace (min/km) | Intensity | Calories | Note |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- |\n| 2026-10-10 | Ann | Yoga | 30:00 |  |  | low |  |  |\n| 2026-10-10 | Bob | Swim | 45:00 |  |  | medium |  |  |\n| 2026-10-11 | Bob | Swim | 40:00 |  |  | medium |  |  |\n";
-    let zip = zip_of(&[("Health/Workouts.md", table.as_bytes()), ("Calendar.md", b"# Calendar\n\nNo events.\n")]);
+    let zip = zip_of(&[("Health/Workouts.md", table.as_bytes())]);
 
     // Named like the caller: Bob's.
     let r = bob.api.import(bob.ws, vec![("w.zip", zip.clone())], &ImportOptions::default()).await.unwrap();
@@ -150,7 +127,7 @@ async fn health_logs_are_imported_as_the_chosen_members() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn notion_obsidian_and_calendar_files() {
+async fn notion_and_obsidian_files() {
     let server = Server::start().await;
     let ann = server.signup("ann@example.com").await;
     let ws = ann.workspace("Imports").await;
@@ -198,20 +175,6 @@ async fn notion_obsidian_and_calendar_files() {
     let (inbox, ideas) = (by_title(&tree.pages, ws, "Inbox"), by_title(&tree.pages, ws, "Ideas"));
     assert_eq!(ann.backlinks(ideas.id).await.unwrap().iter().map(|c| c.id).collect::<Vec<_>>(), vec![inbox.id]);
     assert_eq!(by_title(&tree.pages, ws, "Vault").parent_id, None);
-
-    // A calendar file, in the importer's time zone.
-    let ics = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:1\r\nSUMMARY:Dentist\r\nDTSTART;TZID=Asia/Seoul:20261020T090000\r\nDTEND;TZID=Asia/Seoul:20261020T100000\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:2\r\nSUMMARY:Holiday\r\nDTSTART;VALUE=DATE:20261009\r\nDTEND;VALUE=DATE:20261010\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
-    let r = ann.api.import(ws, vec![("cal.ics", ics.as_bytes().to_vec())], &seoul()).await.unwrap();
-    assert_eq!((r.pages, r.events), (0, 2));
-    let evs = events(&ann, ws).await;
-    let dentist = evs.iter().find(|e| e.title == "Dentist").unwrap();
-    assert_eq!(dentist.starts_at, Some("2026-10-20T00:00:00Z".parse().unwrap()));
-    let holiday = evs.iter().find(|e| e.title == "Holiday").unwrap();
-    assert_eq!((holiday.start_date, holiday.end_date), (Some("2026-10-09".parse().unwrap()), Some("2026-10-09".parse().unwrap())));
-    // Leaving events out.
-    let ws2 = ann.workspace("No events").await;
-    let err = ann.api.import(ws2, vec![("cal.ics", ics.as_bytes().to_vec())], &ImportOptions { skip_events: true, ..Default::default() }).await.unwrap();
-    assert_eq!(err.events, 0);
 }
 
 #[tokio::test(flavor = "multi_thread")]

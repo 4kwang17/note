@@ -6,17 +6,17 @@ use std::io::Write;
 fn zip_of(files: &[(&str, &[u8])]) -> Vec<u8> {
     let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     for (name, data) in files {
-        zip.start_file(*name, zip::write::SimpleFileOptions::default()).unwrap();
-        zip.write_all(data).unwrap();
+        zip.start_file(*name, zip::write::SimpleFileOptions::default()).expect("writing to memory");
+        zip.write_all(data).expect("writing to memory");
     }
-    zip.finish().unwrap().into_inner()
+    zip.finish().expect("writing to memory").into_inner()
 }
 
 /// A picture: a band of colours, `w` by `h`.
 pub fn png(w: u32, h: u32) -> Vec<u8> {
     let image = image::RgbaImage::from_fn(w, h, |x, y| image::Rgba([(x * 255 / w.max(1)) as u8, (y * 255 / h.max(1)) as u8, 160, 255]));
     let mut out = Vec::new();
-    image.write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png).unwrap();
+    image.write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png).expect("writing to memory");
     out
 }
 

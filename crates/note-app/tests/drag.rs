@@ -3,26 +3,17 @@
 //! click on that text putting the caret there; clicking a divider selects it:
 //! `cargo test -p note-app --test drag`.
 
-use std::time::{Duration, Instant};
 
 use egui::{Key, Pos2, PointerButton, pos2};
 use egui_kittest::Harness;
 use note_app::NotesApp;
-use note_app::app::State;
 use note_app::editor::Cmd;
-use note_core::api::{AuthResponse, Me, SignupRequest};
 use note_core::doc::{BlockType, NewBlock, TextTarget};
 use note_core::rich::RichText;
 
-fn wait(h: &mut Harness<'_, NotesApp>, what: &str, cond: impl Fn(&State) -> bool) {
-    let start = Instant::now();
-    while !cond(&h.state().state) {
-        h.step();
-        std::thread::sleep(Duration::from_millis(10));
-        assert!(start.elapsed() < Duration::from_secs(30), "timed out waiting for {what}");
-    }
-    h.run_steps(3);
-}
+mod common;
+
+use common::{local_account, wait};
 
 fn texts(h: &Harness<'_, NotesApp>) -> Vec<String> {
     h.state().state.editor.as_ref().unwrap().rows.iter().map(|r| r.block.text.as_str().to_owned()).filter(|t| !t.is_empty()).collect()
@@ -69,19 +60,11 @@ fn blocks_move_by_their_handle_and_a_click_selects_a_divider() {
     // SAFETY: the only test in this binary.
     unsafe {
         std::env::set_var("NOTES_HOME", home.path());
-        std::env::set_var("NOTES_FILES_HOME", home.path().join("Home"));
     }
     let mut h = Harness::builder().with_size([1100.0, 800.0]).build_eframe(|cc| NotesApp::new(cc));
     {
         let st = &mut h.state_mut().state;
-        st.prefs.local_port = 0;
-        st.start_local().expect("local server");
-        let api = st.net.api.clone();
-        let req = SignupRequest { email: "kim@example.com".into(), password: "correct horse".into(), name: "Kim".into() };
-        let auth: AuthResponse = st.net.rt.block_on(api.post("/api/auth/signup", &req)).expect("signup");
-        api.set_token(Some(auth.token));
-        let me: Me = st.net.rt.block_on(api.get("/api/me")).expect("me");
-        st.signed_in(me);
+        local_account(st, "kim@example.com", "Kim");
     }
     wait(&mut h, "the first page", |st| st.editor.as_ref().is_some_and(|e| e.synced));
     let first = h.state().state.editor.as_ref().unwrap().page_id;
@@ -96,7 +79,7 @@ fn blocks_move_by_their_handle_and_a_click_selects_a_divider() {
     }
     h.run_steps(5);
     h.state_mut().state.ui.focus_title = None;
-    h.ctx.memory_mut(|m| m.stop_text_input());
+    h.ctx.memory_mut(egui::Memory::stop_text_input);
     h.run_steps(3);
 
     // One block, dragged quickly: the pointer is past its row before the drag starts.
@@ -151,7 +134,7 @@ fn blocks_move_by_their_handle_and_a_click_selects_a_divider() {
     drag(&mut h, pos2(one.left() + 1.0, one.center().y), pos2(one.left() + 30.0, one.center().y));
     assert_eq!(texts(&h), ["two", "three", "four", "one"]);
     assert!(h.state().state.editor.as_ref().unwrap().caret.as_ref().is_some_and(|(_, a, b)| a != b), "a text selection");
-    h.ctx.memory_mut(|m| m.stop_text_input());
+    h.ctx.memory_mut(egui::Memory::stop_text_input);
     h.run_steps(2);
 
     // A click on a divider selects it; ⌫ deletes it.

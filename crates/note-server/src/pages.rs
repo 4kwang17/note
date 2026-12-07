@@ -79,7 +79,7 @@ pub fn first_position(conn: &Connection, workspace: Id, parent: Option<Id>) -> A
 }
 
 /// Inserts a page row with a fresh body and search entry.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "a page row's columns")]
 pub fn insert_page(
     tx: &Transaction,
     id: Id,
@@ -300,7 +300,7 @@ fn check_move(tx: &Transaction, user: &AuthUser, id: Id, new_parent: Option<Id>,
                 return Err(AppError::bad_request("That page is in the trash"));
             }
         }
-        None if moved && !role_of(tx, workspace, user.id)?.is_some_and(|r| r.can_edit()) => return Err(denied()),
+        None if moved && !role_of(tx, workspace, user.id)?.is_some_and(note_core::api::Role::can_edit) => return Err(denied()),
         None => {}
     }
     Ok((workspace, old_parent))
@@ -397,7 +397,7 @@ async fn restore(State(st): State<AppState>, user: AuthUser, Path(id): Path<Id>,
             };
             // A page whose parent is still in the trash goes to the top level, but only for
             // someone who may put it there.
-            if parent_trashed && !(access == Access::Full && role_of(tx, ws, user.id)?.is_some_and(|r| r.can_edit())) {
+            if parent_trashed && !(access == Access::Full && role_of(tx, ws, user.id)?.is_some_and(note_core::api::Role::can_edit)) {
                 return Err(AppError::bad_request("Restore the parent page first"));
             }
             let subtree = access::subtree_ids(tx, id)?;
@@ -415,19 +415,6 @@ async fn restore(State(st): State<AppState>, user: AuthUser, Path(id): Path<Id>,
                 }
             }
             for page in &subtree {
-                // Restoring never collides with the same person's live daily note or root.
-                tx.execute(
-                    "UPDATE pages SET daily_date = NULL WHERE id = ? AND deleted_at IS NOT NULL AND daily_date IS NOT NULL AND EXISTS (
-                       SELECT 1 FROM pages live WHERE live.workspace_id = pages.workspace_id AND live.created_by IS pages.created_by
-                       AND live.daily_date = pages.daily_date AND live.deleted_at IS NULL)",
-                    [id_str(*page)],
-                )?;
-                tx.execute(
-                    "UPDATE pages SET daily_root = 0 WHERE id = ? AND deleted_at IS NOT NULL AND daily_root = 1 AND EXISTS (
-                       SELECT 1 FROM pages live WHERE live.workspace_id = pages.workspace_id AND live.created_by IS pages.created_by
-                       AND live.daily_root = 1 AND live.deleted_at IS NULL)",
-                    [id_str(*page)],
-                )?;
                 tx.execute("UPDATE pages SET deleted_at = NULL WHERE id = ?", [id_str(*page)])?;
             }
             let parent = if parent_trashed {
@@ -695,7 +682,7 @@ async fn backlinks(State(st): State<AppState>, user: AuthUser, Path(id): Path<Id
     Ok(Json(list))
 }
 
-/// `[[links]]` between pages the caller can see (for the graph).
+/// `[[links]]` between pages the caller can see.
 async fn links(State(st): State<AppState>, user: AuthUser, Path(workspace): Path<Id>) -> ApiResult<Json<Vec<PageLink>>> {
     let list = st
         .db

@@ -3,7 +3,6 @@
 //! Kim stops hosting. Saves screenshots:
 //! `cargo test -p note-app --test host_screens -- --nocapture` (`NOTES_SCREENS` picks the folder).
 
-use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use egui_kittest::Harness;
@@ -16,33 +15,9 @@ use note_app::ui::settings::Section;
 use note_app::ui::welcome::Welcome;
 use note_core::api::{Id, ShareRole};
 
-fn screens_dir() -> PathBuf {
-    std::env::var("NOTES_SCREENS").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("host-screens"))
-}
+mod common;
 
-fn shot(h: &mut Harness<'_, NotesApp>, name: &str) {
-    let dir = screens_dir();
-    std::fs::create_dir_all(&dir).unwrap();
-    h.state_mut().state.toasts.clear();
-    h.remove_cursor();
-    h.run_steps(3);
-    let path = dir.join(format!("{name}.png"));
-    h.render().expect("render").save(&path).unwrap();
-    println!("screenshot: {}", path.display());
-}
-
-/// Steps both apps until `cond` holds.
-fn wait(a: &mut Harness<'_, NotesApp>, b: &mut Harness<'_, NotesApp>, what: &str, cond: impl Fn(&State, &State) -> bool) {
-    let start = Instant::now();
-    while !cond(&a.state().state, &b.state().state) {
-        a.step();
-        b.step();
-        std::thread::sleep(Duration::from_millis(10));
-        assert!(start.elapsed() < Duration::from_secs(30), "timed out waiting for {what}");
-    }
-    a.run_steps(3);
-    b.run_steps(3);
-}
+use common::{screens_dir, shot, wait_both};
 
 fn page_named(st: &State, title: &str) -> Option<Id> {
     st.pages.values().find(|p| p.title == title && p.deleted_at.is_none()).map(|p| p.id)
@@ -66,7 +41,6 @@ fn host_a_page_on_wifi() {
     // server listens on every network, so Lee reaches it at 127.0.0.1.
     unsafe {
         std::env::set_var("NOTES_HOME", home.path());
-        std::env::set_var("NOTES_FILES_HOME", home.path().join("Home"));
         std::env::set_var("NOTES_LAN_IP", "192.168.0.12");
         // A vault's one person is named after the computer's user.
         std::env::set_var("USER", "kim");
@@ -86,10 +60,10 @@ fn host_a_page_on_wifi() {
 
     // Kim opens her vault and the trip page.
     a.state_mut().state.open_vault(vault.clone()).expect("vault");
-    wait(&mut a, &mut b, "Kim's vault", |a, _| a.tree_loaded && page_named(a, "Day 1").is_some());
+    wait_both(&mut a, &mut b, "Kim's vault", |a, _| a.tree_loaded && page_named(a, "Day 1").is_some());
     let trip = page_named(&a.state().state, "Kyoto trip").unwrap();
     a.state_mut().state.open_page(trip);
-    wait(&mut a, &mut b, "the trip page", |a, _| a.editor.as_ref().is_some_and(|e| e.page_id == trip && e.synced));
+    wait_both(&mut a, &mut b, "the trip page", |a, _| a.editor.as_ref().is_some_and(|e| e.page_id == trip && e.synced));
     assert!(a.state().state.can_host(trip), "a vault's page can be hosted");
 
     // The dialog, before hosting: people from Notes may edit.
@@ -100,7 +74,7 @@ fn host_a_page_on_wifi() {
     a.run_steps(2);
     shot(&mut a, "host-01-dialog");
     a.get_by_label("Start hosting").click();
-    wait(&mut a, &mut b, "the page hosted", |a, _| a.hosting.contains_key(&trip));
+    wait_both(&mut a, &mut b, "the page hosted", |a, _| a.hosting.contains_key(&trip));
     let (port, key) = {
         let hosted = &a.state().state.hosting[&trip];
         assert_eq!(hosted.role(), ShareRole::Editor);
@@ -121,14 +95,14 @@ fn host_a_page_on_wifi() {
 
     // Lee, in a vault of their own, chooses Join a hosted page… and pastes the link.
     b.state_mut().state.open_vault(lees.clone()).expect("Lee's vault");
-    wait(&mut a, &mut b, "Lee's vault", |_, b| b.tree_loaded && page_named(b, "Recipes").is_some());
+    wait_both(&mut a, &mut b, "Lee's vault", |_, b| b.tree_loaded && page_named(b, "Recipes").is_some());
     b.state_mut().state.close_vault();
     b.state_mut().state.phase = Phase::Welcome(Box::new(Welcome::connect()));
     b.run_steps(3);
     b.event(egui::Event::Text(link.clone()));
     b.run_steps(2);
     b.get_by_label("Continue").click();
-    wait(&mut a, &mut b, "the join form", |_, b| matches!(&b.phase, Phase::Welcome(_)) && b.net.api.base() == format!("http://127.0.0.1:{port}"));
+    wait_both(&mut a, &mut b, "the join form", |_, b| matches!(&b.phase, Phase::Welcome(_)) && b.net.api.base() == format!("http://127.0.0.1:{port}"));
     let start = Instant::now();
     while b.query_by_label("Join").is_none() {
         a.step();
@@ -146,7 +120,7 @@ fn host_a_page_on_wifi() {
     b.run_steps(2);
     shot(&mut b, "host-03-join");
     b.get_by_label("Join").click();
-    wait(&mut a, &mut b, "Lee in the hosted page", |_, b| b.is_guest() && b.tree_loaded && page_named(b, "Kyoto trip").is_some());
+    wait_both(&mut a, &mut b, "Lee in the hosted page", |_, b| b.is_guest() && b.tree_loaded && page_named(b, "Kyoto trip").is_some());
     {
         let st = &b.state().state;
         assert!(matches!(&st.prefs.server, ServerChoice::Guest { url, title, host, .. } if *url == format!("http://127.0.0.1:{port}") && title == "Kyoto trip" && host == "Kim"));
@@ -155,10 +129,10 @@ fn host_a_page_on_wifi() {
         assert_eq!(st.me.as_ref().unwrap().name, "Lee");
     }
     b.state_mut().state.open_page(trip);
-    wait(&mut a, &mut b, "the page open at Lee", |_, b| b.editor.as_ref().is_some_and(|e| e.page_id == trip && e.synced && e.can_edit()));
-    wait(&mut a, &mut b, "Lee listed in Kim's dialog", |a, _| a.hosting[&trip].guests() == vec!["Lee".to_owned()]);
-    // A guest's Notes has the page and nothing of its own: no search, utilities or sharing.
-    for gone in ["Search", "Calendar", "Share"] {
+    wait_both(&mut a, &mut b, "the page open at Lee", |_, b| b.editor.as_ref().is_some_and(|e| e.page_id == trip && e.synced && e.can_edit()));
+    wait_both(&mut a, &mut b, "Lee listed in Kim's dialog", |a, _| a.hosting[&trip].guests() == vec!["Lee".to_owned()]);
+    // A guest's Notes has the page and nothing of its own: no search, health log or sharing.
+    for gone in ["Search", "Health", "Share"] {
         assert!(b.query_by_label(gone).is_none(), "{gone} isn't shown to a guest");
     }
     assert!(b.query_by_label("Leave").is_some(), "the guest can leave");
@@ -174,7 +148,7 @@ fn host_a_page_on_wifi() {
     assert!(b.query_all_by_label("Hosted page").next().is_some());
     shot(&mut b, "host-07-guest-settings");
     b.state_mut().state.open_page(trip);
-    wait(&mut a, &mut b, "the page open again at Lee", |_, b| b.editor.as_ref().is_some_and(|e| e.page_id == trip && e.synced));
+    wait_both(&mut a, &mut b, "the page open again at Lee", |_, b| b.editor.as_ref().is_some_and(|e| e.page_id == trip && e.synced));
 
     // Lee writes; Kim sees it, and it reaches her file.
     let first = b.state().state.editor.as_ref().unwrap().rows[0].block.id.clone();
@@ -185,7 +159,7 @@ fn host_a_page_on_wifi() {
         b.step();
         a.step();
     }
-    wait(&mut a, &mut b, "Lee's words at Kim", |a, _| body(a).contains("Lee joins on day 2."));
+    wait_both(&mut a, &mut b, "Lee's words at Kim", |a, _| body(a).contains("Lee joins on day 2."));
     let file = vault.join("Kyoto trip.md");
     let start = Instant::now();
     while !std::fs::read_to_string(&file).unwrap_or_default().contains("Lee joins on day 2.") {
@@ -197,14 +171,14 @@ fn host_a_page_on_wifi() {
 
     // Kim makes people from Notes viewers: Lee can't write any more.
     a.state_mut().state.set_hosting_role(trip, ShareRole::Viewer);
-    wait(&mut a, &mut b, "Lee a viewer", |_, b| b.editor.as_ref().is_some_and(|e| !e.can_edit()));
+    wait_both(&mut a, &mut b, "Lee a viewer", |_, b| b.editor.as_ref().is_some_and(|e| !e.can_edit()));
 
     // Kim stops hosting: the link opens nothing, and Lee is back on the start screen.
     a.state_mut().state.stop_hosting(trip);
     assert!(a.state().state.ui.host.is_some() && !a.state().state.hosting.contains_key(&trip));
     // Back in Lee's own vault, told why.
     let lees_choice = ServerChoice::Vault { path: lees.to_string_lossy().into_owned() };
-    wait(&mut a, &mut b, "Lee sent back", |_, b| b.prefs.server == lees_choice && b.tree_loaded && page_named(b, "Recipes").is_some());
+    wait_both(&mut a, &mut b, "Lee sent back", |_, b| b.prefs.server == lees_choice && b.tree_loaded && page_named(b, "Recipes").is_some());
     assert!(page_named(&b.state().state, "Kyoto trip").is_none(), "nothing of the hosted page stays");
     assert!(b.state().state.toasts.iter().any(|t| t.text.contains("isn't hosted any more")), "Lee is told why");
     b.run_steps(3);

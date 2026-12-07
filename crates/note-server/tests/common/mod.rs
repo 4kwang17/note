@@ -2,7 +2,7 @@
 //! small JSON client, sign-up, and a live (WebSocket) client that edits page bodies through
 //! local `yrs` documents, as the app does.
 
-#![allow(dead_code)]
+#![expect(dead_code, reason = "each test binary uses some of the helpers")]
 
 use std::collections::VecDeque;
 use std::fmt::Debug;
@@ -564,12 +564,12 @@ impl Live {
     /// Waits for an `Invalidate` of `topic`.
     pub async fn invalidated(&mut self, topic: Topic) {
         let what = format!("{topic:?}");
-        self.wait_for(&what, |m| matches!(m, ServerMsg::Invalidate(t) if *t == topic).then_some(())).await
+        self.wait_for(&what, |m| matches!(m, ServerMsg::Invalidate(t) if *t == topic).then_some(())).await;
     }
 
     pub async fn not_invalidated(&mut self, topic: Topic) {
         let what = format!("{topic:?}");
-        self.assert_none(&what, |m| matches!(m, ServerMsg::Invalidate(t) if *t == topic)).await
+        self.assert_none(&what, |m| matches!(m, ServerMsg::Invalidate(t) if *t == topic)).await;
     }
 
     /// Whether the server closed the connection within `within`.
@@ -762,7 +762,7 @@ pub async fn write_body(server: &Server, user: &User, page: Id, paragraphs: &[&s
     for p in paragraphs {
         live.edit(&doc, append(p)).await;
     }
-    let last = paragraphs.last().map(|s| s.to_string()).unwrap_or_default();
+    let last = paragraphs.last().map(std::string::ToString::to_string).unwrap_or_default();
     eventually("the body to be saved", || {
         let last = last.clone();
         async move {

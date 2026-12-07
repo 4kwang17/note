@@ -3,7 +3,7 @@
 //! `cargo test -p note-app --test vault_screens -- --nocapture` (`NOTES_SCREENS` picks the
 //! folder).
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use egui_kittest::Harness;
@@ -13,31 +13,9 @@ use note_app::app::{Phase, Route, State};
 use note_app::prefs::ServerChoice;
 use note_app::ui::welcome::Welcome;
 
-fn screens_dir() -> PathBuf {
-    std::env::var("NOTES_SCREENS").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("vault-screens"))
-}
+mod common;
 
-fn shot(h: &mut Harness<'_, NotesApp>, name: &str) {
-    let dir = screens_dir();
-    std::fs::create_dir_all(&dir).unwrap();
-    h.state_mut().state.toasts.clear();
-    h.remove_cursor();
-    h.run_steps(3);
-    let img = h.render().expect("render");
-    let path = dir.join(format!("{name}.png"));
-    img.save(&path).unwrap();
-    println!("screenshot: {}", path.display());
-}
-
-fn wait(h: &mut Harness<'_, NotesApp>, what: &str, cond: impl Fn(&State) -> bool) {
-    let start = Instant::now();
-    while !cond(&h.state().state) {
-        h.step();
-        std::thread::sleep(Duration::from_millis(15));
-        assert!(start.elapsed() < Duration::from_secs(30), "timed out waiting for {what}");
-    }
-    h.run_steps(4);
-}
+use common::{shot, wait};
 
 fn wait_for_file(h: &mut Harness<'_, NotesApp>, path: &Path, check: impl Fn(&str) -> bool) {
     let start = Instant::now();
@@ -63,7 +41,6 @@ fn vault() {
     unsafe {
         std::env::set_var("NOTES_HOME", home.path());
         // The vault is made in `docs`: Files shows it under Home.
-        std::env::set_var("NOTES_FILES_HOME", docs.path());
     }
     let mut h = Harness::builder().with_size([1100.0, 760.0]).with_theme(egui::Theme::Light).build_eframe(|cc| NotesApp::new(cc));
     h.run_steps(4);

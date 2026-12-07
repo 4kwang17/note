@@ -150,7 +150,7 @@ pub fn snippet(body: &str, terms: &[String]) -> Vec<SnippetPart> {
 
 pub fn run_search(conn: &Connection, user: &AuthUser, workspace: Id, q: &str) -> ApiResult<Vec<SearchHit>> {
     require_member(conn, workspace, user.id)?;
-    let visible: Vec<note_core::api::Page> = access::visible_pages(conn, user.id, &user.email, workspace)?.into_iter().filter(|p| p.is_live()).collect();
+    let visible: Vec<note_core::api::Page> = access::visible_pages(conn, user.id, &user.email, workspace)?.into_iter().filter(note_core::api::Page::is_live).collect();
     let terms = terms(q);
     if terms.is_empty() {
         // Recently changed pages.

@@ -71,23 +71,17 @@ fn rebuilds_an_export_tree_with_titles_links_and_files() {
 }
 
 #[test]
-fn reads_an_exports_calendar_health_and_daily_notes() {
+fn reads_an_exports_health_logs() {
     let files = vec![
         file("Daily notes/Daily notes.md", "# 📅 Daily notes\n\n[📄 2026-10-09](2026-10-09.md)\n"),
         file("Daily notes/2026-10-09.md", "# 2026-10-09\n\nA good day\n"),
         file("Launch.md", "# 🚀 Launch\n"),
-        file("Calendar.md", "# Calendar\n\n## October 2026\n\n- 2026-10-09T09:00Z – 2026-10-09T10:00Z · **Plan** — [🚀 Launch](Launch.md)\n- 2026-10-10 (all day) · **Rest**\n"),
         file("Health/Sleep.md", "# Sleep\n\n| Date | Member | Bedtime | Wake | Duration | Quality | Note |\n| --- | --- | --- | --- | --- | --- | --- |\n| 2026-10-09 | Ann | 22:00Z | 06:00Z | 8h | 4/5 |  |\n| 2026-10-09 | Bob | 23:00Z | 06:00Z | 7h |  |  |\n"),
         file("Health/Diet.md", "# Diet\n\nNo entries.\n"),
         file("Health/Workouts.md", "# Workouts\n\n| Date | Member | Activity | Duration | Distance (km) | Pace (min/km) | Intensity | Calories | Note |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- |\n| 2026-10-10 | Ann | Run | 40:00 | 8 | 5:00 | high | 350 |  |\n| 2026-10-11 | Ann | Run | soon |  |  | high |  |  |\n"),
     ];
     let plan = planned(&files);
     assert_eq!(titles(&plan), vec!["Daily notes", "Launch", "2026-10-09"]);
-    assert!(plan.pages[0].daily_root);
-    assert_eq!(plan.pages[2].daily_date, NaiveDate::from_ymd_opt(2026, 10, 9));
-    assert_eq!(plan.events.len(), 2);
-    let plan_event = plan.events.iter().find(|e| e.input.title == "Plan").unwrap();
-    assert_eq!(plan_event.page, Some(1));
     assert_eq!(plan.health_members(), vec![("Ann".to_owned(), 2), ("Bob".to_owned(), 1)]);
     assert_eq!(plan.warnings, vec!["1 health log row couldn't be read and was left out"]);
 }

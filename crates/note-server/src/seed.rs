@@ -87,14 +87,14 @@ pub fn welcome_body(vault: bool) -> Vec<u8> {
     let blocks = BlockDoc::new(&doc);
     let list = |kind: BlockType, items: &[RichText]| items.iter().map(|t| NewBlock::new(kind).with_text(t.clone())).collect::<Vec<_>>();
     let mut content = vec![
-        NewBlock::paragraph(text("Welcome to Notes — pages, a calendar, a graph of your links and a health log, all in one place.")),
+        NewBlock::paragraph(text("Welcome to Notes — pages inside pages, a health log and a reader for your documents, all in one place.")),
         NewBlock::new(BlockType::Heading).with_props(BlockProps::heading(2)).with_text(text("Writing")),
     ];
     content.extend(list(
         BlockType::Bullet,
         &[
             with_code("Type / for blocks: headings, lists, to-dos, toggles, quotes, code, tables, images and more.", &["/"]),
-            with_code("Type [[ to link another page. Links show up under Linked from and in the Graph.", &["[["]),
+            with_code("Type [[ to link another page. Links show up under Linked from on that page.", &["[["]),
             with_code("Markdown works as you type: # heading, - list, [] to-do, > quote, ``` code.", &["#", "-", "[]", ">", "```"]),
             text("Select text to format it: ⌘B bold, ⌘I italic, ⌘U underline, ⌘E code, ⌘K link."),
             text("Drag the ⋮⋮ handle beside a block to move it; Tab and ⇧Tab nest it."),
@@ -105,7 +105,6 @@ pub fn welcome_body(vault: bool) -> Vec<u8> {
         BlockType::Todo,
         &[
             with_bold("Create a page with + in the sidebar", "+"),
-            text("Open today's note from the Calendar"),
             text("Log a workout in Health"),
         ],
     );

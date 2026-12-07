@@ -1,12 +1,11 @@
-//! The computer's files: a tree under the home folder in the sidebar (`~`, and the folders of
-//! files opened from elsewhere), and the file picked in it shown in the main view by the reader
-//! (`crate::reader`, `Route::File`). Files come here from the tree, "Open a file…" (⌘O), and
-//! the command line (a file manager's "Open with"). It only reads: files open in the computer's
-//! own app from here (programs never do); a vault's Markdown files open as their pages. Text and
-//! code files (and Markdown, from its page view) are edited here like in a code editor: ⌘S
-//! saves them as they were written (encoding, line breaks, permissions), unsaved changes stay
-//! while other files are shown, and quitting asks about them. Open folders are read again when
-//! they change, and the file shown when it changes on disk (unless it has unsaved changes).
+//! A file of the computer opened in Notes ("Open a file…" ⌘O, the command line, a file manager's
+//! "Open with"), shown in the main view by the reader (`crate::reader`, `Route::File`) under a bar
+//! with its path, and imported into the notes from there. It only reads: files open in the
+//! computer's own app from here (programs never do); a vault's Markdown files open as their pages.
+//! Text and code files (and Markdown, from its page view) are edited here like in a code editor:
+//! ⌘S saves them as they were written (encoding, line breaks, permissions), unsaved changes stay
+//! while other files are shown, and quitting asks about them. The file shown is read again when
+//! it changes on disk (unless it has unsaved changes).
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -25,11 +24,9 @@ use crate::ui::code_edit::{self, Indent};
 use crate::ui::highlight::{self, Highlight};
 use crate::ui::widgets::{self, TOP_BAR};
 
-/// How often open folders and the file shown are checked for changes.
+/// How often the file shown is checked for changes.
 const RECHECK: Duration = Duration::from_secs(2);
 /// Most entries of one folder listed (the rest are counted).
-const MAX_LISTED: usize = 2_000;
-const ROW: f32 = 26.0;
 /// Widest a document's text runs.
 const COLUMN: f32 = 760.0;
 /// The editor's text size.
@@ -39,42 +36,13 @@ const MAX_EDIT: usize = 1024 * 1024;
 /// Longest line of a file too large to edit shown whole.
 const MAX_LINE: usize = 4_000;
 
-/// A folder's entries, as last read.
-struct Listing {
-    entries: Vec<Entry>,
-    /// Entries left out past [`MAX_LISTED`].
-    more: usize,
-    error: Option<String>,
-    modified: Option<SystemTime>,
-}
-
-#[derive(Clone)]
-struct Entry {
-    path: PathBuf,
-    name: String,
-    dir: bool,
-    hidden: bool,
-}
-
 pub struct Browser {
-    /// The tops of the tree: the home folder, then folders of files opened from elsewhere.
-    pub roots: Vec<PathBuf>,
     /// The file shown (while the route is `Route::File`).
     pub open: Option<PathBuf>,
-    /// Open folders (kept in the preferences).
-    pub expanded: HashSet<PathBuf>,
-    listings: HashMap<PathBuf, Listing>,
-    pub show_hidden: bool,
     pub view: View,
     generation: u64,
     stamp: Option<(SystemTime, u64)>,
     checked: Instant,
-    /// A row to scroll the tree to, once (a file or folder opened from outside).
-    reveal: Option<PathBuf>,
-    /// The open folders changed: the preferences need them.
-    changed: bool,
-    /// A file or folder being dragged from the tree, to copy into a page (`drag_ui`).
-    pub dragging: Option<PathBuf>,
     /// Text files with unsaved changes, other than the one shown.
     drafts: HashMap<PathBuf, Box<TextView>>,
     /// Asking about unsaved changes before quitting.
@@ -328,133 +296,19 @@ fn stamp(path: &Path) -> Option<(SystemTime, u64)> {
 }
 
 /// Names in the order people expect: numbers by value ("2" before "10"), case aside.
-fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
-    let (mut x, mut y) = (a.chars().peekable(), b.chars().peekable());
-    loop {
-        match (x.peek().copied(), y.peek().copied()) {
-            (None, None) => return a.cmp(b),
-            (None, _) => return std::cmp::Ordering::Less,
-            (_, None) => return std::cmp::Ordering::Greater,
-            (Some(c), Some(d)) if c.is_ascii_digit() && d.is_ascii_digit() => {
-                let mut n = String::new();
-                while let Some(c) = x.peek().copied().filter(char::is_ascii_digit) {
-                    n.push(c);
-                    x.next();
-                }
-                let mut m = String::new();
-                while let Some(d) = y.peek().copied().filter(char::is_ascii_digit) {
-                    m.push(d);
-                    y.next();
-                }
-                let (n, m) = (n.trim_start_matches('0'), m.trim_start_matches('0'));
-                let order = n.len().cmp(&m.len()).then_with(|| n.cmp(m));
-                if order.is_ne() {
-                    return order;
-                }
-            }
-            (Some(c), Some(d)) => {
-                let order = c.to_lowercase().cmp(d.to_lowercase());
-                if order.is_ne() {
-                    return order;
-                }
-                x.next();
-                y.next();
-            }
-        }
+impl Default for Browser {
+    fn default() -> Browser {
+        Browser { open: None, view: View::Nothing, generation: 0, stamp: None, checked: Instant::now(), drafts: HashMap::new(), quit_prompt: false, quitting: false }
     }
-}
-
-fn read_listing(dir: &Path) -> Listing {
-    let modified = std::fs::metadata(dir).and_then(|m| m.modified()).ok();
-    let read = match std::fs::read_dir(dir) {
-        Ok(r) => r,
-        Err(e) => {
-            let error = if e.kind() == std::io::ErrorKind::PermissionDenied { "You don't have permission to open this folder.".to_owned() } else { format!("Couldn't open this folder: {e}") };
-            return Listing { entries: Vec::new(), more: 0, error: Some(error), modified };
-        }
-    };
-    let mut entries: Vec<Entry> = read
-        .flatten()
-        .map(|e| {
-            let name = e.file_name().to_string_lossy().into_owned();
-            let path = e.path();
-            // A link to a folder is a folder (shown, not followed into by itself).
-            let dir = e.file_type().is_ok_and(|t| t.is_dir() || (t.is_symlink() && path.is_dir()));
-            Entry { hidden: name.starts_with('.'), name, path, dir }
-        })
-        .collect();
-    entries.sort_by(|a, b| b.dir.cmp(&a.dir).then_with(|| natural_cmp(&a.name, &b.name)));
-    let more = entries.len().saturating_sub(MAX_LISTED);
-    entries.truncate(MAX_LISTED);
-    Listing { entries, more, error: None, modified }
-}
-
-/// The top of the tree: the home folder (`NOTES_FILES_HOME` names another, for tests).
-pub fn home() -> PathBuf {
-    if let Some(dir) = std::env::var_os("NOTES_FILES_HOME") {
-        let dir = PathBuf::from(dir);
-        let _ = std::fs::create_dir_all(&dir);
-        return dir;
-    }
-    directories::UserDirs::new().map(|d| d.home_dir().to_path_buf()).unwrap_or_else(|| PathBuf::from("/"))
 }
 
 impl Browser {
-    /// The tree under the home folder, its folders open as they were left.
-    pub fn new(expanded: &HashSet<PathBuf>, show_hidden: bool) -> Browser {
-        let home = home();
-        // Home starts folded; the folders in it open as they were left.
-        let mut expanded: HashSet<PathBuf> = expanded.iter().filter(|d| d.is_dir()).cloned().collect();
-        expanded.remove(&home);
-        Browser { roots: vec![home], open: None, expanded, listings: HashMap::new(), show_hidden, view: View::Nothing, generation: 0, stamp: None, checked: Instant::now(), reveal: None, changed: false, dragging: None, drafts: HashMap::new(), quit_prompt: false, quitting: false }
-    }
-
-    /// The root `path` is under, adding its folder (a file's, or itself) as one when none is.
-    fn root_of(&mut self, path: &Path) -> PathBuf {
-        if let Some(root) = self.roots.iter().find(|r| path.starts_with(r)) {
-            return root.clone();
-        }
-        let root = if path.is_dir() { path.to_path_buf() } else { path.parent().map_or_else(|| path.to_path_buf(), Path::to_path_buf) };
-        self.roots.push(root.clone());
-        root
-    }
-
-    /// Opens the folders down to `path` (and `path` itself, a folder), without scrolling.
-    pub fn unfold(&mut self, path: &Path) {
-        let root = self.root_of(path);
-        let mut dir = if path.is_dir() { Some(path) } else { path.parent() };
-        while let Some(d) = dir.filter(|d| d.starts_with(&root)) {
-            self.changed |= self.expanded.insert(d.to_path_buf());
-            dir = d.parent();
-        }
-    }
-
-    /// Opens the folders down to `path` and scrolls the tree to it.
-    pub fn reveal(&mut self, path: &Path) {
-        self.unfold(path);
-        self.reveal = Some(path.to_path_buf());
-    }
-
-    /// Opens or closes a folder of the tree.
-    fn toggle(&mut self, dir: &Path) {
-        if !self.expanded.remove(dir) {
-            self.expanded.insert(dir.to_path_buf());
-        }
-        self.changed = true;
-    }
-
-    /// Whether the open folders changed since last asked (to keep them in the preferences).
-    pub fn take_changed(&mut self) -> bool {
-        std::mem::take(&mut self.changed)
-    }
-
-    /// Shows `path` in the main view (reading it in the background), and in the tree.
+    /// Shows `path` in the main view (reading it in the background).
     pub fn show(&mut self, path: PathBuf, ctx: &egui::Context, poster: Poster) {
         if self.open.as_ref() == Some(&path) && !matches!(self.view, View::Nothing) {
             return;
         }
         self.keep_draft();
-        self.unfold(&path);
         // Its unsaved changes, if it has any, rather than the file.
         if let Some(draft) = self.drafts.remove(&path) {
             self.generation += 1;
@@ -574,25 +428,12 @@ impl Browser {
         self.view = View::Nothing;
     }
 
-    fn listing(&mut self, dir: &Path) -> &Listing {
-        if !self.listings.contains_key(dir) {
-            self.listings.insert(dir.to_path_buf(), read_listing(dir));
-        }
-        &self.listings[dir]
-    }
-
-    /// Reads open folders that changed, and the file shown when it did.
+    /// Reads the file shown again when it changed.
     pub fn recheck(&mut self, ctx: &egui::Context, poster: Poster) {
         if self.checked.elapsed() < RECHECK {
             return;
         }
         self.checked = Instant::now();
-        let changed: Vec<PathBuf> = self.listings.iter().filter(|(dir, l)| self.expanded.contains(*dir) && std::fs::metadata(dir).and_then(|m| m.modified()).ok() != l.modified).map(|(d, _)| d.clone()).collect();
-        for dir in changed {
-            self.listings.insert(dir.clone(), read_listing(&dir));
-        }
-        // Folders closed are read afresh when opened again.
-        self.listings.retain(|dir, _| self.expanded.contains(dir));
         if let Some(path) = &self.open
             && stamp(path) != self.stamp
         {
@@ -608,33 +449,10 @@ impl Browser {
         }
     }
 
-    /// The files shown in the tree, in order (for ↑ and ↓).
-    fn visible_files(&mut self) -> Vec<PathBuf> {
-        // Depth first, as the tree is drawn.
-        fn walk(b: &mut Browser, dir: &Path, out: &mut Vec<PathBuf>) {
-            let entries = b.listing(dir).entries.clone();
-            let hidden = b.show_hidden;
-            for e in entries.iter().filter(|e| hidden || !e.hidden) {
-                if !e.dir {
-                    out.push(e.path.clone());
-                } else if b.expanded.contains(&e.path) {
-                    walk(b, &e.path, out);
-                }
-            }
-        }
-        let mut out = Vec::new();
-        for root in self.roots.clone() {
-            if self.expanded.contains(&root) {
-                walk(self, &root, &mut out);
-            }
-        }
-        out
-    }
 }
 
 /// ⌘S saves the text file shown; ⌘F / ⌥⌘F opens Find & Replace; ⌘G / ⇧⌘G steps matches;
-/// ⌥Z toggles word wrap; ⌘E toggles Markdown edit/preview; ↑ and ↓ step through the files
-/// in the tree (while a file is shown and nothing else has the keyboard); ⌃H toggles hidden files.
+/// ⌥Z toggles word wrap; ⌘E toggles Markdown edit/preview.
 pub fn keys(ui: &mut Ui, st: &mut State) {
     if matches!(st.route, crate::app::Route::File(_)) {
         if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::S)) {
@@ -687,156 +505,17 @@ pub fn keys(ui: &mut Ui, st: &mut State) {
             ui.memory_mut(|m| m.request_focus(editor_id));
         }
     }
-    if ui.memory(|m| m.focused().is_some()) {
-        return;
-    }
-    if ui.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::H)) {
-        st.files.show_hidden = !st.files.show_hidden;
-        st.prefs.files_hidden = st.files.show_hidden;
-        st.prefs.save();
-    }
-    if !matches!(st.route, crate::app::Route::File(_)) {
-        return;
-    }
-    let step = ui.input_mut(|i| if i.consume_key(Modifiers::NONE, Key::ArrowDown) { 1 } else if i.consume_key(Modifiers::NONE, Key::ArrowUp) { -1 } else { 0 });
-    if step == 0 {
-        return;
-    }
-    let b = &mut st.files;
-    let files = b.visible_files();
-    let at = b.open.as_ref().and_then(|o| files.iter().position(|f| f == o));
-    let next = match at {
-        Some(i) => i.checked_add_signed(step).filter(|n| *n < files.len()),
-        None => (!files.is_empty()).then_some(0),
-    };
-    if let Some(n) = next {
-        b.reveal = Some(files[n].clone());
-        st.open_file(files[n].clone());
-    }
 }
 
-/// A file or folder dragged from the tree: its name follows the pointer, and let go it's
-/// copied into the page under the pointer (`sidebar` marks the page rows and the Notes heading
-/// it's over; on the open page, below the block under the pointer, which a line shows). Let go
-/// anywhere else, nothing happens.
-pub fn drag_ui(ui: &mut Ui, st: &mut State, sidebar_right: f32) {
-    let Some(path) = st.files.dragging.clone() else { return };
-    let p = st.palette;
-    let Some(pos) = ui.ctx().pointer_latest_pos() else { return };
-    ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-    // Over the open page (one files can be added to): below the block under the pointer.
-    let page = match st.route {
-        crate::app::Route::Page(id) if pos.x > sidebar_right && st.access(id).is_some_and(|a| a.can_edit()) => Some(id),
-        _ => None,
-    };
-    let rows = page.and(st.editor.as_ref()).map(|e| e.row_rects.clone()).unwrap_or_default();
-    let under = rows.iter().find(|(_, r)| pos.y >= r.top() && pos.y < r.bottom()).or(rows.last()).cloned();
-    let layer = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("file-drag")));
-    if let (Some(_), Some((_, r))) = (page, &under) {
-        layer.hline(r.x_range(), r.bottom() + 1.0, Stroke::new(2.0, p.accent));
-    }
-    let name = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
-    let icon = if path.is_dir() { ICON_FOLDER } else { kind_icon(Kind::of(&name)) };
-    let text = layer.layout_no_wrap(format!("{}  {}", icon.codepoint, crate::editor::view::truncate(&name, 40)), font(13.0), p.text);
-    let rect = Rect::from_min_size(pos + vec2(14.0, 10.0), text.size() + vec2(16.0, 10.0));
-    layer.rect_filled(rect, CornerRadius::same(6), p.bg);
-    layer.rect_stroke(rect, CornerRadius::same(6), Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
-    layer.galley(rect.min + vec2(8.0, 5.0), text, p.text);
-    if ui.input(|i| i.pointer.primary_down()) {
-        return;
-    }
-    st.files.dragging = None;
-    let (target, to_top) = (st.ui.sidebar.file_target, st.ui.sidebar.file_to_top);
-    if let Some(id) = target {
-        st.copy_to_page(id, vec![path], None);
-    } else if to_top {
-        st.copy_to_new_page(path);
-    } else if let Some(id) = page {
-        st.copy_to_page(id, vec![path], under.map(|(block, _)| block));
-    }
-}
-
-/// "Open a file…": a file of this computer (from the folder of the one shown, or home).
+/// "Open a file…": a file of this computer (from the folder of the one shown).
 pub fn pick_file(st: &mut State) {
-    let start = st.files.open.as_ref().and_then(|f| f.parent().map(Path::to_path_buf)).unwrap_or_else(home);
-    if let Some(path) = rfd::FileDialog::new().set_title("Open a file").set_directory(start).pick_file() {
+    let mut dialog = rfd::FileDialog::new().set_title("Open a file");
+    if let Some(dir) = st.files.open.as_deref().and_then(Path::parent) {
+        dialog = dialog.set_directory(dir);
+    }
+    if let Some(path) = dialog.pick_file() {
         st.open_path(path);
     }
-}
-
-/// The Files heading's menu.
-pub fn menu(ui: &mut Ui, st: &mut State) {
-    if ui.button("Open a file…  ⌘O").clicked() {
-        ui.close();
-        pick_file(st);
-    }
-    let mut hidden = st.files.show_hidden;
-    if ui.checkbox(&mut hidden, "Show hidden files  ⌃H").changed() {
-        st.files.show_hidden = hidden;
-        st.prefs.files_hidden = hidden;
-        st.prefs.save();
-    }
-}
-
-/// The tree of the computer's files: the home folder (and folders opened from elsewhere).
-pub fn tree_ui(ui: &mut Ui, st: &mut State) {
-    let p = st.palette;
-    let open_file = matches!(st.route, crate::app::Route::File(_));
-    // The open page, when files can be copied into it.
-    let page = match st.route {
-        crate::app::Route::Page(id) if st.access(id).is_some_and(|a| a.can_edit()) => Some((id, st.page_title(id))),
-        _ => None,
-    };
-    let can_create = st.can_edit_workspace();
-    let ctx = TreeCtx { open_file, page: page.as_ref().map(|(_, t)| t.clone()), can_create };
-    let mut out = TreeOut::default();
-    let b = &mut st.files;
-    for (i, root) in b.roots.clone().into_iter().enumerate() {
-        let open = b.expanded.contains(&root);
-        let (icon, name) = if i == 0 { (ICON_HOME, "Home".to_owned()) } else { (if open { ICON_FOLDER_OPEN } else { ICON_FOLDER }, root.display().to_string()) };
-        let resp = row(ui, &p, icon, &name, false, 0.0).on_hover_text(root.display().to_string());
-        if resp.clicked() {
-            b.toggle(&root);
-        }
-        if b.expanded.contains(&root) {
-            tree(ui, b, &p, &root, 1, &ctx, &mut out);
-        }
-    }
-    if let Some(path) = out.drag {
-        st.files.dragging = Some(path);
-    }
-    if let Some(path) = out.external {
-        st.open_externally(path);
-    }
-    match (out.copy, page) {
-        (Some((path, true)), Some((id, _))) => st.copy_to_page(id, vec![path], None),
-        (Some((path, false)), _) => st.copy_to_new_page(path),
-        _ => {}
-    }
-    if let Some(path) = out.picked {
-        st.open_file(path);
-    }
-    if st.files.take_changed() {
-        st.prefs.files_expanded = st.files.expanded.clone();
-        st.prefs.save();
-    }
-}
-
-/// A row in the tree or the sidebar: an icon and a name.
-fn row(ui: &mut Ui, p: &Palette, icon: MaterialIcon, label: &str, active: bool, indent: f32) -> egui::Response {
-    // Dragged onto a page, a file or folder is copied into it.
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click_and_drag());
-    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
-    if active {
-        ui.painter().rect_filled(rect, CornerRadius::same(5), p.selected);
-    } else if resp.hovered() {
-        ui.painter().rect_filled(rect, CornerRadius::same(5), p.hover);
-    }
-    let x = rect.left() + indent;
-    ui.painter().text(pos2(x + 12.0, rect.center().y), Align2::CENTER_CENTER, icon.codepoint, egui::FontId::new(17.0, icon.font_family()), p.muted);
-    let painter = ui.painter().with_clip_rect(rect.shrink2(vec2(4.0, 0.0)));
-    painter.text(pos2(x + 26.0, rect.center().y), Align2::LEFT_CENTER, label, font(13.5), if active { p.text } else { p.text.gamma_multiply(0.9) });
-    resp
 }
 
 pub fn kind_icon(kind: Kind) -> MaterialIcon {
@@ -855,120 +534,6 @@ pub fn kind_icon(kind: Kind) -> MaterialIcon {
     }
 }
 
-/// What the tree is drawn with.
-struct TreeCtx {
-    /// A file is shown in the main view (its row is marked).
-    open_file: bool,
-    /// The open page's title, when files can be copied into it.
-    page: Option<String>,
-    /// New pages can be made.
-    can_create: bool,
-}
-
-/// What was asked of the tree.
-#[derive(Default)]
-struct TreeOut {
-    picked: Option<PathBuf>,
-    external: Option<PathBuf>,
-    /// A drag started on this.
-    drag: Option<PathBuf>,
-    /// Copied into the open page (true) or a new one.
-    copy: Option<(PathBuf, bool)>,
-}
-
-fn tree(ui: &mut Ui, b: &mut Browser, p: &Palette, dir: &Path, depth: usize, ctx: &TreeCtx, out: &mut TreeOut) {
-    let listing = b.listing(dir);
-    let (entries, more, error) = (listing.entries.clone(), listing.more, listing.error.clone());
-    let indent = depth as f32 * 14.0;
-    if let Some(e) = error {
-        ui.add_space(2.0);
-        ui.horizontal(|ui| {
-            ui.add_space(indent + 26.0);
-            ui.label(RichText::new(e).size(12.0).color(p.muted));
-        });
-        return;
-    }
-    let shown: Vec<&Entry> = entries.iter().filter(|e| b.show_hidden || !e.hidden).collect();
-    if shown.is_empty() {
-        ui.horizontal(|ui| {
-            ui.add_space(indent + 26.0);
-            ui.label(RichText::new("Empty").size(12.0).color(p.faint));
-        });
-    }
-    for e in shown {
-        let resp = if e.dir {
-            let open = b.expanded.contains(&e.path);
-            row(ui, p, if open { ICON_FOLDER_OPEN } else { ICON_FOLDER }, &e.name, false, indent)
-        } else {
-            let active = ctx.open_file && b.open.as_ref() == Some(&e.path);
-            row(ui, p, kind_icon(Kind::of(&e.name)), &e.name, active, indent)
-        };
-        if b.reveal.as_ref() == Some(&e.path) {
-            resp.scroll_to_me(Some(Align::Center));
-            b.reveal = None;
-        }
-        if !e.dir && b.unsaved(&e.path) {
-            ui.painter().circle_filled(pos2(resp.rect.right() - 12.0, resp.rect.center().y), 3.5, p.text);
-            resp.clone().on_hover_text("Changes not saved");
-        }
-        if resp.drag_started() {
-            out.drag = Some(e.path.clone());
-        }
-        let resp = resp.on_hover_text(&e.name);
-        let path = e.path.clone();
-        // Into the notes: the open page, or a new one (notes, tables and folders are imported).
-        let copy_items = |ui: &mut Ui, out: &mut TreeOut| {
-            if let Some(title) = &ctx.page
-                && ui.button(format!("Copy to \u{201c}{}\u{201d}", crate::editor::view::truncate(if title.is_empty() { "Untitled" } else { title }, 24))).clicked()
-            {
-                out.copy = Some((path.clone(), true));
-                ui.close();
-            }
-            if ctx.can_create && ui.button(if crate::ui::import::importable(&path) { "Import into Notes…" } else { "Copy to a new page" }).clicked() {
-                out.copy = Some((path.clone(), false));
-                ui.close();
-            }
-        };
-        if e.dir {
-            if resp.clicked() {
-                b.toggle(&e.path);
-            }
-            resp.context_menu(|ui| copy_items(ui, out));
-            if b.expanded.contains(&e.path) {
-                tree(ui, b, p, &e.path, depth + 1, ctx, out);
-            }
-            continue;
-        }
-        if resp.clicked() {
-            out.picked = Some(e.path.clone());
-        }
-        resp.context_menu(|ui| {
-            copy_items(ui, out);
-            if ctx.page.is_some() || ctx.can_create {
-                ui.separator();
-            }
-            if !reader::is_runnable(&path) && ui.button("Open in its app").clicked() {
-                out.external = Some(path.clone());
-                ui.close();
-            }
-            if ui.button(format!("Show in {}", crate::ui::sidebar::file_manager())).clicked() {
-                crate::ui::sidebar::reveal(path.parent().unwrap_or(&path));
-                ui.close();
-            }
-            if ui.button("Copy path").clicked() {
-                ui.ctx().copy_text(path.display().to_string());
-                ui.close();
-            }
-        });
-    }
-    if more > 0 {
-        ui.horizontal(|ui| {
-            ui.add_space(indent + 26.0);
-            ui.label(RichText::new(format!("…and {more} more")).size(12.0).color(p.faint));
-        });
-    }
-}
-
 /// The file shown, read by the reader, under a bar with its name.
 pub fn main(ui: &mut Ui, st: &mut State) {
     let p = st.palette;
@@ -979,7 +544,9 @@ pub fn main(ui: &mut Ui, st: &mut State) {
     let b = &mut st.files;
     match &mut b.view {
         View::Nothing => {
-            centered(ui, p, ICON_FOLDER_OPEN, "Pick a file under Files, on the left, to read it here.", None);
+            if centered(ui, p, ICON_FOLDER_OPEN, "Open a PDF, document, spreadsheet or other file of this computer to read it here.", Some("Open a file…")) {
+                actions.push(Action::Pick);
+            }
         }
         View::Loading => {
             ui.vertical_centered(|ui| {
@@ -1011,7 +578,8 @@ pub fn main(ui: &mut Ui, st: &mut State) {
                     st.open_externally(path);
                 }
             }
-            Action::CopyToNewPage => {
+            Action::Pick => pick_file(st),
+            Action::Import => {
                 if let Some(path) = open.clone() {
                     st.copy_to_new_page(path);
                 }
@@ -1059,7 +627,10 @@ pub fn main(ui: &mut Ui, st: &mut State) {
 
 enum Action {
     OpenExternally,
-    CopyToNewPage,
+    /// "Open a file…".
+    Pick,
+    /// Into the notes: a new page with the file, or the Import dialog.
+    Import,
     Save,
     /// Read the file again over unsaved changes.
     Reload,
@@ -1228,10 +799,22 @@ pub fn quit_guard(ui: &mut Ui, st: &mut State) {
 
 /// The bar above the file: its name, kind, size and date; the page and zoom of a PDF; opening
 /// it in its app.
+/// The bar with the file's name, what it is and what can be done with it, and its whole path on a
+/// line below (click to copy).
 fn top_bar(ui: &mut Ui, st: &mut State, p: &Palette, open: Option<&Path>, actions: &mut Vec<Action>) {
-    let top = ui.cursor().top();
     widgets::top_bar(ui, st, |bar, st| file_bar(bar, st, p, open, actions));
-    ui.painter().hline(ui.max_rect().x_range(), top + TOP_BAR - 0.5, Stroke::new(1.0, p.border));
+    if let Some(path) = open {
+        let full = path.display().to_string();
+        ui.horizontal(|ui| {
+            ui.add_space(16.0);
+            let label = ui.add(egui::Label::new(RichText::new(&full).size(12.0).color(p.muted)).wrap().sense(Sense::click())).on_hover_text("Click to copy");
+            if label.clicked() {
+                ui.ctx().copy_text(full);
+            }
+        });
+        ui.add_space(4.0);
+    }
+    ui.painter().hline(ui.max_rect().x_range(), ui.cursor().top() - 0.5, Stroke::new(1.0, p.border));
 }
 
 fn file_bar(bar: &mut Ui, st: &mut State, p: &Palette, open: Option<&Path>, actions: &mut Vec<Action>) {
@@ -1272,7 +855,7 @@ fn file_bar(bar: &mut Ui, st: &mut State, p: &Palette, open: Option<&Path>, acti
     bar.allocate_ui_with_layout(vec2(room, TOP_BAR), Layout::left_to_right(Align::Center), |bar| {
         bar.set_clip_rect(bar.max_rect().intersect(bar.clip_rect()));
         bar.label(RichText::new(kind_icon(kind).codepoint).size(18.0).color(p.muted));
-        bar.add(egui::Label::new(RichText::new(&name).font(bold(15.0)).color(p.text)).truncate()).on_hover_text(path.display().to_string());
+        bar.add(egui::Label::new(RichText::new(&name).font(bold(15.0)).color(p.text)).truncate());
         bar.add(egui::Label::new(RichText::new(about.join(" · ")).size(12.0).color(p.muted)).truncate());
     });
     let runnable = reader::is_runnable(path);
@@ -1289,8 +872,8 @@ fn file_bar(bar: &mut Ui, st: &mut State, p: &Palette, open: Option<&Path>, acti
         if !runnable && labeled(widgets::icon_button(bar, ICON_OPEN_IN_NEW, "Open in its app", p), "Open in its app").clicked() {
             actions.push(Action::OpenExternally);
         }
-        if can_create && labeled(widgets::icon_button(bar, ICON_NOTE_ADD, "Copy to a new page", p), "Copy to a new page").clicked() {
-            actions.push(Action::CopyToNewPage);
+        if can_create && bar.button(RichText::new(format!("{}  Import into Notes", ICON_NOTE_ADD.codepoint)).size(12.5)).on_hover_text("A new page with this file (notes, tables and calendars through the Import dialog)").clicked() {
+            actions.push(Action::Import);
         }
         if let Some((dirty, editable, searchable, markdown)) = text {
             if searchable && labeled(widgets::icon_button(bar, ICON_SEARCH, "Find  ⌘F", p), "Find").clicked() {
@@ -2056,55 +1639,4 @@ fn pdf_ui(ui: &mut Ui, v: &mut PdfView, p: &Palette, path: Option<&Path>) {
     }
     // Pictures of pages far away go.
     v.textures.retain(|i, _| nearby.contains(i) || i.abs_diff(v.page) <= 4);
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn names_in_natural_order() {
-        let mut names = vec!["file10.txt", "File2.txt", "file1.txt", "b", "A", "file02.txt"];
-        names.sort_by(|a, b| natural_cmp(a, b));
-        assert_eq!(names, vec!["A", "b", "file1.txt", "File2.txt", "file02.txt", "file10.txt"]);
-    }
-
-    #[test]
-    fn folders_first_and_hidden_marked() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::create_dir(dir.path().join("zeta")).unwrap();
-        std::fs::write(dir.path().join("alpha.txt"), "").unwrap();
-        std::fs::write(dir.path().join(".secret"), "").unwrap();
-        let listing = read_listing(dir.path());
-        let names: Vec<(&str, bool, bool)> = listing.entries.iter().map(|e| (e.name.as_str(), e.dir, e.hidden)).collect();
-        assert_eq!(names, vec![("zeta", true, false), (".secret", false, true), ("alpha.txt", false, false)]);
-        let gone = read_listing(&dir.path().join("nope"));
-        assert!(gone.error.is_some() && gone.entries.is_empty());
-    }
-
-    #[test]
-    fn files_unfold_under_their_root_or_their_own() {
-        let dir = tempfile::tempdir().unwrap();
-        let home = dir.path().join("home");
-        let file = home.join("Documents/Reports/q3.pdf");
-        let usb = dir.path().join("usb");
-        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        std::fs::create_dir_all(&usb).unwrap();
-        std::fs::write(&file, "x").unwrap();
-        std::fs::write(usb.join("photo.png"), "x").unwrap();
-        let mut b = Browser::new(&HashSet::new(), false);
-        b.roots = vec![home.clone()];
-        b.expanded = [home.clone()].into();
-        b.reveal(&file);
-        assert!(b.expanded.contains(&home.join("Documents")) && b.expanded.contains(&home.join("Documents/Reports")));
-        assert_eq!(b.reveal.as_deref(), Some(file.as_path()), "scrolled to");
-        assert!(b.take_changed() && !b.take_changed(), "the open folders are kept once");
-        // Outside the home folder: its folder is a root of its own.
-        b.unfold(&usb.join("photo.png"));
-        assert_eq!(b.roots, vec![home.clone(), usb.clone()]);
-        assert!(b.expanded.contains(&usb));
-        // Folders open as they were left, those still there.
-        let b = Browser::new(&[home.join("Documents"), dir.path().join("gone")].into(), true);
-        assert!(b.expanded.contains(&home.join("Documents")) && !b.expanded.contains(&dir.path().join("gone")) && b.show_hidden);
-    }
 }

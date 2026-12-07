@@ -1,13 +1,11 @@
 //! Reading the vault into the cache: pages from their files (exactly from their sidecars
-//! while a file is unchanged), the calendar from `Calendar.md`, the health logs from
-//! `Health/`, and the sidecars another device wrote.
+//! while a file is unchanged), the health logs from `Health/`, and the sidecars another device wrote.
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-use note_core::api::{CalendarEvent, EventColor, EventInput, HealthEntry, HealthKind, Id, Topic};
+use note_core::api::{HealthEntry, HealthKind, Id, Topic};
 use note_core::doc::{Block, BlockDoc, BlockType, NewBlock, Placement, ROOT, extract};
-use note_core::export::CALENDAR_FILE;
 use note_core::import::{ImportFile, PlanOptions, data, plan_import};
 use note_core::position::{key_between_lenient, name_order};
 use note_core::vault::{self as layout, DataMeta, Merged, PageMeta, SavedBlock, TreePage, VaultMeta, hash, merge, restore_block};
@@ -30,7 +28,7 @@ fn is_md(path: &str) -> bool {
 
 /// Files that are the workspace's data, not pages.
 fn is_data(path: &str) -> bool {
-    path == CALENDAR_FILE || path.starts_with(&format!("{}/", layout::HEALTH_DIR)) || path.starts_with(&format!("{}/", layout::ASSETS_DIR))
+    path.starts_with(&format!("{}/", layout::HEALTH_DIR)) || path.starts_with(&format!("{}/", layout::ASSETS_DIR))
 }
 
 fn read(root: &Path, rel: &str) -> Option<Vec<u8>> {
@@ -74,7 +72,6 @@ pub(super) async fn ingest(st: &AppState, vault: &Vault, s: &mut Synced, first: 
     let data_changed = |file: &str, meta: &str| {
         now.get(file).is_some_and(|seen| changed(file, seen)) || gone(file) || metas.get(meta).is_some_and(|seen| changed(meta, seen))
     };
-    let calendar_changed = data_changed(CALENDAR_FILE, layout::CALENDAR_META);
     let health_changed = HEALTH_FILES.iter().any(|(_, f)| data_changed(f, layout::HEALTH_META));
     let foods_changed = metas.get(layout::FOODS_META).is_some_and(|seen| changed(layout::FOODS_META, seen));
     let meta_changed = metas.get(layout::VAULT_META).is_some_and(|seen| changed(layout::VAULT_META, seen));
@@ -82,9 +79,6 @@ pub(super) async fn ingest(st: &AppState, vault: &Vault, s: &mut Synced, first: 
 
     if pages_changed || !foreign.is_empty() {
         pages(st, vault, s, &now, &foreign, first).await?;
-    }
-    if calendar_changed {
-        calendar(st, vault, s).await?;
     }
     if health_changed {
         health(st, vault, s).await?;
@@ -539,14 +533,6 @@ async fn pages(st: &AppState, vault: &Vault, s: &mut Synced, now: &HashMap<Strin
                         let pos = position(tx)?;
                         crate::pages::insert_page(tx, *id, ws, *parent, &title, icon, &pos, user, None)?;
                         changes.push((*id, None, *parent));
-                        if let Some(m) = meta {
-                            if m.daily_root {
-                                tx.execute("UPDATE OR IGNORE pages SET daily_root = 1 WHERE id = ?", [id_str(*id)])?;
-                            }
-                            if let Some(d) = m.daily_date {
-                                tx.execute("UPDATE OR IGNORE pages SET daily_date = ? WHERE id = ?", params![date_str(d), id_str(*id)])?;
-                            }
-                        }
                     }
                 }
             }
@@ -596,7 +582,7 @@ async fn pages(st: &AppState, vault: &Vault, s: &mut Synced, now: &HashMap<Strin
         }
     }
     for (parent, children) in adds {
-        changes.entry(parent).or_default().push(Box::new(move |blocks, txn| crate::docs::insert_subpages(blocks, txn, &children, false)));
+        changes.entry(parent).or_default().push(Box::new(move |blocks, txn| crate::docs::insert_subpages(blocks, txn, &children)));
     }
     let changes: Vec<(Id, crate::docs::Edit)> = changes
         .into_iter()
@@ -654,8 +640,6 @@ async fn pages(st: &AppState, vault: &Vault, s: &mut Synced, now: &HashMap<Strin
                     has_file: p.has_file,
                     inside: p.inside,
                     trashed: false,
-                    daily_root: row.is_some_and(|r| r.daily_root),
-                    daily_date: row.and_then(|r| r.daily_date),
                     file_hash: p.file_hash,
                     rendered_hash: rendered,
                     blocks: blocks.iter().map(SavedBlock::from).collect(),
@@ -684,150 +668,13 @@ async fn pages(st: &AppState, vault: &Vault, s: &mut Synced, now: &HashMap<Strin
 }
 
 // ---------------------------------------------------------------------------
-// The calendar and health logs
+// The health logs
 // ---------------------------------------------------------------------------
-
-/// The page files by path (for links in `Calendar.md`).
-fn page_by_file(ctx: &Context) -> HashMap<String, Id> {
-    ctx.files.iter().map(|(id, f)| (f.clone(), *id)).collect()
-}
-
-/// An event as `Calendar.md` holds it: what a row read back from it compares by.
-fn event_key(input: &EventInput) -> String {
-    serde_json::to_string(&(&input.title, input.all_day, input.starts_at, input.ends_at, input.start_date, input.end_date, input.page_id)).unwrap_or_default()
-}
-
-fn read_events(md: &str, files: &HashMap<String, Id>) -> Vec<EventInput> {
-    data::parse_calendar(md)
-        .into_iter()
-        .map(|row| {
-            let mut input = row.input;
-            input.page_id = row.link.as_deref().map(percent_decode).and_then(|l| files.get(&l).copied());
-            input
-        })
-        .collect()
-}
-
-fn percent_decode(s: &str) -> String {
-    let bytes = s.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%'
-            && let Some(b) = s.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(h, 16).ok())
-        {
-            out.push(b);
-            i += 3;
-            continue;
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-/// The key of an event as written and read back.
-fn written_key(ctx: &Context, e: &CalendarEvent, files: &HashMap<String, Id>) -> String {
-    let md = note_core::export::calendar_markdown(std::slice::from_ref(e), &ctx.files, &ctx.export_pages);
-    read_events(&md, files).first().map(event_key).unwrap_or_default()
-}
 
 /// The combined [`hash`] of data files (empty when none exists).
 pub(super) fn data_hash_of(root: &Path, paths: &[&str]) -> String {
     let parts: Vec<String> = paths.iter().map(|p| read(root, p).map(|d| hash(&d)).unwrap_or_default()).collect();
     if parts.iter().all(String::is_empty) { String::new() } else { hash(parts.join(",").as_bytes()) }
-}
-
-async fn calendar(st: &AppState, vault: &Vault, s: &mut Synced) -> anyhow::Result<()> {
-    let ws = vault.workspace();
-    let user = vault.user();
-    if let Some(meta) = read_json::<DataMeta<CalendarEvent>>(&vault.root, layout::CALENDAR_META) {
-        s.calendar = meta;
-    }
-    let file_hash = data_hash_of(&vault.root, &[CALENDAR_FILE]);
-    let events = st.db.run(move |c| crate::calendar::all_events(c, ws)).await?;
-    let ctx = Context::load(st, vault, s).await?;
-    let files = page_by_file(&ctx);
-    let target: Vec<CalendarEvent> = if file_hash == s.calendar.file_hash {
-        // The file is as last synced: the sidecar has the events exactly (colours too).
-        // Without one, the cache's events aren't written yet.
-        if s.calendar.items.is_empty() { events.clone() } else { s.calendar.items.clone() }
-    } else {
-        let md = read(&vault.root, CALENDAR_FILE).map(|d| String::from_utf8_lossy(&d).into_owned()).unwrap_or_default();
-        let rows = read_events(&md, &files);
-        let old = if events.is_empty() { s.calendar.items.clone() } else { events.clone() };
-        let old_keys: Vec<String> = old.iter().map(|e| written_key(&ctx, e, &files)).collect();
-        let new_keys: Vec<String> = rows.iter().map(event_key).collect();
-        layout::pair(&old_keys, &new_keys)
-            .into_iter()
-            .zip(rows)
-            .filter_map(|(m, input)| match m {
-                Some(i) => Some(old[i].clone()),
-                None => {
-                    let input = note_core::calendar::validate_event(&input).ok()?;
-                    Some(CalendarEvent {
-                        id: Id::new_v4(),
-                        workspace_id: ws,
-                        title: input.title,
-                        all_day: input.all_day,
-                        starts_at: input.starts_at,
-                        ends_at: input.ends_at,
-                        start_date: input.start_date,
-                        end_date: input.end_date,
-                        page_id: input.page_id,
-                        color: EventColor::default(),
-                        created_by: Some(user),
-                    })
-                }
-            })
-            .collect()
-    };
-    let same = {
-        let mut a: Vec<_> = events.iter().map(|e| e.id).collect();
-        let mut b: Vec<_> = target.iter().map(|e| e.id).collect();
-        a.sort();
-        b.sort();
-        a == b && target.iter().all(|t| events.iter().any(|e| e == t))
-    };
-    if !same {
-        let target2 = target.clone();
-        let live: HashSet<Id> = ctx.rows.keys().copied().collect();
-        st.db
-            .write(move |tx| {
-                tx.execute("DELETE FROM calendar_events WHERE workspace_id = ?", [id_str(ws)])?;
-                let now = db::now_ts();
-                for e in &target2 {
-                    tx.execute(
-                        "INSERT INTO calendar_events (id, workspace_id, title, all_day, starts_at, ends_at, start_date, end_date, page_id, color, created_by, created_at, updated_at)
-                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                        params![
-                            id_str(e.id),
-                            id_str(ws),
-                            e.title,
-                            e.all_day as i64,
-                            e.starts_at.map(db::ts),
-                            e.ends_at.map(db::ts),
-                            e.start_date.map(date_str),
-                            e.end_date.map(date_str),
-                            e.page_id.filter(|p| live.contains(p)).map(id_str),
-                            e.color.as_str(),
-                            id_str(user),
-                            now,
-                            now
-                        ],
-                    )
-                    .map_err(AppError::from)?;
-                }
-                Ok(())
-            })
-            .await?;
-        notify(st, vault, [Topic::Calendar { workspace: ws }]);
-    }
-    let md = note_core::export::calendar_markdown(&target, &ctx.files, &ctx.export_pages);
-    s.calendar = DataMeta { file_hash, rendered_hash: hash(md.as_bytes()), items: target };
-    let seen = save_json(&vault.root, layout::CALENDAR_META, &s.calendar)?;
-    s.seen.insert(layout::CALENDAR_META.into(), seen);
-    Ok(())
 }
 
 /// A health row as the logs hold it.

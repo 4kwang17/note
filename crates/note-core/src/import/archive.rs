@@ -207,7 +207,7 @@ mod tests {
         assert_eq!(decode_text("\u{feff}안녕".as_bytes()), "안녕");
         let (euc, _, _) = encoding_rs::EUC_KR.encode("이름,값\n사과,3");
         assert_eq!(decode_text(&euc), "이름,값\n사과,3");
-        let utf16: Vec<u8> = [0xFF, 0xFE].into_iter().chain("hi".encode_utf16().flat_map(|u| u.to_le_bytes())).collect();
+        let utf16: Vec<u8> = [0xFF, 0xFE].into_iter().chain("hi".encode_utf16().flat_map(u16::to_le_bytes)).collect();
         assert_eq!(decode_text(&utf16), "hi");
         assert_eq!(decode_text(b"caf\xe9 \x80"), "café €");
     }

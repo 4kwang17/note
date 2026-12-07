@@ -3,26 +3,19 @@
 //! (selected or not), and a picture shows at its size:
 //! `cargo test -p note-app --test blocks`.
 
-use std::time::{Duration, Instant};
 
 use egui::Key;
 use egui_kittest::Harness;
 use note_app::NotesApp;
 use note_app::app::State;
 use note_app::editor::{Cmd, CursorReq};
-use note_core::api::{AuthResponse, Id, Me, SignupRequest};
+use note_core::api::Id;
 use note_core::doc::{BlockType, NewBlock};
 use note_core::rich::RichText;
 
-fn wait(h: &mut Harness<'_, NotesApp>, what: &str, cond: impl Fn(&State) -> bool) {
-    let start = Instant::now();
-    while !cond(&h.state().state) {
-        h.step();
-        std::thread::sleep(Duration::from_millis(10));
-        assert!(start.elapsed() < Duration::from_secs(30), "timed out waiting for {what}");
-    }
-    h.run_steps(3);
-}
+mod common;
+
+use common::{local_account, wait};
 
 /// The pages the open body's sub-page blocks show, in order.
 fn subpages(st: &State) -> Vec<Id> {
@@ -48,19 +41,11 @@ fn backspace_copy_paste_and_reopening() {
     // SAFETY: the only test in this binary.
     unsafe {
         std::env::set_var("NOTES_HOME", home.path());
-        std::env::set_var("NOTES_FILES_HOME", home.path().join("Home"));
     }
     let mut h = Harness::builder().with_size([1100.0, 800.0]).build_eframe(|cc| NotesApp::new(cc));
     {
         let st = &mut h.state_mut().state;
-        st.prefs.local_port = 0;
-        st.start_local().expect("local server");
-        let api = st.net.api.clone();
-        let req = SignupRequest { email: "kim@example.com".into(), password: "correct horse".into(), name: "Kim".into() };
-        let auth: AuthResponse = st.net.rt.block_on(api.post("/api/auth/signup", &req)).expect("signup");
-        api.set_token(Some(auth.token));
-        let me: Me = st.net.rt.block_on(api.get("/api/me")).expect("me");
-        st.signed_in(me);
+        local_account(st, "kim@example.com", "Kim");
     }
     wait(&mut h, "the first page", |st| st.editor.as_ref().is_some_and(|e| e.synced));
     let first = h.state().state.editor.as_ref().unwrap().page_id;
@@ -118,7 +103,7 @@ fn backspace_copy_paste_and_reopening() {
         let ed = h.state_mut().state.editor.as_mut().unwrap();
         ed.selected = ed.rows.iter().filter(|r| r.block.props.page == original.to_string()).map(|r| r.block.id.clone()).collect();
     }
-    h.ctx.memory_mut(|m| m.stop_text_input());
+    h.ctx.memory_mut(egui::Memory::stop_text_input);
     h.run_steps(2);
     h.key_press(Key::Backspace);
     wait(&mut h, "the original in the trash", |st| trashed(st, original) && subpages(st) == vec![copy]);

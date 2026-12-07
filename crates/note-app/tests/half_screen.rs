@@ -3,41 +3,19 @@
 //! bar and text. Screenshots go to `NOTES_SCREENS`:
 //! `cargo test -p note-app --test half_screen -- --nocapture`.
 
-use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use egui::{Key, Modifiers};
 use egui_kittest::Harness;
 use note_app::NotesApp;
-use note_app::app::{Route, State};
+use note_app::app::Route;
 use note_app::editor::Cmd;
 use note_core::doc::{BlockType, NewBlock};
 use note_core::rich::RichText;
 
-fn screens_dir() -> PathBuf {
-    std::env::var("NOTES_SCREENS").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("half-screen"))
-}
+mod common;
 
-fn shot(h: &mut Harness<'_, NotesApp>, name: &str) {
-    let dir = screens_dir();
-    std::fs::create_dir_all(&dir).unwrap();
-    h.state_mut().state.toasts.clear();
-    h.remove_cursor();
-    h.run_steps(3);
-    let path = dir.join(format!("{name}.png"));
-    h.render().expect("render").save(&path).unwrap();
-    println!("screenshot: {}", path.display());
-}
-
-fn wait(h: &mut Harness<'_, NotesApp>, what: &str, cond: impl Fn(&State) -> bool) {
-    let start = Instant::now();
-    while !cond(&h.state().state) {
-        h.step();
-        std::thread::sleep(Duration::from_millis(10));
-        assert!(start.elapsed() < Duration::from_secs(30), "timed out waiting for {what}");
-    }
-    h.run_steps(3);
-}
+use common::{shot, wait};
 
 fn type_text(h: &mut Harness<'_, NotesApp>, text: &str) {
     for c in text.chars() {
@@ -60,7 +38,6 @@ fn a_window_half_a_screen_wide_fits_the_page_and_the_rest() {
     // SAFETY: the only test in this binary.
     unsafe {
         std::env::set_var("NOTES_HOME", home.path());
-        std::env::set_var("NOTES_FILES_HOME", home.path().join("Home"));
     }
     // 768 of a 1536-wide screen at 130%: 590 wide.
     let mut h = Harness::builder().with_size([590.0, 760.0]).with_theme(egui::Theme::Light).build_eframe(|cc| NotesApp::new(cc));
@@ -83,12 +60,12 @@ fn a_window_half_a_screen_wide_fits_the_page_and_the_rest() {
     for (id, rect) in &ed.row_rects {
         assert!(rect.right() <= 590.0, "block {id} ends at {} in a 590-wide window", rect.right());
     }
-    // The calendar's title, the graph's switches and a Markdown file's bar and text don't run
-    // into each other or off the window (look at the pictures).
+    // The health log's header and a Markdown file's bar and text don't run into each other or
+    // off the window (look at the pictures).
     let readme = home.path().join("Home").join("readme.md");
     std::fs::create_dir_all(readme.parent().unwrap()).unwrap();
     std::fs::write(&readme, "# Hello\n\nA paragraph long enough to wrap in a window half a screen wide, as this one is.\n").unwrap();
-    for (name, route) in [("calendar", Route::Calendar), ("graph", Route::Graph), ("markdown", Route::File(readme))] {
+    for (name, route) in [("health", Route::Health), ("markdown", Route::File(readme))] {
         h.state_mut().state.navigate(route);
         for _ in 0..20 {
             h.step();

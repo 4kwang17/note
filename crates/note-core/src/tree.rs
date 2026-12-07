@@ -651,8 +651,6 @@ mod tests {
             created_at: day(1),
             updated_at: day(1),
             deleted_at: None,
-            daily_date: None,
-            daily_root: false,
             access: Access::Full,
         }
     }

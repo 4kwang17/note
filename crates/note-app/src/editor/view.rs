@@ -1,7 +1,6 @@
 //! Drawing the editor and turning input into edits.
 
 use std::collections::HashMap;
-use std::sync::Arc;
 
 use egui::text::{CCursor, CCursorRange};
 use egui::text_edit::TextEditState;
@@ -270,10 +269,10 @@ impl PageEditor {
 
     /// Where what row `i` shows ends on the right: the end of the longest line for text, the
     /// edge of the box for the rest (`drawn`, the row as laid out).
-    fn content_right(&self, i: usize, galleys: &HashMap<TextTarget, (Arc<egui::Galley>, Pos2)>, drawn: Rect) -> f32 {
+    fn content_right(&self, i: usize, drawn: Rect) -> f32 {
         let block = &self.rows[i].block;
         let flowing = matches!(block.kind, BlockType::Paragraph | BlockType::Heading | BlockType::Bullet | BlockType::Numbered | BlockType::Todo | BlockType::Toggle | BlockType::Quote);
-        match galleys.get(&TextTarget::block(&block.id)) {
+        match self.ui_drawn.get(&TextTarget::block(&block.id)) {
             // An empty line still has a little to take hold of.
             Some((g, pos)) if flowing => (pos.x + g.rect.right().max(MARKER)).min(drawn.right()),
             _ => drawn.right(),
@@ -282,7 +281,6 @@ impl PageEditor {
 
     /// Draws the page body; returns what the app should do.
     pub fn ui(&mut self, ui: &mut Ui, cx: &mut EditorCtx) -> Vec<EditorEvent> {
-        let mut events = Vec::new();
         self.rebuild();
         let editable = self.can_edit();
         if !self.synced && !self.preview {
@@ -295,11 +293,11 @@ impl PageEditor {
             } else {
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
             }
-            return events;
+            return std::mem::take(&mut self.ui_events);
         }
 
         if std::mem::take(&mut self.ui_blur) {
-            ui.memory_mut(|m| m.stop_text_input());
+            ui.memory_mut(egui::Memory::stop_text_input);
         }
         // Find looks through the texts as they were drawn last frame.
         if self.find.is_some() {
@@ -318,20 +316,19 @@ impl PageEditor {
             self.ui_span_drag = false;
         }
         self.span_drag_ui(ui);
-        self.span_keys(ui, editable, &mut events);
+        self.span_keys(ui);
         // A composition ends with its text's focus.
         if self.composing && ui.memory(|m| m.focused().is_none()) {
             self.composing = false;
             self.session.composing = false;
         }
-        self.handle_global_keys(ui, editable, cx.images, &mut events);
+        self.handle_global_keys(ui, cx.images);
 
         let pointer = ui.ctx().pointer_hover_pos();
         let hovered_row = pointer.and_then(|p| {
             self.row_rects.iter().find(|(_, r)| p.y >= r.top() && p.y < r.bottom() && p.x >= r.left() - GUTTER && p.x <= r.right() + 40.0).map(|(id, _)| id.clone())
         });
         let mut rects: Vec<(String, Rect)> = Vec::with_capacity(self.rows.len());
-        let mut galleys = HashMap::new();
         let left = ui.cursor().left();
         // Callouts are boxes (as the study site draws them) holding the blocks inside them:
         // each box is drawn behind its row and theirs once they're laid out.
@@ -372,11 +369,11 @@ impl PageEditor {
                 ui.spacing_mut().item_spacing.x = MARKER_GAP;
                 ui.add_space(indent);
                 self.ui_box_inset = boxes.len().saturating_sub(1) as f32 * BOX_RIGHT;
-                self.row_ui(ui, i, editable, cx, &mut galleys, &mut events);
+                self.row_ui(ui, i, cx);
             });
             let rect = Rect::from_min_max(pos2(left, row_top), pos2(left + ui.available_width().max(resp.response.rect.width()), resp.response.rect.bottom()));
             if let (Some(slot), Some(part)) = (span_slot, span.get(&i)) {
-                let rects = match (part, galleys.get(&TextTarget::block(&id))) {
+                let rects = match (part, self.ui_drawn.get(&TextTarget::block(&id))) {
                     (Some(range), Some((g, at))) => text_selection_rects(g, *at, range.clone()),
                     // A block without text: all of it.
                     _ => vec![Rect::from_min_max(pos2(rect.left() + indent, rect.top()), rect.max).expand2(vec2(4.0, 1.0))],
@@ -391,17 +388,17 @@ impl PageEditor {
             // space beside and between them is left to selecting (a drag there selects text,
             // across blocks once it reaches another).
             if selected && editable && self.drag.is_none() {
-                let body = Rect::from_min_max(pos2(rect.left() + indent, rect.top()), pos2(self.content_right(i, &galleys, resp.response.rect), rect.bottom()));
+                let body = Rect::from_min_max(pos2(rect.left() + indent, rect.top()), pos2(self.content_right(i, resp.response.rect), rect.bottom()));
                 let grab = ui.interact(body, EguiId::unique(("grab", &id)), Sense::click_and_drag());
                 if grab.drag_started() {
                     self.drag = Some(Drag { ids: self.selection_roots(), target: None });
                     self.menu_for = None;
                     self.caret = None;
-                    ui.memory_mut(|m| m.stop_text_input());
+                    ui.memory_mut(egui::Memory::stop_text_input);
                 } else if grab.clicked()
                     && let Some(pos) = grab.interact_pointer_pos()
                 {
-                    if let Some((target, (g, at))) = galleys.iter().find(|(t, (g, at))| t.block == id && Rect::from_min_size(*at, g.size()).expand(2.0).contains(pos)) {
+                    if let Some((target, (g, at))) = self.ui_drawn.iter().find(|(t, (g, at))| t.block == id && Rect::from_min_size(*at, g.size()).expand(2.0).contains(pos)) {
                         self.pending_focus = Some((target.clone(), CursorReq::At(g.cursor_from_pos(pos - *at).index.0)));
                         self.selected.clear();
                     } else if self.rows[i].block.kind == BlockType::Subpage
@@ -409,16 +406,16 @@ impl PageEditor {
                         && cx.pages.contains_key(&page)
                     {
                         // A page block opens its page, as when it isn't selected; a file block its file.
-                        events.push(EditorEvent::OpenPage(page));
+                        self.ui_events.push(EditorEvent::OpenPage(page));
                     } else if self.rows[i].block.kind == BlockType::File {
                         let download = self.ui_download.as_ref().is_some_and(|(b, r)| *b == id && r.contains(pos));
-                        self.file_clicked(i, download, editable, &mut events);
+                        self.file_clicked(i, download);
                     }
                 }
             }
             last_bottom = rect.bottom();
             if let Some((above, prev)) = rects.last().cloned() {
-                self.gap_ui(ui, Rect::from_min_max(pos2(left, prev.bottom()), pos2(rect.right(), row_top)), &above, &id, &galleys);
+                self.gap_ui(ui, Rect::from_min_max(pos2(left, prev.bottom()), pos2(rect.right(), row_top)), &above, &id);
             }
             rects.push((id.clone(), rect));
             if self.scroll_to.as_deref() == Some(id.as_str()) {
@@ -429,7 +426,7 @@ impl PageEditor {
             // The hover gutter: ＋ adds a block below, ⋮⋮ opens the menu or drags.
             let show_gutter = editable && [hovered_row.as_deref(), self.menu_for.as_deref(), self.ui_handle_pressed.as_deref()].contains(&Some(id.as_str()));
             if show_gutter && self.drag.is_none() && self.ui_marquee.is_none() && !self.ui_span_drag {
-                self.gutter_ui(ui, i, rect, indent, cx, &mut events);
+                self.gutter_ui(ui, i, rect, indent, cx);
             }
             i += 1;
         }
@@ -437,7 +434,7 @@ impl PageEditor {
             last_bottom = b.close(ui, last_bottom, &p);
         }
         self.row_rects = rects;
-        self.galleys = galleys;
+        self.galleys = std::mem::take(&mut self.ui_drawn);
         // The match find steps to, brought into sight.
         if let Some(f) = self.find.as_mut().filter(|f| f.reveal) {
             f.reveal = false;
@@ -469,7 +466,7 @@ impl PageEditor {
 
         self.drag_ui(ui, cx);
         if editable {
-            self.page_drop_ui(ui, cx, &mut events);
+            self.page_drop_ui(ui, cx);
             // A page moved here from the sidebar: its block goes where it was dropped.
             if let Some((page, to)) = self.pending_place.clone()
                 && let Some(block) = self.subpage_block(page)
@@ -481,13 +478,13 @@ impl PageEditor {
         self.remote_cursors_ui(ui, cx);
         self.reading_ui(ui, cx);
         if editable {
-            self.slash_ui(ui, cx, &mut events);
-            self.picker_ui(ui, cx, &mut events);
-            self.toolbar_ui(ui, cx, &mut events);
-            self.suggestion_ui(ui, cx, &mut events);
-            self.complete_hint_ui(ui, cx, &mut events);
-            self.drop_files(ui, &mut events);
-            self.paste_image(ui, cx.images, &mut events);
+            self.slash_ui(ui, cx);
+            self.picker_ui(ui, cx);
+            self.toolbar_ui(ui, cx);
+            self.suggestion_ui(ui, cx);
+            self.complete_hint_ui(ui, cx);
+            self.drop_files(ui);
+            self.paste_image(ui, cx.images);
         } else {
             self.suggestion = None;
         }
@@ -496,29 +493,31 @@ impl PageEditor {
         }
         if std::mem::take(&mut self.ui_to_title) {
             self.caret = None;
-            ui.memory_mut(|m| m.stop_text_input());
-            events.push(EditorEvent::FocusTitle);
+            ui.memory_mut(egui::Memory::stop_text_input);
+            self.ui_events.push(EditorEvent::FocusTitle);
         }
         // "Continue writing" from the `/` menu asks once its command left the text.
         if let Some(after) = self.ui_continue_after.take() {
             let page = self.markdown_until(&after);
-            events.push(self.suggest(SuggestionKind::Continue { after }, Ask::Continue { page }));
+            let asked = self.suggest(SuggestionKind::Continue { after }, Ask::Continue { page });
+            self.ui_events.push(asked);
         }
         if let Some((block, image)) = self.ui_pick_after.take() {
-            events.push(EditorEvent::PickFile { block, image });
+            self.ui_events.push(EditorEvent::PickFile { block, image });
         }
         if !self.history_pages.is_empty() {
-            events.push(EditorEvent::HistoryPages(std::mem::take(&mut self.history_pages)));
+            self.ui_events.push(EditorEvent::HistoryPages(std::mem::take(&mut self.history_pages)));
         }
         let copies = self.take_copied_pages();
         if !copies.is_empty() {
-            events.push(EditorEvent::CopyPages(copies));
+            self.ui_events.push(EditorEvent::CopyPages(copies));
         }
-        events
+        std::mem::take(&mut self.ui_events)
     }
 
     /// Keys that act on the page rather than on one text: undo, block selection.
-    fn handle_global_keys(&mut self, ui: &mut Ui, editable: bool, images: &mut ImageCache, events: &mut Vec<EditorEvent>) {
+    fn handle_global_keys(&mut self, ui: &mut Ui, images: &mut ImageCache) {
+        let editable = self.can_edit();
         if !editable {
             // Reading a page is enough to copy a picture from it.
             if ui.ctx().memory(|m| m.focused().is_none()) && ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Copy))) {
@@ -529,7 +528,7 @@ impl PageEditor {
         let cmd = Modifiers::COMMAND;
         // ⌘Z is the page's while the keyboard is on its texts or nowhere; in another field (the
         // title, find, Ask AI, search) it undoes the typing there.
-        let ours = || ui.memory(|m| m.focused()).is_none_or(|f| self.galleys.keys().any(|t| self.text_id(t) == f));
+        let ours = || ui.memory(egui::Memory::focused).is_none_or(|f| self.galleys.keys().any(|t| self.text_id(t) == f));
         let pressed = ui.input(|i| i.modifiers.command && (i.key_pressed(Key::Z) || i.key_pressed(Key::Y)));
         let (undo, redo) = if pressed && ours() {
             ui.input_mut(|i| {
@@ -597,7 +596,7 @@ impl PageEditor {
                     && row.block.kind == BlockType::Subpage
                     && let Ok(page) = row.block.props.page.parse::<Id>()
                 {
-                    events.push(EditorEvent::TrashPage(page));
+                    self.ui_events.push(EditorEvent::TrashPage(page));
                 }
             }
             self.cmds.push(Cmd::Delete(roots));
@@ -614,7 +613,7 @@ impl PageEditor {
                 && row.block.kind == BlockType::Subpage
                 && let Ok(page) = row.block.props.page.parse::<Id>()
             {
-                events.push(EditorEvent::OpenPage(page));
+                self.ui_events.push(EditorEvent::OpenPage(page));
             }
             return;
         }
@@ -658,7 +657,8 @@ impl PageEditor {
     }
 
     /// One block: marker and content.
-    fn row_ui(&mut self, ui: &mut Ui, i: usize, editable: bool, cx: &mut EditorCtx, galleys: &mut HashMap<TextTarget, (Arc<egui::Galley>, Pos2)>, events: &mut Vec<EditorEvent>) {
+    fn row_ui(&mut self, ui: &mut Ui, i: usize, cx: &mut EditorCtx) {
+        let editable = self.can_edit();
         let p = *cx.palette;
         let kind = self.rows[i].block.kind;
         let id = self.rows[i].block.id.clone();
@@ -728,20 +728,20 @@ impl PageEditor {
                 if toggle_empty {
                     // Nothing inside an open toggle yet: a hint to start one.
                     ui.vertical(|ui| {
-                        self.text_ui(ui, i, TextTarget::block(&id), style, content_width - INDENT, hint, editable, &p, galleys, events);
+                        self.text_ui(ui, i, TextTarget::block(&id), style, content_width - INDENT, hint, &p);
                         let label = egui::RichText::new(if editable { "Empty toggle. Click to add a block inside." } else { "Empty toggle." }).size(13.5).color(p.faint);
                         if ui.add(egui::Label::new(label).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::Text).clicked() && editable {
                             self.cmds.push(Cmd::InsertChild { parent: id.clone(), block: NewBlock::new(BlockType::Paragraph) });
                         }
                     });
                 } else {
-                    self.text_ui(ui, i, TextTarget::block(&id), style, content_width - INDENT, hint, editable, &p, galleys, events);
+                    self.text_ui(ui, i, TextTarget::block(&id), style, content_width - INDENT, hint, &p);
                 }
             }
             BlockType::Quote => {
                 let start = ui.cursor().min;
                 ui.add_space(14.0);
-                let out_rect = self.text_ui(ui, i, TextTarget::block(&id), style, content_width - 14.0, "Quote", editable, &p, galleys, events);
+                let out_rect = self.text_ui(ui, i, TextTarget::block(&id), style, content_width - 14.0, "Quote", &p);
                 if let Some(r) = out_rect {
                     ui.painter().vline(start.x + 2.0, r.y_range().expand(2.0), Stroke::new(3.0, p.text));
                 }
@@ -750,11 +750,11 @@ impl PageEditor {
             // row loop: here just its text, past the bar.
             BlockType::Callout => {
                 ui.add_space(BOX_BAR + BOX_PAD.x);
-                self.text_ui(ui, i, TextTarget::block(&id), style, content_width - BOX_BAR - BOX_PAD.x, "Type something…", editable, &p, galleys, events);
+                self.text_ui(ui, i, TextTarget::block(&id), style, content_width - BOX_BAR - BOX_PAD.x, "Type something…", &p);
             }
-            BlockType::Code => self.code_ui(ui, i, style, content_width, editable, &p, galleys, events),
-            BlockType::Equation => self.equation_ui(ui, i, style, content_width, editable, &p, galleys, events),
-            BlockType::Quiz => self.quiz_ui(ui, i, style, content_width, editable, &p, galleys, events),
+            BlockType::Code => self.code_ui(ui, i, style, content_width, &p),
+            BlockType::Equation => self.equation_ui(ui, i, style, content_width, &p),
+            BlockType::Quiz => self.quiz_ui(ui, i, style, content_width, &p),
             BlockType::Divider => {
                 let (rect, resp) = ui.allocate_exact_size(vec2(content_width, 22.0), Sense::click());
                 ui.painter().hline(rect.x_range(), rect.center().y, Stroke::new(1.0, p.border));
@@ -762,7 +762,7 @@ impl PageEditor {
                 if resp.clicked() {
                     self.selected = vec![id.clone()];
                     self.select_anchor = Some(id.clone());
-                    ui.memory_mut(|m| m.stop_text_input());
+                    ui.memory_mut(egui::Memory::stop_text_input);
                 }
             }
             BlockType::Subpage => {
@@ -796,12 +796,12 @@ impl PageEditor {
                     && let Some(pid) = page
                     && found.is_some()
                 {
-                    events.push(EditorEvent::OpenPage(pid));
+                    self.ui_events.push(EditorEvent::OpenPage(pid));
                 }
             }
-            BlockType::Image => self.image_ui(ui, i, content_width, editable, cx, events),
-            BlockType::File => self.file_ui(ui, i, content_width, editable, &p, events),
-            BlockType::Table => self.table_ui(ui, i, content_width, editable, &p, galleys, events),
+            BlockType::Image => self.image_ui(ui, i, content_width, cx),
+            BlockType::File => self.file_ui(ui, i, content_width, &p),
+            BlockType::Table => self.table_ui(ui, i, content_width, &p),
             BlockType::Heading | BlockType::Paragraph => {
                 let hint = match (kind, props.level) {
                     (BlockType::Heading, 1) => "Heading 1",
@@ -810,13 +810,13 @@ impl PageEditor {
                     _ if self.rows.len() == 1 => "Write something, or press '/' for commands…",
                     _ => "Press '/' for commands…",
                 };
-                self.text_ui(ui, i, TextTarget::block(&id), style, content_width, hint, editable, &p, galleys, events);
+                self.text_ui(ui, i, TextTarget::block(&id), style, content_width, hint, &p);
             }
         }
     }
 
     /// Editable formatted text of a block or table cell. Returns where the text is.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "which text (row, target), how it's drawn (style, width, hint, palette)")]
     fn text_ui(
         &mut self,
         ui: &mut Ui,
@@ -825,11 +825,9 @@ impl PageEditor {
         style: TextStyle,
         width: f32,
         hint: &str,
-        editable: bool,
         p: &Palette,
-        galleys: &mut HashMap<TextTarget, (Arc<egui::Galley>, Pos2)>,
-        events: &mut Vec<EditorEvent>,
     ) -> Option<Rect> {
+        let editable = self.can_edit();
         let egui_id = self.text_id(&target);
         let kind = self.rows[row].block.kind;
         let plain = kind.is_plain_text();
@@ -837,7 +835,7 @@ impl PageEditor {
         let focused_before = ui.memory(|m| m.has_focus(egui_id));
         let before = TextEditState::load(ui.ctx(), egui_id).and_then(|s| s.cursor.char_range());
 
-        if focused_before && editable && self.keys_before(ui, row, &target, before, events) && std::mem::take(&mut self.ui_blur) {
+        if focused_before && editable && self.keys_before(ui, row, &target, before) && std::mem::take(&mut self.ui_blur) {
             // The key selected a block (←/↑ onto an image): leave the text before it draws.
             ui.memory_mut(|m| m.surrender_focus(egui_id));
         }
@@ -877,7 +875,7 @@ impl PageEditor {
             te.show(ui)
         };
         let galley_rect = Rect::from_min_size(output.galley_pos, output.galley.size());
-        galleys.insert(target.clone(), (output.galley.clone(), output.galley_pos));
+        self.ui_drawn.insert(target.clone(), (output.galley.clone(), output.galley_pos));
 
         if !ops.is_empty() && editable {
             let blocks = self.session.blocks.clone();
@@ -924,11 +922,11 @@ impl PageEditor {
             let marks = rich.marks_of_char(idx).or_else(|| idx.checked_sub(1).and_then(|j| rich.marks_of_char(j))).cloned();
             if let Some(m) = marks {
                 if let Some(pid) = m.page.as_ref().and_then(|s| s.parse::<Id>().ok()) {
-                    events.push(EditorEvent::OpenPage(pid));
+                    self.ui_events.push(EditorEvent::OpenPage(pid));
                 } else if let Some(url) = &m.link
                     && (ui.input(|i| i.modifiers.command) || !editable)
                 {
-                    events.push(EditorEvent::OpenUrl(url.clone()));
+                    self.ui_events.push(EditorEvent::OpenUrl(url.clone()));
                 }
             }
         }
@@ -1045,7 +1043,8 @@ impl PageEditor {
 
     /// Keys on text selected across blocks: ⌘C copies it; typing, a paste, ⌫, ⌘X and Enter
     /// replace it; Esc and the arrows leave it.
-    fn span_keys(&mut self, ui: &mut Ui, editable: bool, events: &mut Vec<EditorEvent>) {
+    fn span_keys(&mut self, ui: &mut Ui) {
+        let editable = self.can_edit();
         if self.text_span.is_none() || self.ui_span_drag || ui.memory(|m| m.focused().is_some()) {
             return;
         }
@@ -1071,7 +1070,7 @@ impl PageEditor {
         let start = self.span_start();
         if editable && (del || cut || enter || !typed.is_empty() || pasted.is_some()) {
             let gone: Vec<Id> = self.span_parts().unwrap_or_default().iter().filter_map(|(k, _)| self.rows[*k].block.props.page.parse::<Id>().ok().filter(|_| self.rows[*k].block.kind == BlockType::Subpage)).collect();
-            events.extend(gone.into_iter().map(EditorEvent::TrashPage));
+            self.ui_events.extend(gone.into_iter().map(EditorEvent::TrashPage));
             self.cmds.push(Cmd::ReplaceSpan { with: RichText::plain(&typed) });
             if let Some((id, at)) = start {
                 if enter {
@@ -1093,9 +1092,9 @@ impl PageEditor {
     /// The space between two blocks belongs to their texts, as the space beside a line does:
     /// a click there puts the caret in the nearer one and a drag selects its text from there
     /// (and on across blocks, past it). Box selection starts only beside the column or below the blocks.
-    fn gap_ui(&mut self, ui: &mut Ui, gap: Rect, above: &str, below: &str, galleys: &HashMap<TextTarget, (Arc<egui::Galley>, Pos2)>) {
+    fn gap_ui(&mut self, ui: &mut Ui, gap: Rect, above: &str, below: &str) {
         let (up, down) = (TextTarget::block(above), TextTarget::block(below));
-        if gap.height() <= 0.0 || !(galleys.contains_key(&up) || galleys.contains_key(&down)) {
+        if gap.height() <= 0.0 || !(self.ui_drawn.contains_key(&up) || self.ui_drawn.contains_key(&down)) {
             return;
         }
         let resp = ui.interact(gap, EguiId::unique(("gap", below)), Sense::click_and_drag());
@@ -1105,8 +1104,8 @@ impl PageEditor {
         // Where it was pressed: a drag starts only once the pointer has moved on from there.
         let Some(pos) = ui.input(|i| i.pointer.press_origin()).or(resp.interact_pointer_pos()) else { return };
         let near = if pos.y < gap.center().y { [up, down] } else { [down, up] };
-        let Some(target) = near.into_iter().find(|t| galleys.contains_key(t)) else { return };
-        let (g, at) = &galleys[&target];
+        let Some(target) = near.into_iter().find(|t| self.ui_drawn.contains_key(t)) else { return };
+        let (g, at) = &self.ui_drawn[&target];
         let here = g.cursor_from_pos(pos - *at).index.0;
         if resp.clicked() {
             self.selected.clear();
@@ -1122,7 +1121,7 @@ impl PageEditor {
             if self.row_rects.iter().any(|(id, r)| pos.y >= r.top() && pos.y < r.bottom() && *id != from.block) {
                 let text = self.text_id(&from);
                 self.start_span(ui, (from.block, anchor), text);
-            } else if let Some((g, at)) = galleys.get(&from).or_else(|| self.galleys.get(&from)) {
+            } else if let Some((g, at)) = self.ui_drawn.get(&from).or_else(|| self.galleys.get(&from)) {
                 // Still in its own block: the text from where the drag started to the pointer.
                 let to = g.cursor_from_pos(pos - *at).index.0;
                 self.pending_focus = Some((from, CursorReq::Range(anchor, to)));
@@ -1188,7 +1187,7 @@ impl PageEditor {
     }
 
     /// Structural keys, taken before the text field sees them. Returns true if one was.
-    fn keys_before(&mut self, ui: &mut Ui, row: usize, target: &TextTarget, before: Option<CCursorRange>, events: &mut Vec<EditorEvent>) -> bool {
+    fn keys_before(&mut self, ui: &mut Ui, row: usize, target: &TextTarget, before: Option<CCursorRange>) -> bool {
         let cmd = Modifiers::COMMAND;
         let id = target.block.clone();
         let kind = self.rows[row].block.kind;
@@ -1228,7 +1227,7 @@ impl PageEditor {
                 self.slash = None;
             } else if choose {
                 let s = s.clone();
-                self.run_slash(&s, events);
+                self.run_slash(&s);
                 return true;
             }
             if up || down || choose || esc {
@@ -1362,7 +1361,8 @@ impl PageEditor {
         // ⌃Space: how the sentence goes on.
         if self.ai.autocomplete && collapsed && target.cell.is_none() && ui.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::Space)) {
             let (before, after) = self.text_around(target, cur);
-            events.push(self.suggest(SuggestionKind::Complete { target: target.clone(), at: cur }, Ask::Complete { before, after }));
+            let asked = self.suggest(SuggestionKind::Complete { target: target.clone(), at: cur }, Ask::Complete { before, after });
+            self.ui_events.push(asked);
             return true;
         }
 
@@ -1514,7 +1514,6 @@ impl PageEditor {
     }
 
     /// After typing: Enter splits, `/` opens the menu, Markdown shortcuts convert.
-    #[allow(clippy::too_many_arguments)]
     fn keys_after(&mut self, ui: &mut Ui, row: usize, target: &TextTarget, output: &egui::text_edit::TextEditOutput, changed: bool, before_len: usize) {
         let kind = self.rows[row].block.kind;
         let id = target.block.clone();
@@ -1651,7 +1650,7 @@ impl PageEditor {
         self.pending_focus = Some((target.clone(), CursorReq::Range(sel.0, sel.1)));
     }
 
-    fn run_slash(&mut self, s: &Slash, events: &mut Vec<EditorEvent>) {
+    fn run_slash(&mut self, s: &Slash) {
         let items = slash_matches(&s.query, self.ai.continue_writing);
         self.slash = None;
         let Some(item) = items.get(s.selected.min(items.len().saturating_sub(1))) else { return };
@@ -1671,7 +1670,7 @@ impl PageEditor {
             SlashAction::Subpage => {
                 let page = Id::new_v4();
                 self.cmds.push(Cmd::Convert { id, remove: s.at..end, kind: BlockType::Subpage, props: BlockProps::subpage(&page.to_string()) });
-                events.push(EditorEvent::CreateSubpage(page));
+                self.ui_events.push(EditorEvent::CreateSubpage(page));
             }
             SlashAction::PageLink => {
                 self.cmds.push(Cmd::Replace { target: s.target.clone(), range: s.at..end, with: RichText::plain("[["), caret: Some(s.at + 2) });
@@ -1689,7 +1688,7 @@ impl PageEditor {
         }
     }
 
-    fn slash_ui(&mut self, ui: &mut Ui, cx: &mut EditorCtx, events: &mut Vec<EditorEvent>) {
+    fn slash_ui(&mut self, ui: &mut Ui, cx: &mut EditorCtx) {
         let Some(s) = self.slash.clone() else { return };
         let items = slash_matches(&s.query, self.ai.continue_writing);
         if items.is_empty() {
@@ -1726,11 +1725,11 @@ impl PageEditor {
         if let Some(k) = chosen {
             let mut s2 = s.clone();
             s2.selected = k;
-            self.run_slash(&s2, events);
+            self.run_slash(&s2);
         }
     }
 
-    fn picker_ui(&mut self, ui: &mut Ui, cx: &mut EditorCtx, events: &mut Vec<EditorEvent>) {
+    fn picker_ui(&mut self, ui: &mut Ui, cx: &mut EditorCtx) {
         let choose_now = std::mem::take(&mut self.ui_choose_link);
         let Some(pk) = self.picker.clone() else { return };
         let p = cx.palette;
@@ -1768,7 +1767,7 @@ impl PageEditor {
         } else {
             let id = Id::new_v4();
             let title = pk.query.trim().to_owned();
-            events.push(EditorEvent::CreateLinkedPage { id, title: title.clone() });
+            self.ui_events.push(EditorEvent::CreateLinkedPage { id, title: title.clone() });
             (id, title)
         };
         let mut link = RichText::styled(&title, Marks { page: Some(pid.to_string()), ..Default::default() });
@@ -1778,7 +1777,7 @@ impl PageEditor {
     }
 
     /// The floating formatting toolbar over a text selection.
-    fn toolbar_ui(&mut self, ui: &mut Ui, cx: &mut EditorCtx, events: &mut Vec<EditorEvent>) {
+    fn toolbar_ui(&mut self, ui: &mut Ui, cx: &mut EditorCtx) {
         let p = cx.palette;
         // Link editing popup.
         if let Some((target, range, mut url)) = self.ui_link_edit.take() {
@@ -1938,14 +1937,15 @@ impl PageEditor {
         let selected = text.slice(lo..hi).as_str().to_owned();
         if let Some(how) = rewrite.map(|k| REWRITES[k].1.to_owned()).or(instruction) {
             let kind = SuggestionKind::Rewrite { target: target.clone(), range: lo..hi, original: selected.clone() };
-            events.push(self.suggest(kind, Ask::Rewrite { how, text: selected.clone() }));
+            let asked = self.suggest(kind, Ask::Rewrite { how, text: selected.clone() });
+            self.ui_events.push(asked);
             // The suggestion shows under the text: the toolbar goes.
             self.caret = None;
             self.ui_toolbar = None;
             ui.memory_mut(|m| m.surrender_focus(ai_field));
         }
         if ask_about {
-            events.push(EditorEvent::AskAbout(selected));
+            self.ui_events.push(EditorEvent::AskAbout(selected));
         }
         if clear {
             for patch in [MarkPatch::Bold(false), MarkPatch::Italic(false), MarkPatch::Underline(false), MarkPatch::Strike(false), MarkPatch::Code(false), MarkPatch::Color(None), MarkPatch::Highlight(None)] {
@@ -1962,7 +1962,7 @@ impl PageEditor {
     }
 
     /// The ＋ and ⋮⋮ beside a hovered block.
-    fn gutter_ui(&mut self, ui: &mut Ui, i: usize, rect: Rect, indent: f32, cx: &mut EditorCtx, events: &mut Vec<EditorEvent>) {
+    fn gutter_ui(&mut self, ui: &mut Ui, i: usize, rect: Rect, indent: f32, cx: &mut EditorCtx) {
         let p = cx.palette;
         let id = self.rows[i].block.id.clone();
         let kind = self.rows[i].block.kind;
@@ -2019,7 +2019,7 @@ impl PageEditor {
                 let roots = self.selection_roots();
                 let targets = if roots.is_empty() { vec![id.clone()] } else { roots };
                 if let Some(action) = self.block_menu_ui(ui, &id, kind, &targets, p) {
-                    self.run_block_action(ui.ctx(), action, &id, &targets, cx.images, events);
+                    self.run_block_action(ui.ctx(), action, &id, &targets, cx.images);
                     close = true;
                 }
                 if std::mem::take(&mut self.ui_menu_close) {
@@ -2089,16 +2089,7 @@ impl PageEditor {
         ui.add_space(4.0);
 
         let found = matching(&query);
-        if !query.trim().is_empty() {
-            if found.is_empty() {
-                ui.label(egui::RichText::new("No results").color(p.muted));
-            }
-            for (k, a) in found.iter().enumerate() {
-                if menu_item(ui, a, k == self.ui_menu_pick, p).clicked() {
-                    chosen = Some(a.action.clone());
-                }
-            }
-        } else {
+        if query.trim().is_empty() {
             let (current, level) = self.row(id).map_or((kind, 0), |r| (r.block.kind, r.block.props.level));
             let name = if targets.len() > 1 { format!("{} blocks", targets.len()) } else { kind_name(current, level).to_owned() };
             ui.label(egui::RichText::new(name).size(11.5).color(p.muted));
@@ -2159,6 +2150,15 @@ impl PageEditor {
                 let plural = |n: usize, one: &str| if n == 1 { format!("1 {one}") } else { format!("{n} {one}s") };
                 ui.label(egui::RichText::new(format!("{}, {}", plural(words, "word"), plural(chars, "character"))).size(11.5).color(p.muted));
             }
+        } else {
+            if found.is_empty() {
+                ui.label(egui::RichText::new("No results").color(p.muted));
+            }
+            for (k, a) in found.iter().enumerate() {
+                if menu_item(ui, a, k == self.ui_menu_pick, p).clicked() {
+                    chosen = Some(a.action.clone());
+                }
+            }
         }
         self.ui_menu_search = Some(query);
         chosen
@@ -2166,7 +2166,7 @@ impl PageEditor {
 
     /// Does what the block menu chose to the blocks it was opened for (`id`, or the
     /// selection it is in).
-    fn run_block_action(&mut self, ctx: &egui::Context, action: BlockAction, id: &str, targets: &[String], images: &mut ImageCache, events: &mut Vec<EditorEvent>) {
+    fn run_block_action(&mut self, ctx: &egui::Context, action: BlockAction, id: &str, targets: &[String], images: &mut ImageCache) {
         let with_text: Vec<String> = targets.iter().filter(|t| self.row(t).is_some_and(|r| r.block.kind.has_text())).cloned().collect();
         let format = |patch: MarkPatch, ed: &mut Self| {
             for t in &with_text {
@@ -2192,7 +2192,7 @@ impl PageEditor {
                     self.cmds.push(Cmd::SetStr { id: t, prop: "color", value: name.to_owned() });
                 }
             }
-            BlockAction::CopyImage => self.copy_image_chosen(ctx, targets, images, events),
+            BlockAction::CopyImage => self.copy_image_chosen(ctx, targets, images),
             BlockAction::CopyMarkdown => {
                 self.selected = targets.to_vec();
                 ctx.copy_text(self.selection_markdown());
@@ -2206,14 +2206,14 @@ impl PageEditor {
                         && row.block.kind == BlockType::Subpage
                         && let Ok(page) = row.block.props.page.parse::<Id>()
                     {
-                        events.push(EditorEvent::TrashPage(page));
+                        self.ui_events.push(EditorEvent::TrashPage(page));
                     }
                 }
                 self.cmds.push(Cmd::Delete(targets.to_vec()));
             }
             BlockAction::AskAi => {
                 self.selected = targets.to_vec();
-                events.push(EditorEvent::AskAbout(self.selection_markdown()));
+                self.ui_events.push(EditorEvent::AskAbout(self.selection_markdown()));
             }
             BlockAction::ContinueWriting => self.ui_continue_after = Some(targets.last().cloned().unwrap_or_else(|| id.to_owned())),
         }
@@ -2236,7 +2236,7 @@ impl PageEditor {
             self.ui_marquee = Some(pos - origin);
             self.selected.clear();
             self.caret = None;
-            if let Some(f) = ui.memory(|m| m.focused()) {
+            if let Some(f) = ui.memory(egui::Memory::focused) {
                 ui.memory_mut(|m| m.surrender_focus(f));
             }
         }
@@ -2262,7 +2262,7 @@ impl PageEditor {
 
     /// Drop position while dragging blocks by the handle.
     /// The suggestion on show, under the text it is for: its answer and what to do with it.
-    fn suggestion_ui(&mut self, ui: &mut Ui, cx: &mut EditorCtx, events: &mut Vec<EditorEvent>) {
+    fn suggestion_ui(&mut self, ui: &mut Ui, cx: &mut EditorCtx) {
         let Some(s) = self.suggestion.clone() else { return };
         let p = cx.palette;
         let block = match &s.kind {
@@ -2362,7 +2362,10 @@ impl PageEditor {
         match act {
             Some(Act::Replace) => self.accept_suggestion(true),
             Some(Act::Insert) => self.accept_suggestion(false),
-            Some(Act::Retry) => events.extend(self.retry_suggestion()),
+            Some(Act::Retry) => {
+                let retried = self.retry_suggestion();
+                self.ui_events.extend(retried);
+            }
             Some(Act::Discard) => self.suggestion = None,
             None => {}
         }
@@ -2370,7 +2373,7 @@ impl PageEditor {
 
     /// With autocomplete on: a ✨ beside the caret that suggests how the sentence goes on
     /// (as ⌃Space does).
-    fn complete_hint_ui(&mut self, ui: &mut Ui, cx: &mut EditorCtx, events: &mut Vec<EditorEvent>) {
+    fn complete_hint_ui(&mut self, ui: &mut Ui, cx: &mut EditorCtx) {
         if !self.ai.autocomplete || self.suggestion.is_some() {
             self.ui_complete_at = None;
             return;
@@ -2396,7 +2399,8 @@ impl PageEditor {
         ui.painter().text(rect.center(), Align2::CENTER_CENTER, ICON_AUTO_AWESOME.codepoint, egui::FontId::new(16.0, ICON_AUTO_AWESOME.font_family()), color);
         if resp.clicked() {
             let (before, after) = self.text_around(&target, at);
-            events.push(self.suggest(SuggestionKind::Complete { target: target.clone(), at }, Ask::Complete { before, after }));
+            let asked = self.suggest(SuggestionKind::Complete { target: target.clone(), at }, Ask::Complete { before, after });
+            self.ui_events.push(asked);
             self.pending_focus = Some((target, CursorReq::At(at)));
         }
     }
@@ -2461,7 +2465,7 @@ impl PageEditor {
     }
 
     /// A page dragged from the sidebar over the body: a line where its block would go.
-    fn page_drop_ui(&mut self, ui: &mut Ui, cx: &mut EditorCtx, events: &mut Vec<EditorEvent>) {
+    fn page_drop_ui(&mut self, ui: &mut Ui, cx: &mut EditorCtx) {
         let Some((page, released)) = cx.page_drag else { return };
         let Some(pos) = ui.ctx().pointer_interact_pos().filter(|p| ui.clip_rect().contains(*p)) else { return };
         // Between top-level blocks: by the row under the pointer, or after the last one.
@@ -2475,7 +2479,7 @@ impl PageEditor {
         };
         ui.painter().line_segment([pos2(last.1.left(), y), pos2(last.1.right(), y)], Stroke::new(3.0, cx.palette.selection.gamma_multiply(2.5)));
         if released {
-            events.push(EditorEvent::DropPage { page, to });
+            self.ui_events.push(EditorEvent::DropPage { page, to });
         } else {
             ui.ctx().request_repaint();
         }
@@ -2557,37 +2561,37 @@ impl PageEditor {
     }
 
     /// Copy image, chosen from a menu: says so when it can't be done.
-    fn copy_image_chosen(&self, ctx: &egui::Context, ids: &[String], images: &mut ImageCache, events: &mut Vec<EditorEvent>) {
+    fn copy_image_chosen(&mut self, ctx: &egui::Context, ids: &[String], images: &mut ImageCache) {
         if !self.copy_picture(ctx, ids, images) {
-            events.push(EditorEvent::Toast("The image hasn't loaded, so it can't be copied.".to_owned()));
+            self.ui_events.push(EditorEvent::Toast("The image hasn't loaded, so it can't be copied.".to_owned()));
         }
     }
 
     /// ⌘V with a picture on the clipboard (a screenshot): upload it as an image block. One
     /// copied from an image block here brings that block back: same file, caption and width.
-    fn paste_image(&mut self, ui: &mut Ui, images: &ImageCache, events: &mut Vec<EditorEvent>) {
+    fn paste_image(&mut self, ui: &mut Ui, images: &ImageCache) {
         let Some(image) = ui.input(|i| i.events.iter().find_map(|e| if let egui::Event::PasteImage(image) = e { Some(image.clone()) } else { None })) else { return };
         let after = self.caret.as_ref().map(|(t, _, _)| t.block.clone()).or_else(|| self.selected.last().cloned()).or_else(|| self.rows.last().map(|r| r.block.id.clone()));
         if let Some((_, props)) = images.copied.as_ref().filter(|(copied, _)| copied.size == image.size && copied.pixels == image.pixels) {
             self.cmds.push(Cmd::InsertAfter { after, blocks: vec![NewBlock::new(BlockType::Image).with_props(props.clone())], focus: false });
             return;
         }
-        let bytes = image.pixels.iter().flat_map(|c| c.to_srgba_unmultiplied()).collect();
+        let bytes = image.pixels.iter().flat_map(egui::Color32::to_srgba_unmultiplied).collect();
         let Some(rgba) = image::RgbaImage::from_raw(image.width() as u32, image.height() as u32, bytes) else { return };
         let mut png = std::io::Cursor::new(Vec::new());
         if rgba.write_to(&mut png, image::ImageFormat::Png).is_err() {
             return;
         }
-        events.push(EditorEvent::UploadFiles { after, files: vec![("Pasted image.png".into(), png.into_inner())] });
+        self.ui_events.push(EditorEvent::UploadFiles { after, files: vec![("Pasted image.png".into(), png.into_inner())] });
     }
 
-    fn drop_files(&mut self, ui: &mut Ui, events: &mut Vec<EditorEvent>) {
+    fn drop_files(&mut self, ui: &mut Ui) {
         let dropped = ui.input(|i| i.raw.dropped_files.clone());
         if dropped.is_empty() {
             return;
         }
         let mut files = Vec::new();
-        // Notes, tables, calendars and folders go to the Import dialog instead.
+        // Notes, tables and folders go to the Import dialog instead.
         for f in dropped.into_iter().filter(|f| !crate::ui::import::importable(f.path())) {
             let Ok(data) = f.bytes() else { continue };
             let name = f.path().file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
@@ -2602,12 +2606,12 @@ impl PageEditor {
             .and_then(|pos| self.row_rects.iter().find(|(_, r)| pos.y >= r.top() && pos.y < r.bottom()).map(|(id, _)| id.clone()))
             .or_else(|| self.rows.last().map(|r| r.block.id.clone()));
         if !files.is_empty() {
-            events.push(EditorEvent::UploadFiles { after, files });
+            self.ui_events.push(EditorEvent::UploadFiles { after, files });
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn code_ui(&mut self, ui: &mut Ui, i: usize, style: TextStyle, width: f32, editable: bool, p: &Palette, galleys: &mut HashMap<TextTarget, (Arc<egui::Galley>, Pos2)>, events: &mut Vec<EditorEvent>) {
+    fn code_ui(&mut self, ui: &mut Ui, i: usize, style: TextStyle, width: f32, p: &Palette) {
+        let editable = self.can_edit();
         let id = self.rows[i].block.id.clone();
         let lang = self.rows[i].block.props.language.clone();
         Frame::new().fill(p.code_bg).corner_radius(CornerRadius::same(6)).inner_margin(Margin { left: 16, right: 16, top: 30, bottom: 14 }).show(ui, |ui| {
@@ -2646,7 +2650,7 @@ impl PageEditor {
             let focused_before = ui.memory(|m| m.has_focus(egui_id));
             let before = TextEditState::load(ui.ctx(), egui_id).and_then(|s| s.cursor.char_range());
             if focused_before && editable {
-                self.keys_before(ui, i, &target, before, events);
+                self.keys_before(ui, i, &target, before);
             }
             let mut ops = Vec::new();
             let lang2 = lang.clone();
@@ -2664,7 +2668,7 @@ impl PageEditor {
                     .lock_focus(true)
                     .show(ui)
             };
-            galleys.insert(target.clone(), (output.galley.clone(), output.galley_pos));
+            self.ui_drawn.insert(target.clone(), (output.galley.clone(), output.galley_pos));
             if !ops.is_empty() && editable {
                 let blocks = self.session.blocks.clone();
                 let mut txn = self.session.txn();
@@ -2691,8 +2695,8 @@ impl PageEditor {
         });
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn equation_ui(&mut self, ui: &mut Ui, i: usize, style: TextStyle, width: f32, editable: bool, p: &Palette, galleys: &mut HashMap<TextTarget, (Arc<egui::Galley>, Pos2)>, events: &mut Vec<EditorEvent>) {
+    fn equation_ui(&mut self, ui: &mut Ui, i: usize, style: TextStyle, width: f32, p: &Palette) {
+        let editable = self.can_edit();
         let id = self.rows[i].block.id.clone();
         let target = TextTarget::block(&id);
         let editing = self.caret.as_ref().is_some_and(|(t, _, _)| *t == target) || self.pending_focus.as_ref().is_some_and(|(t, _)| *t == target);
@@ -2704,7 +2708,7 @@ impl PageEditor {
                 ui.set_width(width - 28.0);
                 ui.horizontal_top(|ui| {
                     ui.label(icon(ICON_FUNCTIONS, 18.0).color(p.muted)).on_hover_text("LaTeX equation");
-                    self.text_ui(ui, i, target.clone(), style, width - 70.0, "E = mc^2", editable, p, galleys, events);
+                    self.text_ui(ui, i, target.clone(), style, width - 70.0, "E = mc^2", p);
                 });
                 if !source.trim().is_empty() {
                     ui.add_space(8.0);
@@ -2729,8 +2733,8 @@ impl PageEditor {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn quiz_ui(&mut self, ui: &mut Ui, i: usize, style: TextStyle, width: f32, editable: bool, p: &Palette, galleys: &mut HashMap<TextTarget, (Arc<egui::Galley>, Pos2)>, events: &mut Vec<EditorEvent>) {
+    fn quiz_ui(&mut self, ui: &mut Ui, i: usize, style: TextStyle, width: f32, p: &Palette) {
+        let editable = self.can_edit();
         let id = self.rows[i].block.id.clone();
         let target = TextTarget::block(&id);
         let editing = self.caret.as_ref().is_some_and(|(t, _, _)| *t == target) || self.pending_focus.as_ref().is_some_and(|(t, _)| *t == target);
@@ -2752,7 +2756,7 @@ impl PageEditor {
                         ui.set_width(width - 28.0);
                         ui.horizontal_top(|ui| {
                             ui.label(icon(ICON_QUIZ, 18.0).color(p.muted)).on_hover_text("Quiz question");
-                            self.text_ui(ui, i, target.clone(), style, width - 70.0, QUIZ_HINT, editable, p, galleys, events);
+                            self.text_ui(ui, i, target.clone(), style, width - 70.0, QUIZ_HINT, p);
                         });
                         if let Err(e) = parsed
                             && !source.trim().is_empty()
@@ -2766,7 +2770,8 @@ impl PageEditor {
         }
     }
 
-    fn image_ui(&mut self, ui: &mut Ui, i: usize, width: f32, editable: bool, cx: &mut EditorCtx, events: &mut Vec<EditorEvent>) {
+    fn image_ui(&mut self, ui: &mut Ui, i: usize, width: f32, cx: &mut EditorCtx) {
+        let editable = self.can_edit();
         let p = *cx.palette;
         let id = self.rows[i].block.id.clone();
         let props = self.rows[i].block.props.clone();
@@ -2782,7 +2787,7 @@ impl PageEditor {
                 let click = ui.interact(resp.response.rect, EguiId::unique(("img-add", &id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
                 hover_shade(ui, &click, &p);
                 if click.clicked() && editable {
-                    events.push(EditorEvent::PickFile { block: id.clone(), image: true });
+                    self.ui_events.push(EditorEvent::PickFile { block: id.clone(), image: true });
                 }
                 return;
             }
@@ -2791,7 +2796,9 @@ impl PageEditor {
             let resizing = self.ui_resizing.as_deref() == Some(id.as_str());
             let frac = if resizing { self.ui_resize_width.unwrap_or(props.width) } else { props.width };
             let w = if frac > 0.0 { (frac * max_w).max(60.0) } else { max_w };
-            let source = if !props.asset.is_empty() {
+            let source = if props.asset.is_empty() {
+                Some(egui::Image::from_uri(props.url.clone()))
+            } else {
                 match cx.images.get(&props.asset) {
                     ImageState::Ready(bytes) => Some(egui::Image::from_bytes(format!("bytes://asset/{}", props.asset), bytes)),
                     ImageState::Failed => None,
@@ -2800,8 +2807,6 @@ impl PageEditor {
                         return;
                     }
                 }
-            } else {
-                Some(egui::Image::from_uri(props.url.clone()))
             };
             match source {
                 Some(img) => {
@@ -2844,11 +2849,11 @@ impl PageEditor {
                     if resp.clicked() {
                         self.selected = vec![id.clone()];
                         self.select_anchor = Some(id.clone());
-                        ui.memory_mut(|m| m.stop_text_input());
+                        ui.memory_mut(egui::Memory::stop_text_input);
                     }
                     resp.context_menu(|ui| {
                         if ui.button(format!("{}  Copy image", ICON_IMAGE.codepoint)).clicked() {
-                            self.copy_image_chosen(ui.ctx(), std::slice::from_ref(&id), cx.images, events);
+                            self.copy_image_chosen(ui.ctx(), std::slice::from_ref(&id), cx.images);
                             ui.close();
                         }
                     });
@@ -2867,7 +2872,8 @@ impl PageEditor {
         });
     }
 
-    fn file_ui(&mut self, ui: &mut Ui, i: usize, width: f32, editable: bool, p: &Palette, events: &mut Vec<EditorEvent>) {
+    fn file_ui(&mut self, ui: &mut Ui, i: usize, width: f32, p: &Palette) {
+        let editable = self.can_edit();
         let id = self.rows[i].block.id.clone();
         let props = self.rows[i].block.props.clone();
         // Files open in the computer's app for them (saving there updates the file); programs
@@ -2900,31 +2906,32 @@ impl PageEditor {
         // The block's own click covers the button too: a click there is the button's.
         let download = download.is_some_and(|d: egui::Response| d.clicked() || (click.clicked() && d.hovered()));
         if download || click.clicked() {
-            self.file_clicked(i, download, editable, events);
+            self.file_clicked(i, download);
         }
     }
 
     /// A click on a file block (or its download button): opens it in the computer's app for
     /// it, downloads it (a program), opens its link, or asks for a file for an empty one.
-    fn file_clicked(&self, i: usize, download: bool, editable: bool, events: &mut Vec<EditorEvent>) {
+    fn file_clicked(&mut self, i: usize, download: bool) {
+        let editable = self.can_edit();
         let block = &self.rows[i].block;
         let props = &block.props;
         let opens = !props.asset.is_empty() && !crate::reader::is_runnable(std::path::Path::new(&props.name));
         if download {
-            events.push(EditorEvent::SaveAsset { asset: props.asset.clone(), name: props.name.clone() });
+            self.ui_events.push(EditorEvent::SaveAsset { asset: props.asset.clone(), name: props.name.clone() });
         } else if opens {
-            events.push(EditorEvent::OpenAsset { asset: props.asset.clone(), name: props.name.clone(), editable });
+            self.ui_events.push(EditorEvent::OpenAsset { asset: props.asset.clone(), name: props.name.clone(), editable });
         } else if !props.asset.is_empty() {
-            events.push(EditorEvent::SaveAsset { asset: props.asset.clone(), name: props.name.clone() });
+            self.ui_events.push(EditorEvent::SaveAsset { asset: props.asset.clone(), name: props.name.clone() });
         } else if !props.url.is_empty() {
-            events.push(EditorEvent::OpenUrl(props.url.clone()));
+            self.ui_events.push(EditorEvent::OpenUrl(props.url.clone()));
         } else if editable {
-            events.push(EditorEvent::PickFile { block: block.id.clone(), image: false });
+            self.ui_events.push(EditorEvent::PickFile { block: block.id.clone(), image: false });
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn table_ui(&mut self, ui: &mut Ui, i: usize, width: f32, editable: bool, p: &Palette, galleys: &mut HashMap<TextTarget, (Arc<egui::Galley>, Pos2)>, events: &mut Vec<EditorEvent>) {
+    fn table_ui(&mut self, ui: &mut Ui, i: usize, width: f32, p: &Palette) {
+        let editable = self.can_edit();
         let id = self.rows[i].block.id.clone();
         let rows = self.rows[i].block.rows.len();
         let cols = self.rows[i].block.columns().max(1);
@@ -2942,7 +2949,7 @@ impl PageEditor {
                         let cell_style = if header && r == 0 { TextStyle { bold: true, ..style } } else { style };
                         Frame::new().inner_margin(Margin::symmetric(8, 6)).show(ui, |ui| {
                             ui.set_width(col_w - 16.0);
-                            self.text_ui(ui, i, TextTarget::cell(&id, r, c), cell_style, col_w - 16.0, "", editable, p, galleys, events);
+                            self.text_ui(ui, i, TextTarget::cell(&id, r, c), cell_style, col_w - 16.0, "", p);
                         });
                     }
                 });

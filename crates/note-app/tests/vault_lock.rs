@@ -2,22 +2,15 @@
 //! open) is told the vault is open elsewhere instead of running a second server on its files,
 //! keeps it as the vault to open next time, and can open it once the first lets go.
 
-use std::time::{Duration, Instant};
 
 use egui_kittest::Harness;
 use note_app::NotesApp;
-use note_app::app::{Phase, State, VaultInUse};
+use note_app::app::{Phase, VaultInUse};
 use note_app::prefs::ServerChoice;
 
-fn wait(h: &mut Harness<'_, NotesApp>, what: &str, cond: impl Fn(&State) -> bool) {
-    let start = Instant::now();
-    while !cond(&h.state().state) {
-        h.step();
-        std::thread::sleep(Duration::from_millis(10));
-        assert!(start.elapsed() < Duration::from_secs(30), "timed out waiting for {what}");
-    }
-    h.run_steps(2);
-}
+mod common;
+
+use common::wait;
 
 #[test]
 fn a_vault_open_in_one_notes_is_refused_by_another() {
@@ -26,7 +19,6 @@ fn a_vault_open_in_one_notes_is_refused_by_another() {
     // SAFETY: the only test in this binary.
     unsafe {
         std::env::set_var("NOTES_HOME", home.path());
-        std::env::set_var("NOTES_FILES_HOME", home.path().join("Home"));
     }
     let mut first = Harness::builder().with_size([900.0, 600.0]).build_eframe(|cc| NotesApp::new(cc));
     first.state_mut().state.open_vault(vault.clone()).expect("the first opens it");

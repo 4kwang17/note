@@ -430,6 +430,11 @@ impl Default for AiPrefs {
 }
 
 impl AiPrefs {
+    /// A request to the chosen provider's model for `tier`, at low effort and not cached.
+    pub fn request(&self, tier: Tier, system: String, turns: Vec<Turn>, max_tokens: u32) -> Request {
+        Request { provider: self.provider, model: self.model(tier), tier, system, turns, max_tokens, effort: "low", cache: false }
+    }
+
     /// The model for `tier` with the chosen provider (its default if the field is empty).
     pub fn model(&self, tier: Tier) -> String {
         let (set, default) = match (self.provider, tier) {

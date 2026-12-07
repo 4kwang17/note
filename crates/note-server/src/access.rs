@@ -102,7 +102,7 @@ pub fn shared_root_of(conn: &Connection, email: &str, page: Id) -> ApiResult<Opt
     Ok(shared_root(page, &nodes, &shared))
 }
 
-pub const PAGE_COLS: &str = "id, workspace_id, parent_id, title, icon, position, created_by, created_at, updated_at, deleted_at, daily_date, daily_root";
+pub const PAGE_COLS: &str = "id, workspace_id, parent_id, title, icon, position, created_by, created_at, updated_at, deleted_at";
 
 pub fn page_from_row(r: &rusqlite::Row, access: Access) -> rusqlite::Result<Page> {
     Ok(Page {
@@ -116,8 +116,6 @@ pub fn page_from_row(r: &rusqlite::Row, access: Access) -> rusqlite::Result<Page
         created_at: db::get_ts(r, "created_at")?,
         updated_at: db::get_ts(r, "updated_at")?,
         deleted_at: db::get_opt_ts(r, "deleted_at")?,
-        daily_date: db::get_opt_date(r, "daily_date")?,
-        daily_root: r.get::<_, i64>("daily_root")? != 0,
         access,
     })
 }

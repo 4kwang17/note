@@ -146,7 +146,7 @@ pub fn page_icon_popup(button: &Response, has_icon: bool) -> Option<IconPick> {
                 }
             });
         });
-        let hint = if symbols { format!("Search {} icons", icons::SYMBOLS.len()) } else { "Search emoji".to_owned() };
+        let hint = if symbols { format!("Search {} icons", icons::symbols().len()) } else { "Search emoji".to_owned() };
         ui.add(TextEdit::singleline(&mut q).hint_text(hint).desired_width(f32::INFINITY).margin(crate::ui::widgets::FIELD_MARGIN));
         if symbols {
             ScrollArea::vertical().max_height(280.0).show(ui, |ui| {

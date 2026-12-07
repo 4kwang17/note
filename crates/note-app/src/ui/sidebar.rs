@@ -1,10 +1,9 @@
-//! The sidebar: Utility (Calendar, Graph, Health, Gallery), the page tree in sections with drag
-//! and drop (between rows, onto the Notes or Private heading for the top level, into the open
-//! page's body, and from sub-page blocks of the page), the computer's Files (`ui::files`), and
-//! Search and Settings pinned under them. A vault's tree is one section, Notes (its favourites on
-//! top, the trash last; the vault's menu on its heading); a server's has a workspace switcher
-//! above and Favorites, Public, Private, Shared with me and Trash. Shown in full, or as a rail of
-//! icons whose Notes and Files pop out.
+//! The sidebar: Health, the page tree in sections with drag and drop (between rows, onto the
+//! Notes or Private heading for the top level, into the open page's body, and from sub-page
+//! blocks of the page), and Search and Settings pinned under them. A vault's tree is one
+//! section, Notes (its favourites on top, the trash last; the vault's menu on its heading); a
+//! server's has a workspace switcher above and Favorites, Public, Private, Shared with me and
+//! Trash. Shown in full, or as a rail of icons whose Notes pops out.
 
 use egui::{Align, Align2, CornerRadius, Frame, Id as EguiId, Key, Layout, Margin, Rect, RichText, Sense, Stroke, TextEdit, Ui, pos2, vec2};
 use egui_material_icons::MaterialIcon;
@@ -34,11 +33,6 @@ pub struct SidebarState {
     pub new_workspace: Option<String>,
     pub join: Option<String>,
     pub icon_for: Option<Id>,
-    /// The page row a file dragged from Files is over (it's copied in when let go). Found again
-    /// each frame.
-    pub file_target: Option<Id>,
-    /// A file dragged from Files is over the Notes heading: a new page for it.
-    pub file_to_top: bool,
     /// Where the sidebar's edge was last frame.
     pub edge: f32,
     /// A drag started on that edge, and whether the sidebar was full then (dragging it in past
@@ -57,8 +51,6 @@ pub fn show(ui: &mut Ui, st: &mut State) {
     st.ui.sidebar.drop = None;
     st.ui.sidebar.to_top = false;
     st.ui.sidebar.dropped = None;
-    st.ui.sidebar.file_target = None;
-    st.ui.sidebar.file_to_top = false;
     let vault = st.is_vault();
     // A vault has no workspaces to switch between: its menu is on the Notes heading. A guest
     // has one page, someone else's.
@@ -73,7 +65,7 @@ pub fn show(ui: &mut Ui, st: &mut State) {
 
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 1.0;
-        utility(ui, st);
+        health(ui, st);
         ui.add_space(8.0);
         sections(ui, st);
         ui.add_space(40.0);
@@ -87,13 +79,6 @@ pub fn show(ui: &mut Ui, st: &mut State) {
 /// The page tree's sections (a vault's Notes; a server's Favorites, Public, Private, Shared with
 /// me and Trash): in the sidebar, or popped out of the rail.
 fn sections(ui: &mut Ui, st: &mut State) {
-    sections_but_files(ui, st);
-    ui.add_space(10.0);
-    files_section(ui, st);
-}
-
-/// The page tree's sections (in the rail's Notes, without Files).
-fn sections_but_files(ui: &mut Ui, st: &mut State) {
     let p = st.palette;
     let vault = st.is_vault();
     if !st.tree_loaded {
@@ -101,7 +86,7 @@ fn sections_but_files(ui: &mut Ui, st: &mut State) {
         ui.spinner();
         return;
     }
-    let favorites: Vec<Id> = st.tree.favorites.iter().copied().filter(|id| st.pages.get(id).is_some_and(|p| p.is_live())).collect();
+    let favorites: Vec<Id> = st.tree.favorites.iter().copied().filter(|id| st.pages.get(id).is_some_and(note_core::api::Page::is_live)).collect();
     let groups = st.groups.clone();
     if st.is_guest() {
         // The hosted page and what's inside it, then what was put in the trash there.
@@ -135,7 +120,7 @@ fn sections_but_files(ui: &mut Ui, st: &mut State) {
     }
     let can_create = st.can_edit_workspace();
     let add_private = can_create.then_some(ICON_ADD);
-    let (open, heading) = section_header(ui, st, if vault { "Notes" } else { "Private" }, add_private, vault.then_some(Menu::Vault));
+    let (open, heading) = section_header(ui, st, if vault { "Notes" } else { "Private" }, add_private, st.vault_path().filter(|_| vault));
     top_level_drop(ui, st, heading);
     if open {
         if vault && !favorites.is_empty() {
@@ -172,33 +157,10 @@ fn sections_but_files(ui: &mut Ui, st: &mut State) {
     }
 }
 
-/// The computer's files, under their heading.
-fn files_section(ui: &mut Ui, st: &mut State) {
-    if section_header(ui, st, "Files", None, Some(Menu::Files)).0 {
-        crate::ui::files::tree_ui(ui, st);
-    }
-}
-
-/// Calendar, Graph, Health and (in a vault) Gallery, under a heading that stays closed until
-/// it's opened.
-fn utility(ui: &mut Ui, st: &mut State) {
-    // A guest's page has no calendar, graph or health log of its own.
-    if st.is_guest() {
-        return;
-    }
-    let open = st.prefs.utility_open;
-    if heading(ui, st, "Utility", open, None, None).0 {
-        st.prefs.utility_open = !open;
-        st.prefs.save();
-    }
-    if !open {
-        return;
-    }
-    nav_row(ui, st, ICON_CALENDAR_MONTH, "Calendar", None, st.route == Route::Calendar, |st| st.navigate(Route::Calendar));
-    nav_row(ui, st, ICON_HUB, "Graph", None, st.route == Route::Graph, |st| st.navigate(Route::Graph));
-    nav_row(ui, st, ICON_FAVORITE, "Health", None, st.route == Route::Health, |st| st.navigate(Route::Health));
-    if st.is_vault() {
-        nav_row(ui, st, ICON_PHOTO_LIBRARY, "Gallery", None, st.route == Route::Gallery, |st| st.navigate(Route::Gallery));
+/// The health log (a guest's page has none of its own).
+fn health(ui: &mut Ui, st: &mut State) {
+    if !st.is_guest() {
+        nav_row(ui, st, ICON_FAVORITE, "Health", None, st.route == Route::Health, |st| st.navigate(Route::Health));
     }
 }
 
@@ -272,7 +234,7 @@ fn section(ui: &mut Ui, st: &mut State, title: &str, _tip: Option<&str>) -> bool
 
 /// Pages being dragged: a sidebar row, or sub-page blocks of the open page.
 fn dragged(st: &State) -> Option<Vec<Id>> {
-    st.ui.sidebar.drag.map(|d| vec![d]).or_else(|| st.editor.as_ref().and_then(|e| e.dragged_pages()))
+    st.ui.sidebar.drag.map(|d| vec![d]).or_else(|| st.editor.as_ref().and_then(super::super::editor::PageEditor::dragged_pages))
 }
 
 /// Whether every one of `pages` may go under `parent` (`None`: the top level).
@@ -282,16 +244,8 @@ fn may_drop(st: &State, pages: &[Id], parent: Option<Id>) -> bool {
     pages.iter().all(|p| note_core::tree::can_move(&st.tree.pages, *p, parent) && can_drop_on_parent(*p, parent, &st.tree, &me_email, ws, st.can_edit_workspace()))
 }
 
-/// The Notes (or Private) heading takes dragged pages to the top level, and a file dragged from
-/// Files into a new page.
+/// The Notes (or Private) heading takes dragged pages to the top level.
 fn top_level_drop(ui: &mut Ui, st: &mut State, heading: Rect) {
-    if st.files.dragging.is_some() {
-        if st.can_edit_workspace() && ui.ctx().pointer_latest_pos().is_some_and(|pos| heading.contains(pos)) {
-            ui.painter().rect_stroke(heading, CornerRadius::same(5), Stroke::new(2.0, st.palette.selection.gamma_multiply(3.0)), egui::StrokeKind::Inside);
-            st.ui.sidebar.file_to_top = true;
-        }
-        return;
-    }
     let Some(pages) = dragged(st) else { return };
     let over = ui.ctx().pointer_interact_pos().is_some_and(|pos| heading.contains(pos));
     if over && may_drop(st, &pages, None) {
@@ -303,8 +257,8 @@ fn top_level_drop(ui: &mut Ui, st: &mut State, heading: Rect) {
 /// The rail's width, its frame's margins included.
 pub const RAIL: f32 = 52.0;
 
-/// The sidebar as a rail of icons: Utility's four, Notes and Files (their trees pop out over the
-/// page and go once something is opened), and Search, the full sidebar and Settings at the
+/// The sidebar as a rail of icons: Health, Notes (its tree pops out over the page and goes once
+/// something is opened), and Search, the full sidebar and Settings at the
 /// bottom.
 pub fn rail(ui: &mut Ui, st: &mut State) {
     let p = st.palette;
@@ -312,8 +266,6 @@ pub fn rail(ui: &mut Ui, st: &mut State) {
     st.ui.sidebar.drop = None;
     st.ui.sidebar.to_top = false;
     st.ui.sidebar.dropped = None;
-    st.ui.sidebar.file_target = None;
-    st.ui.sidebar.file_to_top = false;
     egui::Panel::bottom("rail-bottom").resizable(false).show_separator_line(false).frame(Frame::NONE).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 2.0;
         if !st.is_guest() && rail_button(ui, &p, ICON_SEARCH, "Search", false).on_hover_text("Search  ⌘K").clicked() {
@@ -330,26 +282,15 @@ pub fn rail(ui: &mut Ui, st: &mut State) {
             st.navigate(Route::Settings);
         }
     });
-    let mut utilities = vec![(ICON_CALENDAR_MONTH, "Calendar", Route::Calendar), (ICON_HUB, "Graph", Route::Graph), (ICON_FAVORITE, "Health", Route::Health)];
-    if st.is_vault() {
-        utilities.push((ICON_PHOTO_LIBRARY, "Gallery", Route::Gallery));
-    }
-    if st.is_guest() {
-        utilities.clear();
-    }
-    for (icon, name, route) in utilities {
-        if rail_button(ui, &p, icon, name, st.route == route).on_hover_text(name).clicked() {
-            st.navigate(route);
-        }
+    if !st.is_guest() && rail_button(ui, &p, ICON_FAVORITE, "Health", st.route == Route::Health).on_hover_text("Health").clicked() {
+        st.navigate(Route::Health);
     }
     ui.add_space(4.0);
     let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 9.0), Sense::hover());
     ui.painter().hline(line.x_range().shrink(6.0), line.center().y, Stroke::new(1.0, p.border));
     let name = if st.is_vault() { "Notes" } else { "Pages" };
     let notes = rail_button(ui, &p, ICON_DESCRIPTION, name, matches!(st.route, Route::Page(_))).on_hover_text(name);
-    pop_out(ui, st, &notes, sections_but_files);
-    let files = rail_button(ui, &p, ICON_FOLDER, "Files", matches!(st.route, Route::File(_))).on_hover_text("Files");
-    pop_out(ui, st, &files, crate::ui::files::tree_ui);
+    pop_out(ui, st, &notes, sections);
     finish_drag(ui, st);
     rename_commit(ui, st);
     workspace_dialogs(ui, st);
@@ -393,7 +334,7 @@ fn icon_at(ui: &mut Ui, p: &Palette, rect: Rect, icon: MaterialIcon, name: &str,
 
 /// A collapsible section header: whether it's open, and where it is. `menu`: the vault's menu
 /// on it.
-fn section_header(ui: &mut Ui, st: &mut State, title: &str, add: Option<MaterialIcon>, menu: Option<Menu>) -> (bool, Rect) {
+fn section_header(ui: &mut Ui, st: &mut State, title: &str, add: Option<MaterialIcon>, menu: Option<std::path::PathBuf>) -> (bool, Rect) {
     let open = !st.prefs.collapsed_sections.contains(title);
     let (clicked, rect) = heading(ui, st, title, open, add, menu);
     if clicked {
@@ -407,19 +348,10 @@ fn section_header(ui: &mut Ui, st: &mut State, title: &str, add: Option<Material
     (open, rect)
 }
 
-/// A menu on a section's heading.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Menu {
-    /// The vault's: where it is, other vaults, importing, closing.
-    Vault,
-    /// Files': opening a file, hidden files.
-    Files,
-}
-
 /// A section's heading: its title, a chevron (shown while it's closed, or hovered), and buttons
-/// for a new page (`add`, while hovered) and a menu. Returns whether the heading itself was
+/// for a new page (`add`, while hovered) and the menu of the vault `menu`. Returns whether the heading itself was
 /// clicked (to open or close it), and where it is.
-fn heading(ui: &mut Ui, st: &mut State, title: &str, open: bool, add: Option<MaterialIcon>, menu: Option<Menu>) -> (bool, Rect) {
+fn heading(ui: &mut Ui, st: &mut State, title: &str, open: bool, add: Option<MaterialIcon>, menu: Option<std::path::PathBuf>) -> (bool, Rect) {
     let p = st.palette;
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, title));
@@ -434,12 +366,8 @@ fn heading(ui: &mut Ui, st: &mut State, title: &str, open: bool, add: Option<Mat
     }
     let mut on_button = false;
     let mut right = rect.right() - 14.0;
-    let vault = st.vault_path();
-    if let Some(menu) = menu.filter(|m| *m != Menu::Vault || vault.is_some()) {
-        let (name, about) = match menu {
-            Menu::Vault => ("Vault menu", "This vault: other vaults, importing, closing"),
-            Menu::Files => ("Files menu", "Opening a file, hidden files"),
-        };
+    if let Some(path) = menu {
+        let (name, about) = ("Vault menu", "This vault: opening a file, other vaults, importing, closing");
         let r = Rect::from_center_size(pos2(right, rect.center().y), vec2(22.0, 22.0));
         let b = ui.interact(r, EguiId::unique(("section-menu", title)), Sense::click());
         b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
@@ -449,10 +377,7 @@ fn heading(ui: &mut Ui, st: &mut State, title: &str, open: bool, add: Option<Mat
         ui.painter().text(r.center(), Align2::CENTER_CENTER, ICON_MORE_HORIZ.codepoint, egui::FontId::new(17.0, ICON_MORE_HORIZ.font_family()), p.muted);
         let b = b.on_hover_text(about);
         on_button |= b.clicked();
-        egui::Popup::menu(&b).width(260.0).show(|ui| match (menu, &vault) {
-            (Menu::Vault, Some(path)) => vault_menu(ui, st, path),
-            _ => crate::ui::files::menu(ui, st),
-        });
+        egui::Popup::menu(&b).width(260.0).show(|ui| vault_menu(ui, st, &path));
         right -= 24.0;
     }
     if let Some(icon) = add
@@ -598,6 +523,10 @@ fn vault_menu(ui: &mut Ui, st: &mut State, path: &std::path::Path) {
         reveal(path);
         ui.close();
     }
+    if ui.button("Open a file…  ⌘O").clicked() {
+        ui.close();
+        crate::ui::files::pick_file(st);
+    }
     let others: Vec<String> = st.prefs.recent_vaults.iter().filter(|v| std::path::Path::new(v) != path && std::path::Path::new(v).is_dir()).take(5).cloned().collect();
     if !others.is_empty() {
         ui.separator();
@@ -683,11 +612,6 @@ fn tree_row(ui: &mut Ui, st: &mut State, node: &TreeNode, depth: usize, section:
         ui.painter().rect_filled(rect, CornerRadius::same(5), p.selected);
     } else if resp.hovered() && moving.is_none() {
         ui.painter().rect_filled(rect, CornerRadius::same(5), p.hover);
-    }
-    // A file dragged from Files over the row: copied into this page when let go.
-    if st.files.dragging.is_some() && ui.ctx().pointer_latest_pos().is_some_and(|pos| rect.contains(pos)) && st.access(id).is_some_and(|a| a.can_edit()) {
-        ui.painter().rect_stroke(rect, CornerRadius::same(5), Stroke::new(2.0, p.selection.gamma_multiply(3.0)), egui::StrokeKind::Inside);
-        st.ui.sidebar.file_target = Some(id);
     }
     let x0 = rect.left() + 4.0 + depth as f32 * INDENT;
 
@@ -991,7 +915,7 @@ fn finish_drag(ui: &mut Ui, st: &mut State) {
     // Sub-page blocks dragged out of the page and let go here: their pages move.
     if released
         && (st.ui.sidebar.drop.is_some() || st.ui.sidebar.to_top)
-        && let Some(pages) = st.editor.as_ref().and_then(|e| e.dragged_pages())
+        && let Some(pages) = st.editor.as_ref().and_then(super::super::editor::PageEditor::dragged_pages)
     {
         if let Some(editor) = st.editor.as_mut() {
             editor.drag = None;

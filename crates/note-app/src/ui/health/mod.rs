@@ -1,5 +1,4 @@
-//! Health view (spec: calendar, graph and health §4.3; workout streaks and food database
-//! §4.2–4.4): everyone's sleep, meals and workouts in the workspace. The overview shows
+//! Health view: everyone's sleep, meals and workouts in the workspace. The overview shows
 //! each member's totals and daily charts; a tab per kind lists its entries by date. Editors
 //! log and edit their own entries (owners may delete anyone's) and keep the shared food
 //! database; viewers see everything but change nothing.
@@ -20,7 +19,7 @@ use egui::{Align, Align2, Color32, CornerRadius, FontId, Galley, Layout, Rect, R
 use egui_material_icons::MaterialIcon;
 use egui_material_icons::icons::*;
 use note_core::api::{Food, HealthEntry, HealthKind, Id, Member, Role, User};
-use note_core::calendar::date_key;
+use note_core::dates::date_key;
 use note_core::health as rules;
 
 use crate::app::State;
@@ -183,7 +182,7 @@ impl HealthState {
 
     /// The open log dialog's kind, day and whether it changes an existing entry.
     pub fn log_dialog(&self) -> Option<(HealthKind, &str, bool)> {
-        self.log.as_ref().map(|d| d.what())
+        self.log.as_ref().map(log::LogDialog::what)
     }
 
     /// Drops a fetch still on its way (its answer may predate a change made here) for a
@@ -508,8 +507,7 @@ pub fn show(ui: &mut Ui, st: &mut State) {
     dialogs(ui, st);
 }
 
-/// The log and Foods dialogs, when open. Any view may draw them (e.g. the calendar's day
-/// panel after [`open_log`]); they're drawn once per frame whoever asks first.
+/// The log and Foods dialogs, when open; drawn once per frame.
 pub fn dialogs(ui: &mut Ui, st: &mut State) {
     let pass = ui.ctx().cumulative_pass_nr();
     if st.ui.health.dialogs_pass == Some(pass) {
@@ -521,39 +519,6 @@ pub fn dialogs(ui: &mut Ui, st: &mut State) {
     }
     log::show(ui, st);
     foods::show(ui, st);
-}
-
-/// The health part of a calendar day: buttons to log on `day` (editors) and that day's
-/// entries from `entries` (e.g. the calendar's own fetch), with edit and delete as in the
-/// Health view. Draw [`dialogs`] in the same frame so the log dialog shows.
-pub fn day_section(ui: &mut Ui, st: &mut State, day: NaiveDate, entries: &[HealthEntry]) {
-    let mut acts = Vec::new();
-    {
-        let v = View::new(st, Local::now().date_naive());
-        if v.can_log {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                for (kind, _, label, icon) in KINDS {
-                    if fields::button(ui, Some(icon), label, Look::Outline, true, &v.p).on_hover_text(format!("Log {} on this day", kind_name(kind))).clicked() {
-                        acts.push(Act::Log(kind));
-                    }
-                }
-            });
-            ui.add_space(6.0);
-        }
-        let mut list: Vec<&HealthEntry> = entries.iter().filter(|e| e.date == day).collect();
-        if list.is_empty() {
-            quiet(ui, "Nothing logged.", &v.p);
-        } else {
-            list.sort_by(list::day_order);
-            for e in list {
-                list::entry_row(ui, &v, e, &mut acts);
-            }
-        }
-    }
-    for act in acts {
-        apply(st, act, day);
-    }
 }
 
 /// Applies what the view asked for; `log_date` is the day a new entry defaults to.
@@ -586,7 +551,7 @@ fn content(ui: &mut Ui, v: &View<'_>, acts: &mut Vec<Act>) {
             Some(err) => load_error(ui, err, &v.p, acts),
             None => {
                 ui.add_space(40.0);
-                ui.vertical_centered(|ui| ui.spinner());
+                ui.vertical_centered(egui::Ui::spinner);
             }
         }
         return;

@@ -5,9 +5,8 @@
 //! (see [`plan_layout`]). Uploaded files are copied to `assets/`, and links to them, to
 //! sub-pages and to other exported pages become relative links. A page that fails to render
 //! is left out and reported in [`ERRORS_FILE`]; its sub-pages are still exported. A
-//! workspace export adds [`CALENDAR_FILE`] and the health logs under `Health/`.
+//! workspace export adds the health logs under `Health/`.
 
-mod calendar_md;
 mod health_md;
 mod layout;
 pub(crate) mod links;
@@ -18,27 +17,25 @@ use std::collections::{HashMap, HashSet};
 
 use thiserror::Error;
 
-use crate::api::{CalendarEvent, ExportScope, HealthEntry, Id};
+use crate::api::{ExportScope, HealthEntry, Id};
 use crate::doc::Block;
 use crate::doc::markdown::blocks_to_markdown;
 use crate::icons::emoji_prefix;
-use calendar_md::render_calendar_markdown;
 use health_md::render_health_markdown;
 use links::{
     encode_link_path, escape_label, extract_asset_ids, rewrite_asset_links, rewrite_page_links,
     rewrite_subpage_links,
 };
 
-pub use calendar_md::CALENDAR_FILE;
 pub use layout::{PlannedChild, PlannedFile, UNTITLED, plan_layout, relative_path};
 pub use safe_name::{dedupe_name, safe_name};
 
 /// Lists what a partial export left out, at the root of the archive.
 pub const ERRORS_FILE: &str = "_export-errors.txt";
 
-/// Root names taken by the workspace data ([`CALENDAR_FILE`], `Health/`) when it is exported,
-/// so no page is written over it.
-const EXTRAS_NAMES: [&str; 2] = ["calendar", "health"];
+/// Root names taken by the workspace data (`Health/`) when it is exported, so no page is written
+/// over it.
+const EXTRAS_NAMES: [&str; 1] = ["health"];
 
 /// A page that may be exported.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -74,7 +71,6 @@ pub trait ExportSource {
 /// A workspace's data besides its pages.
 #[derive(Clone, Debug, Default)]
 pub struct ExportExtras {
-    pub events: Vec<CalendarEvent>,
     /// Health entries and the names of the members who logged them.
     pub health: Option<(Vec<HealthEntry>, HashMap<Id, String>)>,
 }
@@ -136,12 +132,6 @@ struct Rendered<'a> {
     file: PlannedFile,
     page: &'a ExportPage,
     body: String,
-}
-
-/// The calendar as [`CALENDAR_FILE`] at the root, its events linking to the pages' files.
-pub fn calendar_markdown(events: &[CalendarEvent], page_files: &HashMap<Id, String>, pages: &[ExportPage]) -> String {
-    let pages: HashMap<Id, &ExportPage> = pages.iter().map(|p| (p.id, p)).collect();
-    render_calendar_markdown(events, page_files, &pages)
 }
 
 /// The health logs as `Health/Sleep.md`, `Health/Diet.md` and `Health/Workouts.md`: (path,
@@ -309,14 +299,8 @@ pub fn build_export(
             )
         })
         .collect();
-    if let Some(extras) = &input.extras {
-        files.push((
-            CALENDAR_FILE.to_owned(),
-            render_calendar_markdown(&extras.events, &page_paths, &pages),
-        ));
-        if let Some((entries, member_names)) = &extras.health {
-            files.extend(render_health_markdown(entries, member_names));
-        }
+    if let Some((entries, member_names)) = input.extras.as_ref().and_then(|e| e.health.as_ref()) {
+        files.extend(render_health_markdown(entries, member_names));
     }
 
     let lone_page = input.mode == ExportScope::Page
@@ -359,7 +343,7 @@ mod tests {
     use std::cell::RefCell;
 
     use super::*;
-    use crate::api::{EventColor, HealthData, Intensity, WorkoutData};
+    use crate::api::{HealthData, Intensity, WorkoutData};
     use crate::doc::{BlockProps, BlockType};
     use crate::rich::{MarkPatch, RichText};
 
@@ -843,22 +827,6 @@ mod tests {
         );
     }
 
-    fn kickoff(page_id: Option<Id>) -> CalendarEvent {
-        CalendarEvent {
-            id: id(100),
-            workspace_id: id(101),
-            title: "Kickoff".into(),
-            all_day: true,
-            starts_at: None,
-            ends_at: None,
-            start_date: "2026-10-09".parse().ok(),
-            end_date: "2026-10-09".parse().ok(),
-            page_id,
-            color: EventColor::Default,
-            created_by: None,
-        }
-    }
-
     #[test]
     fn workspace_data_comes_after_the_pages_and_before_the_uploads() {
         let a = id(1);
@@ -884,7 +852,6 @@ mod tests {
             "Space",
         );
         input.extras = Some(ExportExtras {
-            events: vec![],
             health: Some((vec![workout], HashMap::from([(id(300), "Ann".to_owned())]))),
         });
         let source = Fake::default()
@@ -896,7 +863,6 @@ mod tests {
             paths(&files),
             [
                 "A.md",
-                CALENDAR_FILE,
                 "Health/Sleep.md",
                 "Health/Diet.md",
                 "Health/Workouts.md",
@@ -907,7 +873,6 @@ mod tests {
             text(&files, "Health/Workouts.md")
                 .contains("| 2026-10-09 | Ann | Run | 25:00 | 5 | 5:00 | medium |  |  |")
         );
-        assert_eq!(text(&files, CALENDAR_FILE), "# Calendar\n\nNo events.\n");
     }
 
     #[test]
@@ -920,23 +885,20 @@ mod tests {
         ];
         let mut with_extras = input(pages.clone(), &[cal, health], ExportScope::Workspace, "W");
         with_extras.extras = Some(ExportExtras {
-            events: vec![kickoff(Some(cal))],
             health: Some((vec![], HashMap::new())),
         });
         let (_, files) = archive(build_export(&with_extras, &Fake::default()));
         assert_eq!(
             paths(&files),
             [
-                "Calendar (2).md",
+                "Calendar.md",
                 "HEALTH (2)/HEALTH (2).md",
                 "HEALTH (2)/Sleep.md",
-                CALENDAR_FILE,
                 "Health/Sleep.md",
                 "Health/Diet.md",
                 "Health/Workouts.md"
             ]
         );
-        assert!(text(&files, CALENDAR_FILE).contains("[Calendar](Calendar%20%282%29.md)"));
         let (_, files) = archive(build_export(
             &input(pages, &[cal, health], ExportScope::Workspace, "W"),
             &Fake::default(),

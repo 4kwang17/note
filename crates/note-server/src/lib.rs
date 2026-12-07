@@ -1,14 +1,14 @@
 //! Notes server: accounts, workspaces, the page tree, live page bodies (Yjs over a
-//! WebSocket), sharing, search, files, export, calendar and health logs — over HTTP JSON,
+//! WebSocket), sharing, search, files, export and health logs — over HTTP JSON,
 //! stored in SQLite.
 //!
 //! The desktop app can also run this server in-process for single-machine use, listening on
 //! a port ([`start`]) or, for a vault, without one ([`embedded::start`]).
+#![cfg_attr(not(test), warn(clippy::unwrap_used))]
 
 pub mod access;
 pub mod assets;
 pub mod auth;
-pub mod calendar;
 pub mod config;
 pub mod db;
 pub mod docs;
@@ -87,7 +87,6 @@ pub fn router(state: AppState) -> Router {
         .merge(assets::routes())
         .merge(export_api::routes())
         .merge(import_api::routes())
-        .merge(calendar::routes())
         .merge(health::routes())
         .merge(vault::routes())
         .merge(ws::routes())

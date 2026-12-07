@@ -1,8 +1,9 @@
-//! Starts the Notes desktop app. `notes FILE` (or a folder, or a `file://` URL, as a file
-//! manager's "Open with" passes) starts on it in the file browser instead of the notes.
+//! Starts the Notes desktop app. `notes FILE` (or a vault's folder, or a `file://` URL, as a
+//! file manager's "Open with" passes) opens it once the notes are up.
 //! `notes --write-icon DIR` writes the app icon as PNGs (for packaging) and exits;
 //! `notes --register-file-types` does what each start does on Linux (`file_types`) and exits.
 //! While a Notes runs, another started hands it its file and ends (`instance`).
+#![cfg_attr(not(test), warn(clippy::unwrap_used))]
 
 // A window, without a console beside it, on Windows (debug builds keep the console's logs).
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]

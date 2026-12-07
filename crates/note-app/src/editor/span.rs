@@ -111,7 +111,7 @@ impl PageEditor {
         let blocks = self.session.blocks.clone();
         let target = TextTarget::block(&keep);
         let text = if keep.is_empty() { RichText::new() } else { self.text_of(&target) };
-        let plain = self.kind_of(&keep).is_some_and(|k| k.is_plain_text());
+        let plain = self.kind_of(&keep).is_some_and(note_core::doc::BlockType::is_plain_text);
         let end = last.0;
         {
             let mut txn = self.session.txn();

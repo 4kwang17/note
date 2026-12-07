@@ -1,4 +1,5 @@
 //! Notes desktop app: an egui client for the Notes server (or the one built in).
+#![cfg_attr(not(test), warn(clippy::unwrap_used))]
 
 pub mod ai;
 pub mod app;

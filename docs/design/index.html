@@ -144,8 +144,8 @@
         <table>
           <thead><tr><th>Crate</th><th>What it holds</th></tr></thead>
           <tbody>
-            <tr><td><code>note-core</code></td><td>Page bodies as Yjs documents, rich text, Markdown in and out, fractional ordering keys, access rules (<code>tree.rs</code>), import planning, export, vault layout and sidecars, calendar, health and graph rules, API types.</td></tr>
-            <tr><td><code>note-server</code></td><td>Axum and SQLite. Pages, sharing, live sync over a WebSocket, search (FTS5 trigram), files, import and export, calendar, health, keeping a vault in step (<code>vault/</code>), and hosted pages (<code>hosted/</code>). Access checks sit in the handlers.</td></tr>
+            <tr><td><code>note-core</code></td><td>Page bodies as Yjs documents, rich text, Markdown in and out, fractional ordering keys, access rules (<code>tree.rs</code>), import planning, export, vault layout and sidecars, health rules, date keys (<code>dates.rs</code>), API types.</td></tr>
+            <tr><td><code>note-server</code></td><td>Axum and SQLite. Pages, sharing, live sync over a WebSocket, search (FTS5 trigram), files, import and export, health, keeping a vault in step (<code>vault/</code>), and hosted pages (<code>hosted/</code>). Access checks sit in the handlers.</td></tr>
             <tr><td><code>note-app</code></td><td>eframe and egui. The block editor, the screens, the client (<code>net.rs</code>), the file reader, reading aloud and dictation, asking AI, and the one-window rule.</td></tr>
           </tbody>
         </table>
@@ -168,7 +168,7 @@
         <li><strong>Vault</strong> is the default. A first run opens <code>NOTE/</code> in the Notes folder. Requests go straight to the router (<code>note_server::embedded</code>) and live editing runs over in-memory channels. There is one implicit user, so sign-in, sharing, members and invites are hidden.</li>
         <li><strong>Local</strong> hosts a server on this computer for other people, with email and password accounts. Network sharing binds it to every interface after a restart.</li>
         <li><strong>Remote</strong> connects to someone else's note-server.</li>
-        <li><strong>Guest</strong> is a single hosted page joined from the start screen. Search, utilities, sharing, export and import are off, and <strong>Leave</strong> returns to the vault you came from.</li>
+        <li><strong>Guest</strong> is a single hosted page joined from the start screen. Search, Health, sharing, export and import are off, and <strong>Leave</strong> returns to the vault you came from.</li>
       </ul>
 
       <div class="callout">
@@ -193,7 +193,7 @@ a1    Flights</code></pre>
       <ul>
         <li>One WebSocket per session. Subscribing to a page exchanges state vectors, so each side sends exactly what the other lacks; after that, edits travel as Yjs updates.</li>
         <li>The server keeps open pages in memory, saves them every second, and derives search text and <code>[[link]]</code> rows from them.</li>
-        <li>Change notices on the same socket ("pages changed", "calendar changed") keep sidebars and views fresh. Edits made offline are sent when the connection returns.</li>
+        <li>Change notices on the same socket ("pages changed", "health changed") keep sidebars and views fresh. Edits made offline are sent when the connection returns.</li>
         <li>Who may view, edit or share a page is decided in <code>note_core::tree</code>. The server applies it on every request and every subscription, and re-checks open pages the moment a share changes.</li>
       </ul>
 
@@ -205,9 +205,7 @@ a1    Flights</code></pre>
 ├── Trip plan/            its sub-pages, and the pictures and files added to it
 │   ├── Packing list.md
 │   └── map.png
-├── Calendar.md           the calendar, month by month
 ├── Health/               Sleep.md, Diet.md and Workouts.md, as tables
-├── .gallery/             pictures and videos for the Gallery (not pages)
 ├── .notes/               what Markdown can't hold: exact blocks, icons, order, ids
 ├── .trash/               pages in the Trash, each with its folder
 └── .deleted/             pages deleted from the Trash, until you empty it</code></pre>
@@ -220,7 +218,7 @@ a1    Flights</code></pre>
       <h3 id="vault-reading">Reading</h3>
       <p>In <code>vault/ingest.rs</code>, whenever a file changes:</p>
       <ol class="steps">
-        <li>Walk the folder and compare each file's modified time and length with what was seen last time. Hidden folders (<code>.notes</code>, <code>.trash</code>, <code>.deleted</code>, <code>.gallery</code>) aren't walked.</li>
+        <li>Walk the folder and compare each file's modified time and length with what was seen last time. Hidden folders (<code>.notes</code>, <code>.trash</code>, <code>.deleted</code>) aren't walked.</li>
         <li>Plan the whole vault with <code>plan_import</code>, the same planner the importer uses. Only <code>.md</code> files are pages. A folder of pictures or PDFs that no note shows becomes a page showing them, so a second pass plans with those loose files, reusing the first pass's parsing.</li>
         <li>Match planned pages to existing ones: by path, by content after a rename, and a file put back where a page lost its file gets that same page back.</li>
         <li>Merge changed files with <code>vault::merge</code>, which keeps every top-level block whose Markdown didn't change exactly as it was (colours, toggles, ids).</li>
@@ -347,12 +345,12 @@ a1    Flights</code></pre>
         <li><strong>Equation blocks</strong> are typeset by the app itself (<code>editor/math.rs</code>) as TeX-style boxes in KaTeX's fonts, bundled. Inline equations stay in the text font and show as Unicode, because egui sets each font's baseline from its own ascent and descent and KaTeX's would sit off the line.</li>
         <li><strong>Find in a page</strong> shades matches inside the text layout rather than painting boxes over it, so they wrap and scroll with the text.</li>
         <li><strong>Undo</strong> belongs to the page only while the keyboard is on the page. Typing in the title, the find bar or Ask AI and pressing <kbd>⌘Z</kbd> undoes that field, not the page.</li>
-        <li><strong>Files dropped on a page</strong> become its blocks; notes, tables and calendars go to the Import dialog instead. Wayland reports no file drops to winit, so the app listens on winit's own connection for them.</li>
+        <li><strong>Files dropped on a page</strong> become its blocks; notes, tables and folders go to the Import dialog instead. Wayland reports no file drops to winit, so the app listens on winit's own connection for them.</li>
       </ul>
 
       <!-- ================================================================ -->
       <h2 id="reader">Reading files<a class="anchor" href="#reader" aria-label="Link to Reading files"><svg><use href="#i-link"/></svg></a></h2>
-      <p>The sidebar's <strong>Files</strong> is the computer's home folder. A file picked there opens in the main view like a page, with back, forward and the window title, and a vault's Markdown file opens as its page.</p>
+      <p>A file opened (<kbd>⌘O</kbd>, the command line, a file manager's Open with) shows in the main view like a page, with back, forward and the window title, under a bar with its whole path and <strong>Import into Notes</strong>. A vault's Markdown file opens as its page. There is no tree of the computer's files.</p>
       <ul>
         <li><strong>PDFs</strong> are drawn by <a href="https://github.com/LaurenzV/hayro">hayro</a>, pure Rust, on a thread per document, asked only for the pages in view at the scale they're shown.</li>
         <li><strong>Word, OpenDocument and slides</strong> are zips of XML read with roxmltree; <strong>spreadsheets</strong> by calamine and the csv crate. They show content, not layout: documents in one column, slides as outlines, sheets as values.</li>
@@ -439,7 +437,6 @@ a1    Flights</code></pre>
         <li>Hosted pages go over plain HTTP on the local network, and a link works until hosting stops. Networks that isolate their clients keep the link from opening.</li>
         <li>Sessions on a server never expire, and accounts are email and password only.</li>
         <li>The reader shows content, not layout. PDF text can't be selected; <code>.doc</code>, <code>.ppt</code> and password-protected PDFs aren't read.</li>
-        <li>Dragging a calendar event changes only its day.</li>
       </ul>
 
       <footer class="page-foot">

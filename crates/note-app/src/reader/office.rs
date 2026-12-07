@@ -41,7 +41,7 @@ impl<'a> Zip<'a> {
     }
 
     fn names(&self) -> Vec<String> {
-        self.zip.file_names().filter_map(Result::ok).map(|n| n.into_owned()).collect()
+        self.zip.file_names().filter_map(Result::ok).map(std::borrow::Cow::into_owned).collect()
     }
 }
 

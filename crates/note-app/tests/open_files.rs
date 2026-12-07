@@ -9,29 +9,13 @@ use std::time::{Duration, Instant};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use note_app::NotesApp;
-use note_app::app::State;
 use note_app::editor::Cmd;
-use note_core::api::{Asset, AuthResponse, Me, SignupRequest};
+use note_core::api::Asset;
 use note_core::doc::{BlockProps, BlockType, NewBlock};
 
-fn wait(h: &mut Harness<'_, NotesApp>, what: &str, cond: impl Fn(&State) -> bool) {
-    let start = Instant::now();
-    while !cond(&h.state().state) {
-        h.step();
-        std::thread::sleep(Duration::from_millis(10));
-        assert!(start.elapsed() < Duration::from_secs(30), "timed out waiting for {what}");
-    }
-    h.run_steps(3);
-}
+mod common;
 
-fn shot(h: &mut Harness<'_, NotesApp>, name: &str) {
-    let dir = std::env::var("NOTES_SCREENS").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("screens"));
-    std::fs::create_dir_all(&dir).unwrap();
-    h.run_steps(3);
-    let path = dir.join(format!("{name}.png"));
-    h.render().expect("render").save(&path).unwrap();
-    println!("screenshot: {}", path.display());
-}
+use common::{local_account, shot_hovering, wait};
 
 /// A stand-in for the computer's app for a file: it adds a line to the file it's given, as
 /// saving would.
@@ -66,20 +50,12 @@ fn a_file_opens_in_its_app_and_saves_come_back() {
     // SAFETY: the only test in this binary.
     unsafe {
         std::env::set_var("NOTES_HOME", home.path());
-        std::env::set_var("NOTES_FILES_HOME", home.path().join("Home"));
         std::env::set_var("NOTES_OPENER", fake_opener(home.path()));
     }
     let mut h = Harness::builder().with_size([1100.0, 700.0]).with_theme(egui::Theme::Light).build_eframe(|cc| NotesApp::new(cc));
     {
         let st = &mut h.state_mut().state;
-        st.prefs.local_port = 0;
-        st.start_local().expect("local server");
-        let api = st.net.api.clone();
-        let req = SignupRequest { email: "kim@example.com".into(), password: "correct horse".into(), name: "Kim".into() };
-        let auth: AuthResponse = st.net.rt.block_on(api.post("/api/auth/signup", &req)).expect("signup");
-        api.set_token(Some(auth.token));
-        let me: Me = st.net.rt.block_on(api.get("/api/me")).expect("me");
-        st.signed_in(me);
+        local_account(st, "kim@example.com", "Kim");
     }
     wait(&mut h, "the first page", |st| st.editor.as_ref().is_some_and(|e| e.synced));
     let first = h.state().state.editor.as_ref().unwrap().page_id;
@@ -97,7 +73,7 @@ fn a_file_opens_in_its_app_and_saves_come_back() {
         ed.cmds.push(Cmd::InsertAfter { after: None, blocks: vec![file(&asset, "paper.pdf"), file(&program, "tool.py")], focus: false });
     }
     wait(&mut h, "the file blocks", |st| st.editor.as_ref().unwrap().rows.iter().filter(|r| r.block.kind == BlockType::File).count() == 2);
-    shot(&mut h, "file-block-pdf");
+    shot_hovering(&mut h, "file-block-pdf");
     assert_eq!(h.query_all_by_label("· click to open").count(), 1);
     assert_eq!(h.query_all_by_label("· click to download").count(), 1, "a program is only downloaded");
 

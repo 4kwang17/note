@@ -2,8 +2,6 @@
 //! `cargo test -p note-app --test sidebar -- --nocapture` (a screenshot goes to
 //! target/tmp/screens; NOTES_SCREENS=dir overrides).
 
-use std::path::PathBuf;
-use std::time::{Duration, Instant};
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -11,24 +9,9 @@ use note_app::NotesApp;
 use note_app::app::State;
 use note_core::api::{AuthResponse, CreatePage, Me, Page, SignupRequest};
 
-fn wait(h: &mut Harness<'_, NotesApp>, what: &str, cond: impl Fn(&State) -> bool) {
-    let start = Instant::now();
-    while !cond(&h.state().state) {
-        h.step();
-        std::thread::sleep(Duration::from_millis(10));
-        assert!(start.elapsed() < Duration::from_secs(30), "timed out waiting for {what}");
-    }
-    h.run_steps(3);
-}
+mod common;
 
-fn shot(h: &mut Harness<'_, NotesApp>, name: &str) {
-    let dir = std::env::var("NOTES_SCREENS").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("screens"));
-    std::fs::create_dir_all(&dir).unwrap();
-    h.run_steps(3);
-    let path = dir.join(format!("{name}.png"));
-    h.render().expect("render").save(&path).unwrap();
-    println!("screenshot: {}", path.display());
-}
+use common::{shot_hovering, wait};
 
 fn page_by_title(st: &State, title: &str) -> Option<Page> {
     st.pages.values().find(|p| p.title == title).cloned()
@@ -40,7 +23,6 @@ fn drag_rename_trash_restore() {
     // SAFETY: the only test in this binary.
     unsafe {
         std::env::set_var("NOTES_HOME", home.path());
-        std::env::set_var("NOTES_FILES_HOME", home.path().join("Home"));
     }
     let mut h = Harness::builder().with_size([1100.0, 700.0]).with_theme(egui::Theme::Light).build_eframe(|cc| NotesApp::new(cc));
     {
@@ -74,7 +56,7 @@ fn drag_rename_trash_restore() {
     h.run_steps(3);
     let item = h.query_by_label("Move to trash").map(|n| n.rect().center());
     assert!(item.is_some(), "the menu is open");
-    shot(&mut h, "sidebar-more-menu");
+    shot_hovering(&mut h, "sidebar-more-menu");
     // The pointer can go over to the menu without it closing.
     h.hover_at(item.unwrap());
     h.run_steps(4);
@@ -104,7 +86,7 @@ fn drag_rename_trash_restore() {
     h.key_press(egui::Key::Enter);
     h.run_steps(3);
     h.remove_cursor();
-    h.ctx.memory_mut(|m| m.stop_text_input());
+    h.ctx.memory_mut(egui::Memory::stop_text_input);
     h.run_steps(3);
     wait(&mut h, "renamed", |st| st.pages.get(&alpha).is_some_and(|p| p.title == "Alpha"));
 
@@ -114,7 +96,7 @@ fn drag_rename_trash_restore() {
     let beta = page_by_title(&h.state().state, "Beta page").unwrap();
     assert!(beta.deleted_at.is_some(), "sub-pages go to the trash too");
     h.state_mut().state.restore_page(alpha);
-    wait(&mut h, "restored", |st| st.pages.get(&alpha).is_some_and(|p| p.is_live()) && page_by_title(st, "Beta page").is_some_and(|p| p.is_live()));
+    wait(&mut h, "restored", |st| st.pages.get(&alpha).is_some_and(note_core::api::Page::is_live) && page_by_title(st, "Beta page").is_some_and(|p| p.is_live()));
 
     // Empty the trash: Alpha (with Beta) and Gamma are gone for good, after confirming.
     let gamma = page_by_title(&h.state().state, "Gamma page").unwrap().id;
@@ -122,7 +104,7 @@ fn drag_rename_trash_restore() {
     h.state_mut().state.trash_page(gamma);
     wait(&mut h, "two pages in the trash", |st| st.groups.trash.len() == 2);
     h.state_mut().state.toasts.clear();
-    shot(&mut h, "sidebar-trash");
+    shot_hovering(&mut h, "sidebar-trash");
     h.get_by_label("Empty trash").click();
     h.run_steps(3);
     let confirm = h.state_mut().state.ui.confirm.take().expect("a confirmation");

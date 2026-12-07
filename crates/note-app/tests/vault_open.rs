@@ -3,7 +3,6 @@
 //! screenshot:
 //! `cargo test -p note-app --test vault_open -- --nocapture` (`NOTES_SCREENS` picks the folder).
 
-use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use egui_kittest::Harness;
@@ -12,9 +11,9 @@ use note_app::NotesApp;
 use note_app::app::{Phase, State};
 use note_app::prefs::{Prefs, ServerChoice};
 
-fn screens_dir() -> PathBuf {
-    std::env::var("NOTES_SCREENS").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("vault-open-screens"))
-}
+mod common;
+
+use common::screens_dir;
 
 #[test]
 fn opens_the_vault_in_the_background() {
@@ -23,7 +22,6 @@ fn opens_the_vault_in_the_background() {
     // SAFETY: the only test in this binary.
     unsafe {
         std::env::set_var("NOTES_HOME", home.path());
-        std::env::set_var("NOTES_FILES_HOME", home.path().join("Home"));
     }
     let vault = docs.path().join("Garden");
     std::fs::create_dir_all(&vault).unwrap();

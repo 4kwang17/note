@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use common::*;
 use note_core::api::{
-    Asset, CalendarEvent, EventColor, EventInput, HealthData, HealthEntry, HealthInput, Id, Intensity, MealData, MealType, Role, ShareRole,
+    Asset, HealthData, HealthEntry, HealthInput, Id, Intensity, MealData, MealType, Role, ShareRole,
     SleepData, UpdatePage, WorkoutData,
 };
 
@@ -439,7 +439,7 @@ async fn a_tree_exports_as_a_zip_of_what_the_caller_sees() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_workspace_exports_its_pages_calendar_and_health_logs() {
+async fn a_workspace_exports_its_pages_and_health_logs() {
     let server = Server::start().await;
     let owner = server.signup_named("owner@example.com", "Olive").await;
     let member = server.signup_named("member@example.com", "Max").await;
@@ -459,17 +459,6 @@ async fn a_workspace_exports_its_pages_calendar_and_health_logs() {
     live.edit(&doc, append_image(pic.id, "")).await;
     live.close().await;
 
-    let event = EventInput {
-        title: "Launch".into(),
-        all_day: true,
-        starts_at: None,
-        ends_at: None,
-        start_date: chrono::NaiveDate::from_ymd_opt(2026, 10, 9),
-        end_date: chrono::NaiveDate::from_ymd_opt(2026, 10, 9),
-        page_id: Some(alpha),
-        color: EventColor::Blue,
-    };
-    let _: CalendarEvent = owner.api.post(&format!("/api/workspaces/{ws}/events"), &event).await.unwrap();
     let day = chrono::NaiveDate::from_ymd_opt(2026, 10, 9).unwrap();
     let at = |h: u32| chrono::NaiveDate::from_ymd_opt(2026, 10, 9).unwrap().and_hms_opt(h, 0, 0).unwrap().and_utc();
     let entries = [
@@ -488,7 +477,7 @@ async fn a_workspace_exports_its_pages_calendar_and_health_logs() {
     let files = unzip(&file.bytes);
     let paths: Vec<&str> = files.keys().map(String::as_str).collect();
     let asset_path = format!("assets/{}-pic.png", pic.id);
-    for expected in ["Alpha.md", "Beta/Beta.md", "Beta/Child.md", "Getting started.md", "Calendar.md", "Health/Sleep.md", "Health/Diet.md", "Health/Workouts.md", asset_path.as_str()] {
+    for expected in ["Alpha.md", "Beta/Beta.md", "Beta/Child.md", "Getting started.md", "Health/Sleep.md", "Health/Diet.md", "Health/Workouts.md", asset_path.as_str()] {
         assert!(paths.contains(&expected), "{expected} missing from {paths:?}");
     }
     // Only what the exporting member can see.
@@ -499,8 +488,6 @@ async fn a_workspace_exports_its_pages_calendar_and_health_logs() {
     assert!(alpha_md.contains("[Child](Beta/Child.md)"), "{alpha_md}");
     assert!(alpha_md.contains(&format!("({asset_path})")), "{alpha_md}");
     assert!(!alpha_md.contains(&secret.to_string()), "{alpha_md}");
-    let calendar = text(&files, "Calendar.md");
-    assert!(calendar.contains("## October 2026") && calendar.contains("**Launch**") && calendar.contains("[Alpha](Alpha.md)"), "{calendar}");
     assert!(text(&files, "Health/Sleep.md").contains("Max"));
     assert!(text(&files, "Health/Diet.md").contains("Bibimbap"));
     assert!(text(&files, "Health/Workouts.md").contains("Run"));
@@ -509,9 +496,6 @@ async fn a_workspace_exports_its_pages_calendar_and_health_logs() {
     // The member's export has their page but not the owner's.
     let files = unzip(&export(&member, &[("scope", "workspace"), ("workspace", &ws_id)]).await.unwrap().bytes);
     assert!(files.contains_key("Secret.md") && !files.contains_key("Alpha.md"), "{:?}", files.keys());
-    // The event is there, but not the title of a page the member can't see.
-    let calendar = text(&files, "Calendar.md");
-    assert!(calendar.contains("**Launch**") && !calendar.contains("Alpha"), "{calendar}");
     expect_status(export(&outsider, &[("scope", "workspace"), ("workspace", &ws_id)]).await, StatusCode::NOT_FOUND);
     expect_status(export(&owner, &[("scope", "workspace")]).await, StatusCode::BAD_REQUEST);
 }

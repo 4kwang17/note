@@ -60,7 +60,7 @@ pub fn show(ui: &mut Ui, st: &mut State) {
         server_card(ui, &p, ICON_LAPTOP_MAC, "On this computer", "The server built into Notes. Your notes are kept in:", Some(&folder));
         sharing(ui, st);
         let mut moving = false;
-        parts::row(ui, &p, "Move to a vault", "Copies this workspace's pages, files, calendar and health logs into a folder of Markdown files, and opens it.", |ui| {
+        parts::row(ui, &p, "Move to a vault", "Copies this workspace's pages, files and health logs into a folder of Markdown files, and opens it.", |ui| {
             moving = parts::button(ui, format!("{}  Move…", ICON_DRIVE_FILE_MOVE.codepoint), st.workspace.is_some()).clicked();
         });
         if moving && let Some(dir) = rfd::FileDialog::new().set_title("Choose an empty folder for the vault").pick_folder() {

@@ -46,3 +46,6 @@ libc = "0.2"
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "multipart", "query"] }
 tempfile = "3"
 tokio-tungstenite = "0.30"
+
+[lints]
+workspace = true

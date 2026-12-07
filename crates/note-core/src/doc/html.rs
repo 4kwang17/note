@@ -196,7 +196,7 @@ fn render_block(b: &Block, links: &dyn Links, out: &mut String) {
             out.push_str("</div></div>");
         }
         BlockType::Image => {
-            let src = if !b.props.asset.is_empty() { Some(links.asset(&b.props.asset)) } else { safe_url(&b.props.url).map(str::to_owned) };
+            let src = if b.props.asset.is_empty() { safe_url(&b.props.url).map(str::to_owned) } else { Some(links.asset(&b.props.asset)) };
             if let Some(src) = src {
                 let width = if b.props.width > 0.0 { format!(" style=\"width:{:.1}%\"", (b.props.width.min(1.0) * 100.0)) } else { String::new() };
                 let caption = if b.props.caption.trim().is_empty() { String::new() } else { format!("<figcaption>{}</figcaption>", lines(&b.props.caption)) };
@@ -205,7 +205,7 @@ fn render_block(b: &Block, links: &dyn Links, out: &mut String) {
         }
         BlockType::File => {
             let name = if b.props.name.trim().is_empty() { "File" } else { b.props.name.trim() };
-            let target = if !b.props.asset.is_empty() { Some((links.asset(&b.props.asset), " download")) } else { safe_url(&b.props.url).map(|u| (u.to_owned(), " target=\"_blank\" rel=\"noopener noreferrer\"")) };
+            let target = if b.props.asset.is_empty() { safe_url(&b.props.url).map(|u| (u.to_owned(), " target=\"_blank\" rel=\"noopener noreferrer\"")) } else { Some((links.asset(&b.props.asset), " download")) };
             match target {
                 Some((href, extra)) => out.push_str(&format!("<p class=\"file\"{style}><a href=\"{}\"{extra}>📎 {}</a></p>", escape(&href), escape(name))),
                 None => out.push_str(&format!("<p class=\"file\"{style}>📎 {}</p>", escape(name))),

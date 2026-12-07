@@ -3,36 +3,20 @@
 //! vault, and the page reads back the same: `cargo test -p note-app --test undo -- --nocapture` (screenshots
 //! go to target/tmp/screens; NOTES_SCREENS=dir overrides).
 
-use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use egui::{Key, Modifiers};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use note_app::NotesApp;
-use note_app::app::{Route, State};
+use note_app::app::Route;
 use note_app::editor::{Cmd, CursorReq};
-use note_core::api::{AuthResponse, Me, SignupRequest};
 use note_core::doc::NewBlock;
 use note_core::rich::RichText;
 
-fn wait(h: &mut Harness<'_, NotesApp>, what: &str, cond: impl Fn(&State) -> bool) {
-    let start = Instant::now();
-    while !cond(&h.state().state) {
-        h.step();
-        std::thread::sleep(Duration::from_millis(10));
-        assert!(start.elapsed() < Duration::from_secs(30), "timed out waiting for {what}");
-    }
-    h.run_steps(3);
-}
+mod common;
 
-fn shot(h: &mut Harness<'_, NotesApp>, name: &str) {
-    let dir = std::env::var("NOTES_SCREENS").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("screens"));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join(format!("{name}.png"));
-    h.render().expect("render").save(&path).unwrap();
-    println!("screenshot: {}", path.display());
-}
+use common::{local_account, shot_hovering, wait};
 
 /// The texts of the page's blocks, empty ones left out.
 fn texts(h: &Harness<'_, NotesApp>) -> Vec<String> {
@@ -87,7 +71,7 @@ fn new_page(h: &mut Harness<'_, NotesApp>, lines: &[&str]) {
     }
     h.run_steps(5);
     h.state_mut().state.ui.focus_title = None;
-    h.ctx.memory_mut(|m| m.stop_text_input());
+    h.ctx.memory_mut(egui::Memory::stop_text_input);
     pause(h);
 }
 
@@ -95,7 +79,7 @@ fn new_page(h: &mut Harness<'_, NotesApp>, lines: &[&str]) {
 fn reopen(h: &mut Harness<'_, NotesApp>, expected: &[&str], when: &str) {
     pause(h);
     let page = h.state().state.editor.as_ref().unwrap().page_id;
-    h.state_mut().state.navigate(Route::Calendar);
+    h.state_mut().state.navigate(Route::Health);
     h.run_steps(3);
     h.state_mut().state.open_page(page);
     wait(h, "the page again", |st| st.editor.as_ref().is_some_and(|e| e.synced && e.page_id == page));
@@ -120,7 +104,7 @@ fn scenario(h: &mut Harness<'_, NotesApp>, label: &str) {
     h.run_steps(3);
     type_text(h, "added after the delete");
     assert_eq!(texts(h), ["first paragraph", "added after the delete", "third paragraph"]);
-    shot(h, &format!("undo-{label}-0"));
+    shot_hovering(h, &format!("undo-{label}-0"));
 
     undo(h);
     assert_eq!(texts(h), ["first paragraph", "third paragraph"], "{label}: the new line goes first");
@@ -128,7 +112,7 @@ fn scenario(h: &mut Harness<'_, NotesApp>, label: &str) {
     undo(h);
     assert_eq!(texts(h), ["first paragraph", "second paragraph that goes away", "third paragraph"], "{label}: then the deleted block comes back");
     assert_apart(h, label);
-    shot(h, &format!("undo-{label}-2"));
+    shot_hovering(h, &format!("undo-{label}-2"));
     reopen(h, &["first paragraph", "second paragraph that goes away", "third paragraph"], label);
 
     // Text deleted inside a block, new text typed in its place.
@@ -172,7 +156,7 @@ fn scenario(h: &mut Harness<'_, NotesApp>, label: &str) {
     pause(h);
     compose(h, &["ㄷ", "다"], false);
     // The syllable is underlined, not drawn as a selection with the formatting toolbar over it.
-    shot(h, &format!("undo-{label}-composing"));
+    shot_hovering(h, &format!("undo-{label}-composing"));
     assert!(h.query_by_label(egui_material_icons::icons::ICON_FORMAT_BOLD.codepoint).is_none(), "{label}: no formatting toolbar while composing");
     assert!(!h.ctx.style_of(egui::Theme::Light).visuals.ime_composition.legacy_visuals, "{label}: composition drawn as a selection");
     undo(h);
@@ -204,19 +188,11 @@ fn undo_brings_back_what_was_deleted_without_overlap() {
     // SAFETY: the only test in this binary.
     unsafe {
         std::env::set_var("NOTES_HOME", home.path());
-        std::env::set_var("NOTES_FILES_HOME", home.path().join("Home"));
     }
     let mut h = Harness::builder().with_size([1000.0, 640.0]).with_theme(egui::Theme::Light).build_eframe(|cc| NotesApp::new(cc));
     {
         let st = &mut h.state_mut().state;
-        st.prefs.local_port = 0;
-        st.start_local().expect("local server");
-        let api = st.net.api.clone();
-        let req = SignupRequest { email: "undo@example.com".into(), password: "correct horse".into(), name: "Undo".into() };
-        let auth: AuthResponse = st.net.rt.block_on(api.post("/api/auth/signup", &req)).expect("signup");
-        api.set_token(Some(auth.token));
-        let me: Me = st.net.rt.block_on(api.get("/api/me")).expect("me");
-        st.signed_in(me);
+        local_account(st, "undo@example.com", "Undo");
     }
     wait(&mut h, "the first page", |st| st.editor.as_ref().is_some_and(|e| e.synced));
     scenario(&mut h, "server");

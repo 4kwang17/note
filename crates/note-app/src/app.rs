@@ -20,10 +20,7 @@ pub enum Route {
     /// Nothing open yet (or the open page went away).
     Home,
     Page(Id),
-    Calendar,
-    Graph,
     Health,
-    Gallery,
     Settings,
     /// A file of the computer, shown by the reader (`ui::files`).
     File(std::path::PathBuf),
@@ -111,9 +108,9 @@ pub struct State {
     /// A vault's Markdown file asked for before the vault's pages were known: it opens as its
     /// page once they are (shown by the reader meanwhile).
     pending_file: Option<std::path::PathBuf>,
-    /// Files of the computer to add at the end of a page once it has opened (`copy_to_page`).
+    /// Files of the computer to add to a page once it has opened (`copy_to_new_page`).
     copies: Vec<(Id, std::path::PathBuf)>,
-    /// The computer's files: the sidebar's tree, and the file shown with `Route::File`.
+    /// The file of the computer shown with `Route::File`.
     pub files: ui::files::Browser,
     /// The style whose fonts are set (`theme::install` sets the Notes ones).
     fonts: theme::Style,
@@ -131,7 +128,7 @@ impl State {
     pub fn new(ctx: egui::Context, prefs: Prefs) -> State {
         let dark = Self::dark_for(&ctx, prefs.theme);
         let palette = Palette::new(dark, prefs.theme == ThemePref::Paper, prefs.accent, prefs.style);
-        let files = ui::files::Browser::new(&prefs.files_expanded, prefs.files_hidden);
+        let files = ui::files::Browser::default();
         State {
             net: Net::new(ctx),
             prefs,
@@ -276,9 +273,8 @@ impl State {
         }
     }
 
-    /// Opens a file or folder of this computer (from the command line, "Open a file…" or a file
-    /// manager): a file in the main view, a folder unfolded in the sidebar's Files, a vault's
-    /// folder as the vault. A file that isn't there unfolds its folder, when that is there.
+    /// Opens a file of this computer (from the command line, "Open a file…" or a file manager):
+    /// a vault's folder as the vault, any other file in the main view.
     pub fn open_path(&mut self, path: std::path::PathBuf) {
         let path = std::path::absolute(&path).unwrap_or(path);
         if path.is_dir() && path.join(note_core::vault::META_DIR).is_dir() {
@@ -288,29 +284,13 @@ impl State {
             if let Err(e) = self.open_vault(path) {
                 self.error(format!("Couldn't open the vault: {e}"));
             }
-            return;
-        }
-        if !path.exists() {
-            if let Some(dir) = path.parent().filter(|d| d.is_dir()) {
-                self.show_in_files(dir);
-            }
-            self.error(format!("Couldn't open {}: it isn't there.", path.display()));
-            return;
-        }
-        self.show_in_files(&path);
-        if !path.is_dir() {
+        } else if path.is_file() {
             self.open_file(path);
+        } else if path.is_dir() {
+            self.error(format!("Couldn't open {}: it's a folder.", path.display()));
+        } else {
+            self.error(format!("Couldn't open {}: it isn't there.", path.display()));
         }
-    }
-
-    /// Unfolds the sidebar's Files down to `path` and scrolls to it, the sidebar shown in full.
-    fn show_in_files(&mut self, path: &std::path::Path) {
-        self.files.reveal(path);
-        self.prefs.files_expanded = self.files.expanded.clone();
-        self.prefs.collapsed_sections.remove("Files");
-        self.prefs.sidebar_open = true;
-        self.prefs.sidebar_icons = false;
-        self.prefs.save();
     }
 
     /// Shows a file of the computer: a vault's Markdown file as its page, any other in the
@@ -335,34 +315,8 @@ impl State {
         });
     }
 
-    /// Copies files of the computer into `page`, after the block `after` or at its end: notes,
-    /// tables, calendars and folders through the Import dialog (as when dropped from a file
-    /// manager), the others as picture and file blocks. A page that isn't open opens first.
-    pub fn copy_to_page(&mut self, page: Id, paths: Vec<std::path::PathBuf>, after: Option<String>) {
-        if !self.access(page).is_some_and(|a| a.can_edit()) {
-            self.toast("You can't add files to that page");
-            return;
-        }
-        let (import, files): (Vec<_>, Vec<_>) = paths.into_iter().partition(|p| ui::import::importable(p));
-        if !import.is_empty() {
-            ui::import::open_with(self, Some(page), import);
-        }
-        if files.is_empty() {
-            return;
-        }
-        let open = self.route == Route::Page(page) && self.editor.as_ref().is_some_and(|e| e.page_id == page && e.synced);
-        if open {
-            let after = after.or_else(|| self.editor.as_ref().and_then(|e| e.rows.last().map(|r| r.block.id.clone())));
-            let files = self.read_files(files);
-            ui::page::add_files(self, page, after, files);
-        } else {
-            self.open_page(page);
-            self.copies.extend(files.into_iter().map(|f| (page, f)));
-        }
-    }
-
-    /// Copies a file of the computer into a new top-level page named after it (a note, table,
-    /// calendar or folder through the Import dialog instead).
+    /// Imports a file of the computer: a new top-level page named after it holding the file (a
+    /// note or table through the Import dialog instead).
     pub fn copy_to_new_page(&mut self, path: std::path::PathBuf) {
         if ui::import::importable(&path) {
             ui::import::open_with(self, None, vec![path]);
@@ -431,12 +385,6 @@ impl State {
             ServerChoice::Vault { path } => Some(path.into()),
             _ => None,
         }
-    }
-
-    /// The pictures and videos the Gallery shows: the vault's `.gallery` folder, so each vault
-    /// has its own. Only a vault has one.
-    pub fn gallery_dir(&self) -> Option<std::path::PathBuf> {
-        self.vault_path().map(|v| v.join(note_core::vault::GALLERY_DIR))
     }
 
     /// Opens a folder as the vault (making it if needed): starts the server keeping it inside
@@ -956,7 +904,7 @@ impl State {
             Route::File(path) => self.files.show(path.clone(), &self.net.ctx, self.net.poster()),
             _ => self.files.close(),
         }
-        self.ui.on_route_change(&route);
+        self.ui.on_route_change();
     }
 
     pub fn open_page(&mut self, id: Id) {
@@ -1203,18 +1151,7 @@ impl State {
     }
 
     /// Asks the chosen provider; what the request used goes on the usage meter.
-    #[allow(clippy::too_many_arguments)]
-    pub fn ai_request(
-        &mut self,
-        tier: crate::ai::Tier,
-        system: String,
-        turns: Vec<crate::ai::Turn>,
-        max_tokens: u32,
-        effort: &'static str,
-        cache: bool,
-        then: impl FnOnce(&mut State, Result<crate::ai::Reply, String>) + Send + 'static,
-    ) {
-        let req = crate::ai::Request { provider: self.prefs.ai.provider, model: self.prefs.ai.model(tier), tier, system, turns, max_tokens, effort, cache };
+    pub fn ai_request(&mut self, req: crate::ai::Request, then: impl FnOnce(&mut State, Result<crate::ai::Reply, String>) + Send + 'static) {
         let (keys, client) = (self.ai_keys.clone(), self.ai_client.clone());
         self.net.spawn(
             async move {
@@ -1237,7 +1174,8 @@ impl State {
     pub fn suggest(&mut self, page: Id, id: u64, ask: crate::ai::Ask) {
         let completion = matches!(ask, crate::ai::Ask::Complete { .. });
         let (tier, system, prompt, max_tokens) = crate::ai::suggestion_prompt(&ask);
-        self.ai_request(tier, system, vec![crate::ai::Turn::user(prompt)], max_tokens, "low", false, move |st, res| {
+        let req = self.prefs.ai.request(tier, system, vec![crate::ai::Turn::user(prompt)], max_tokens);
+        self.ai_request(req, move |st, res| {
             use crate::editor::SuggestionState;
             let state = match res {
                 // A completion keeps the space it starts with.
@@ -1349,25 +1287,6 @@ impl State {
                 st.load_tree(false);
             }
         });
-    }
-
-    /// Opens (creating once) the daily note for a date.
-    pub fn open_daily_note(&mut self, date: chrono::NaiveDate) {
-        let Some(ws) = self.workspace else { return };
-        let api = self.net.api.clone();
-        let body = note_core::api::OpenDailyNote { date };
-        self.net.spawn(
-            async move { api.post::<_, note_core::api::DailyNote>(&format!("/api/workspaces/{ws}/daily-notes"), &body).await },
-            |st, res| match res {
-                Ok(note) => {
-                    if note.created {
-                        st.load_tree(false);
-                    }
-                    st.open_page(note.page_id);
-                }
-                Err(e) => st.fail(e),
-            },
-        );
     }
 
     // -----------------------------------------------------------------------
@@ -1499,7 +1418,7 @@ impl State {
 
     /// Whether this Notes can host `page`: it keeps the notes itself, and the page is the user's.
     pub fn can_host(&self, page: Id) -> bool {
-        self.server_state().is_some() && self.access(page) == Some(Access::Full) && self.pages.get(&page).is_some_and(|p| p.is_live())
+        self.server_state().is_some() && self.access(page) == Some(Access::Full) && self.pages.get(&page).is_some_and(note_core::api::Page::is_live)
     }
 
     /// Hosts a page on the Wi-Fi (all of this computer's networks), on a port of its own (the first

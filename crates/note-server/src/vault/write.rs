@@ -1,14 +1,14 @@
 //! Writing the cache back to the vault: pages to their files (moved when renamed or moved;
 //! to `.trash/` with their folders when trashed, to `.deleted/` when deleted from there:
-//! Notes never deletes a note), uploads to their pages' folders, the sidecars, the calendar,
-//! the health logs, foods and the workspace's own settings.
+//! Notes never deletes a note), uploads to their pages' folders, the sidecars, the health
+//! logs, foods and the workspace's own settings.
 
 use std::collections::{HashMap, HashSet};
 
 use note_core::api::Id;
 use note_core::doc::Block;
 use note_core::doc::markdown::blocks_to_markdown;
-use note_core::export::{CALENDAR_FILE, ExportPage, resolve_links};
+use note_core::export::{ExportPage, resolve_links};
 use note_core::vault::{self as layout, DataMeta, PageMeta, SavedBlock, TreePage, VaultMeta, file_of, hash};
 
 use super::files;
@@ -216,7 +216,6 @@ pub(super) async fn write(st: &AppState, vault: &Vault, s: &mut Synced, dirty: D
 
     let mut left_dirs: HashSet<String> = HashSet::new();
     let mut resave: HashSet<Id> = HashSet::new();
-    let mut wrote_pages = false;
 
     // To the trash first, so a page taking a trashed one's place never writes over its file:
     // the file and its folder go to `.trash/` together (sub-pages trashed with it inside).
@@ -241,7 +240,6 @@ pub(super) async fn write(st: &AppState, vault: &Vault, s: &mut Synced, dirty: D
         m.trashed = true;
         m.parent = row.parent;
         resave.insert(row.id);
-        wrote_pages = true;
     }
 
     // Back from the trash: the file and its folder together, where the page goes now (when
@@ -377,7 +375,6 @@ pub(super) async fn write(st: &AppState, vault: &Vault, s: &mut Synced, dirty: D
                     left_dirs.insert(files::dir_of(&o).to_owned());
                 }
                 set!(has_file, true);
-                wrote_pages = true;
             }
             set!(rendered_hash, h);
             let saved: Vec<SavedBlock> = blocks.iter().map(SavedBlock::from).collect();
@@ -396,8 +393,6 @@ pub(super) async fn write(st: &AppState, vault: &Vault, s: &mut Synced, dirty: D
         }
         set!(parent, None);
         set!(trashed, false);
-        set!(daily_root, row.daily_root);
-        set!(daily_date, row.daily_date);
         if changed {
             let path = layout::page_meta_path(id);
             s.seen.insert(path.clone(), save_json(&root, &path, &m)?);
@@ -444,25 +439,6 @@ pub(super) async fn write(st: &AppState, vault: &Vault, s: &mut Synced, dirty: D
         files::prune(&root, &dir);
     }
 
-    // The calendar's links follow the pages.
-    if all || dirty.calendar || wrote_pages || dirty.tree {
-        let events = st.db.run(move |c| crate::calendar::all_events(c, ws)).await?;
-        let md = note_core::export::calendar_markdown(&events, &ctx.files, &ctx.export_pages);
-        let h = hash(md.as_bytes());
-        let exists = files::abs(&root, CALENDAR_FILE).exists();
-        let mut meta = s.calendar.clone();
-        if h != meta.rendered_hash && (exists || !events.is_empty()) {
-            let seen = files::write(&root, CALENDAR_FILE, md.as_bytes())?;
-            s.seen.insert(CALENDAR_FILE.into(), seen);
-            meta.file_hash = super::ingest::data_hash_of(&root, &[CALENDAR_FILE]);
-        }
-        meta.rendered_hash = h;
-        meta.items = events;
-        if meta != s.calendar {
-            s.seen.insert(layout::CALENDAR_META.into(), save_json(&root, layout::CALENDAR_META, &meta)?);
-            s.calendar = meta;
-        }
-    }
     if all || dirty.health {
         let entries = st.db.run(move |c| crate::health::all_entries(c, ws)).await?;
         let names = member_names(st, vault).await?;

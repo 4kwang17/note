@@ -1,6 +1,6 @@
 //! A server keeping its workspace in a vault: pages written to Markdown files as they
 //! change, files changed elsewhere read back (keeping what Markdown can't hold), the
-//! trash, the calendar and health logs, and a cache rebuilt from the vault alone.
+//! trash, the health logs, and a cache rebuilt from the vault alone.
 
 mod common;
 
@@ -9,7 +9,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
 use common::*;
-use note_core::api::{CalendarEvent, EventColor, EventInput, HealthData, HealthEntry, HealthInput, Id, Intensity, Me, WorkoutData};
+use note_core::api::{HealthData, HealthEntry, HealthInput, Id, Intensity, Me, WorkoutData};
 use note_core::doc::{BlockType, NewBlock, Placement, ROOT};
 use note_core::rich::{MarkPatch, Marks, RichText};
 
@@ -370,13 +370,9 @@ async fn opening_a_folder_of_notes_and_its_gallery() {
 }
 
 #[tokio::test]
-async fn calendar_and_health_logs() {
+async fn health_logs() {
     let dir = tempfile::tempdir().unwrap();
     let v = open(dir.path()).await;
-    let trip = v.user.page("Trip").await;
-    let at = |h: u32| chrono::NaiveDate::from_ymd_opt(2026, 10, 16).unwrap().and_hms_opt(h, 0, 0).unwrap().and_utc();
-    let input = EventInput { title: "Flight".into(), all_day: false, starts_at: Some(at(9)), ends_at: Some(at(11)), start_date: None, end_date: None, page_id: Some(trip), color: EventColor::Blue };
-    let flight: CalendarEvent = v.user.api.post(&format!("/api/workspaces/{}/events", v.user.ws), &input).await.unwrap();
     let run = HealthInput {
         date: chrono::NaiveDate::from_ymd_opt(2026, 10, 10).unwrap(),
         note: String::new(),
@@ -384,19 +380,8 @@ async fn calendar_and_health_logs() {
     };
     let _: HealthEntry = v.user.api.post(&format!("/api/workspaces/{}/health", v.user.ws), &run).await.unwrap();
     v.sync().await;
-    let cal = v.read("Calendar.md");
-    assert!(cal.contains("**Flight** — [📄 Trip](Trip.md)") || cal.contains("**Flight**"), "{cal}");
     assert!(v.read("Health/Workouts.md").contains("| 2026-10-10 | Ann | Run |"), "{}", v.read("Health/Workouts.md"));
 
-    // An event added in the file; the old one keeps its colour.
-    v.write("Calendar.md", &format!("{cal}- 2026-10-20 (all day) · **Holiday**\n"));
-    v.sync().await;
-    let range = "first_day=2026-10-01&last_day=2026-10-31&from=2026-10-01T00:00:00Z&to=2026-11-01T00:00:00Z";
-    let events: Vec<CalendarEvent> = v.user.api.get(&format!("/api/workspaces/{}/events?{range}", v.user.ws)).await.unwrap();
-    assert_eq!(events.len(), 2, "{events:?}");
-    let kept = events.iter().find(|e| e.title == "Flight").unwrap();
-    assert_eq!((kept.id, kept.color, kept.page_id), (flight.id, EventColor::Blue, Some(trip)));
-    assert!(events.iter().any(|e| e.title == "Holiday" && e.all_day));
 }
 
 #[tokio::test]
@@ -406,12 +391,12 @@ async fn settles_when_nothing_changes() {
     v.user.page("Trip").await;
     v.sync().await;
     v.stop().await;
-    // Opened again: its first read finds the calendar and health sidecars.
+    // Opened again: its first read finds the health sidecar.
     let v = open_with(dir.path(), v.cache).await;
     v.sync().await;
     tokio::time::sleep(std::time::Duration::from_millis(800)).await;
     // What the vault last wrote of itself isn't read as a change: nothing is written again.
-    let times = || ["calendar.json", "health.json"].map(|f| std::fs::metadata(v.vault.join(".notes").join(f)).unwrap().modified().unwrap());
+    let times = || ["health.json"].map(|f| std::fs::metadata(v.vault.join(".notes").join(f)).unwrap().modified().unwrap());
     let before = times();
     v.sync().await;
     tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
@@ -480,9 +465,6 @@ async fn the_vault_alone_rebuilds_the_cache() {
         blocks.insert(txn, &image, &Placement::End(ROOT.into()));
     })
     .await;
-    let at = chrono::NaiveDate::from_ymd_opt(2026, 10, 16).unwrap();
-    let input = EventInput { title: "Flight".into(), all_day: true, starts_at: None, ends_at: None, start_date: Some(at), end_date: Some(at), page_id: Some(trip), color: EventColor::Rose };
-    let _: CalendarEvent = v.user.api.post(&format!("/api/workspaces/{}/events", v.user.ws), &input).await.unwrap();
     v.sync().await;
     v.stop().await;
 
@@ -499,9 +481,6 @@ async fn the_vault_alone_rebuilds_the_cache() {
     assert!(view.blocks[0].text.segments().all(|s| s.marks.color.as_deref() == Some("red")), "exactly as it was: {view:?}");
     assert!(view.blocks.iter().any(|b| b.text.as_str() == "Pack light" && b.props.indent == 2), "the indent: {view:?}");
     assert!(view.walk().iter().any(|(b, _)| b.text.segments().any(|s| s.marks.page.as_deref() == Some(child.to_string().as_str()))), "the page link");
-    let range = "first_day=2026-10-01&last_day=2026-10-31&from=2026-10-01T00:00:00Z&to=2026-11-01T00:00:00Z";
-    let events: Vec<CalendarEvent> = w.user.api.get(&format!("/api/workspaces/{}/events?{range}", w.user.ws)).await.unwrap();
-    assert_eq!(events.iter().map(|e| (e.title.as_str(), e.color, e.page_id)).collect::<Vec<_>>(), vec![("Flight", EventColor::Rose, Some(trip))]);
     assert_eq!(w.texts(trip).await[0], "Red stays red");
     // Both pictures still show: their blocks name files the new cache knows.
     let photo = tree.pages.iter().find(|p| p.title == "Photo").expect("the note").id;

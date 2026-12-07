@@ -1,12 +1,11 @@
-//! Editing the computer's text files where Files shows them, like a code editor: typing changes
+//! Editing the computer's text files where they're shown, like a code editor: typing changes
 //! the text (code highlighted), ⌘S saves it as it was written (encoding, line breaks), unsaved
-//! changes stay while other files are shown and are marked, a change on disk meanwhile asks, a
+//! changes stay while other files are shown, a change on disk meanwhile asks, a
 //! Markdown file is a page until Edit, a read-only file isn't changed, and closing the window
 //! with unsaved changes asks first. Saves screenshots:
 //! `cargo test -p note-app --test edit_files -- --nocapture`.
 
-use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::path::Path;
 
 use egui::{Key, Modifiers, ViewportCommand, ViewportEvent, ViewportId};
 use egui_kittest::Harness;
@@ -15,23 +14,9 @@ use note_app::NotesApp;
 use note_app::app::{Route, State};
 use note_app::ui::files::{Shown, TextView, View};
 
-fn wait(h: &mut Harness<'_, NotesApp>, what: &str, cond: impl Fn(&State) -> bool) {
-    let start = Instant::now();
-    while !cond(&h.state().state) {
-        h.step();
-        std::thread::sleep(Duration::from_millis(10));
-        assert!(start.elapsed() < Duration::from_secs(30), "timed out waiting for {what}");
-    }
-    h.run_steps(3);
-}
+mod common;
 
-fn shot(h: &mut Harness<'_, NotesApp>, name: &str) {
-    let dir = std::env::var("NOTES_SCREENS").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("screens"));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join(format!("{name}.png"));
-    h.render().expect("render").save(&path).unwrap();
-    println!("screenshot: {}", path.display());
-}
+use common::{shot_hovering, wait};
 
 /// The text file shown, if one is.
 fn text(st: &State) -> Option<&TextView> {
@@ -44,10 +29,10 @@ fn text(st: &State) -> Option<&TextView> {
     }
 }
 
-/// Picks `path` in the sidebar's tree and waits for its text.
+/// Opens `path` as "Open a file…" does and waits for its text.
 fn pick(h: &mut Harness<'_, NotesApp>, path: &Path) {
     let name = path.file_name().unwrap().to_string_lossy().into_owned();
-    h.get_all_by_label(&name).find(|n| n.rect().right() < 300.0).unwrap_or_else(|| panic!("{name} in the tree")).click();
+    h.state_mut().state.open_path(path.to_path_buf());
     let path = path.to_path_buf();
     wait(h, &name, move |st| st.route == Route::File(path.clone()) && text(st).is_some());
 }
@@ -94,7 +79,6 @@ fn text_files_are_edited_and_saved_as_they_were() {
     // SAFETY: the only test in this binary.
     unsafe {
         std::env::set_var("NOTES_HOME", home.path());
-        std::env::set_var("NOTES_FILES_HOME", base.path());
     }
     let docs = base.path().join("Documents");
     std::fs::create_dir_all(&docs).unwrap();
@@ -119,10 +103,6 @@ fn text_files_are_edited_and_saved_as_they_were() {
     let mut h = Harness::builder().with_size([1200.0, 780.0]).with_theme(egui::Theme::Light).build_eframe(|cc| NotesApp::new(cc));
     h.state_mut().state.open_vault(base.path().join("NOTE")).expect("vault");
     wait(&mut h, "the vault", |st| st.tree_loaded);
-    h.get_all_by_label("Home").find(|n| n.rect().right() < 300.0).unwrap().click();
-    h.run_steps(3);
-    h.get_all_by_label("Documents").find(|n| n.rect().right() < 300.0).unwrap().click();
-    h.run_steps(3);
 
     // Code: typed into, highlighted; saved with its CRLF line breaks.
     pick(&mut h, &code);
@@ -134,7 +114,7 @@ fn text_files_are_edited_and_saved_as_they_were() {
     assert!(text(&h.state().state).is_some_and(|t| t.dirty() && t.text.starts_with("// Hello\nfn main()")));
     assert!(h.query_by_label("● Not saved").is_some());
     assert!(h.state().state.files.unsaved(&code));
-    shot(&mut h, "edit-01-code");
+    shot_hovering(&mut h, "edit-01-code");
     save(&mut h);
     assert_eq!(std::fs::read_to_string(&code).unwrap(), "// Hello\r\nfn main() {\r\n    let n = 3; // three\r\n    println!(\"{n}\");\r\n}\r\n");
     assert!(text(&h.state().state).is_some_and(|t| !t.dirty()) && h.query_by_label("● Not saved").is_none());
@@ -150,13 +130,13 @@ fn text_files_are_edited_and_saved_as_they_were() {
     assert_eq!(std::fs::read_to_string(&memo).unwrap(), "새 😀한글 메모\n");
     assert!(h.state().state.toasts.iter().any(|t| t.text.contains("as UTF-8")), "says why");
 
-    // Unsaved changes stay while another file is shown (marked in the tree), and come back.
+    // Unsaved changes stay while another file is shown, and come back.
     pick(&mut h, &code);
     to_start(&mut h);
     type_text(&mut h, "x");
     pick(&mut h, &memo);
     assert!(h.state().state.files.unsaved(&code) && !h.state().state.files.unsaved(&memo));
-    shot(&mut h, "edit-02-unsaved-in-tree");
+    shot_hovering(&mut h, "edit-02-unsaved");
     pick(&mut h, &code);
     assert!(text(&h.state().state).is_some_and(|t| t.dirty() && t.text.starts_with("x// Hello")), "the draft, not the file");
 
@@ -164,7 +144,7 @@ fn text_files_are_edited_and_saved_as_they_were() {
     std::fs::write(&code, "changed elsewhere\n").unwrap();
     wait(&mut h, "the change noticed", |st| text(st).is_some_and(|t| t.changed_on_disk));
     assert!(text(&h.state().state).is_some_and(|t| t.text.starts_with("x// Hello")));
-    shot(&mut h, "edit-03-changed-on-disk");
+    shot_hovering(&mut h, "edit-03-changed-on-disk");
     h.get_by_label("Keep mine").click();
     h.run_steps(2);
     save(&mut h);
@@ -188,12 +168,12 @@ fn text_files_are_edited_and_saved_as_they_were() {
     h.key_press(Key::ArrowDown);
     h.key_press(Key::End);
     type_text(&mut h, " More here.");
-    shot(&mut h, "edit-04-markdown-source");
+    shot_hovering(&mut h, "edit-04-markdown-source");
     h.get_by_label("Split").click();
     h.run_steps(3);
     assert!(text(&h.state().state).is_some_and(|t| t.split));
     assert!(h.query_by_label_contains("More here.").is_some(), "live split preview shows the edit");
-    shot(&mut h, "edit-06-markdown-split");
+    shot_hovering(&mut h, "edit-06-markdown-split");
     h.get_by_label("Preview").click();
     h.run_steps(3);
     assert!(h.query_by_label_contains("More here.").is_some(), "the page view shows the edit");
@@ -247,7 +227,7 @@ fn text_files_are_edited_and_saved_as_they_were() {
     type_text(&mut h, "msg");
     assert!(text(&h.state().state).is_some_and(|t| t.find.matches.len() == 2));
     assert!(h.query_by_label("1 of 2").is_some());
-    shot(&mut h, "edit-07-find-replace");
+    shot_hovering(&mut h, "edit-07-find-replace");
     h.get_by_label("Replace with").click();
     h.run_steps(2);
     type_text(&mut h, "greeting");
@@ -283,7 +263,7 @@ fn text_files_are_edited_and_saved_as_they_were() {
     assert!(close_window(&mut h), "the window stays open");
     h.run_steps(2);
     assert!(h.state().state.files.quit_prompt);
-    shot(&mut h, "edit-05-quit");
+    shot_hovering(&mut h, "edit-05-quit");
     h.get_by_label("Cancel").click();
     h.run_steps(3);
     assert!(!h.state().state.files.quit_prompt && h.state().state.files.unsaved(&code));

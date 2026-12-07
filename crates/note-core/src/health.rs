@@ -5,7 +5,7 @@
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 
-use chrono::{DateTime, Datelike, Days, NaiveDate, TimeDelta, TimeZone, Utc};
+use chrono::{DateTime, Days, NaiveDate, TimeDelta, TimeZone, Utc};
 
 use crate::api::{
     Food, FoodInput, FoodUnit, HealthData, HealthEntry, HealthInput, Id, MealData, MealItem,
@@ -224,43 +224,12 @@ pub fn workout_streak(days: &HashSet<NaiveDate>, today: NaiveDate) -> u32 {
     streak
 }
 
-/// Days with a workout in a month (`month` 1–12).
-pub fn workout_days_in_month(days: &HashSet<NaiveDate>, year: i32, month: u32) -> usize {
-    days.iter()
-        .filter(|d| d.year() == year && d.month() == month)
-        .count()
-}
-
 /// The toast after logging the day's first workout.
 pub fn streak_message(streak: u32) -> String {
     if streak <= 1 {
         "Workout logged — streak started!".into()
     } else {
         format!("🔥 {streak}-day streak — nice!")
-    }
-}
-
-/// The calendar chip for a day with the user's own workout: "Walk 7 km", "Swim 45 min" or
-/// "2 workouts"; `None` without one.
-pub fn workout_highlight(entries: &[HealthEntry], user: Id, day: NaiveDate) -> Option<String> {
-    let own: Vec<&WorkoutData> = entries
-        .iter()
-        .filter(|e| e.user_id == user && e.date == day)
-        .filter_map(|e| match &e.data {
-            HealthData::Workout(w) => Some(w),
-            _ => None,
-        })
-        .collect();
-    match own[..] {
-        [] => None,
-        [w] => {
-            let amount = match w.distance_km {
-                Some(km) if km > 0.0 => format_km(km),
-                _ => format_workout_time(&w.activity, w.duration_sec),
-            };
-            Some(format!("{} {amount}", w.activity))
-        }
-        _ => Some(format!("{} workouts", own.len())),
     }
 }
 
@@ -392,27 +361,6 @@ pub fn member_summaries(entries: &[HealthEntry], days: &[NaiveDate]) -> Vec<Memb
             run_km: (m.run_km * 100.0).round() / 100.0,
         })
         .collect()
-}
-
-/// Entries of each kind on one day (the calendar's markers).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct DayCounts {
-    pub sleep: usize,
-    pub meal: usize,
-    pub workout: usize,
-}
-
-/// How many entries of each kind fall on `day`.
-pub fn day_counts(entries: &[HealthEntry], day: NaiveDate) -> DayCounts {
-    let mut counts = DayCounts::default();
-    for e in entries.iter().filter(|e| e.date == day) {
-        match e.data {
-            HealthData::Sleep(_) => counts.sleep += 1,
-            HealthData::Meal(_) => counts.meal += 1,
-            HealthData::Workout(_) => counts.workout += 1,
-        }
-    }
-    counts
 }
 
 // ---------------------------------------------------------------------------
@@ -958,185 +906,59 @@ mod tests {
     }
 
     fn entry(user_id: Id, date: &str, data: HealthData) -> HealthEntry {
-        HealthEntry {
-            id: Uuid::nil(),
-            workspace_id: Uuid::nil(),
-            user_id,
-            date: day(date),
-            note: String::new(),
-            created_at: utc("2026-10-01T00:00:00Z"),
-            data,
-        }
+        HealthEntry { id: Uuid::nil(), workspace_id: Uuid::nil(), user_id, date: day(date), note: String::new(), created_at: utc("2026-10-01T00:00:00Z"), data }
     }
 
     fn sleep(user: Id, date: &str, bed_at: &str, wake_at: &str) -> HealthEntry {
-        entry(
-            user,
-            date,
-            HealthData::Sleep(SleepData {
-                bed_at: utc(bed_at),
-                wake_at: utc(wake_at),
-                quality: None,
-            }),
-        )
+        entry(user, date, HealthData::Sleep(SleepData { bed_at: utc(bed_at), wake_at: utc(wake_at), quality: None }))
     }
 
     fn meal_data(description: &str, calories: Option<i64>, items: Vec<MealItem>) -> MealData {
-        MealData {
-            meal: MealType::Lunch,
-            description: description.into(),
-            calories,
-            protein_g: None,
-            items,
-        }
+        MealData { meal: MealType::Lunch, description: description.into(), calories, protein_g: None, items }
     }
 
     fn meal(user: Id, date: &str, calories: Option<i64>) -> HealthEntry {
-        entry(
-            user,
-            date,
-            HealthData::Meal(meal_data("x", calories, Vec::new())),
-        )
+        entry(user, date, HealthData::Meal(meal_data("x", calories, Vec::new())))
     }
 
     fn workout_data(activity: &str, duration_sec: i64, distance_km: Option<f64>) -> WorkoutData {
-        WorkoutData {
-            activity: activity.into(),
-            duration_sec,
-            distance_km,
-            intensity: Intensity::Medium,
-            calories: None,
-        }
+        WorkoutData { activity: activity.into(), duration_sec, distance_km, intensity: Intensity::Medium, calories: None }
     }
 
-    fn workout(
-        user: Id,
-        date: &str,
-        activity: &str,
-        duration_sec: i64,
-        distance_km: Option<f64>,
-    ) -> HealthEntry {
-        entry(
-            user,
-            date,
-            HealthData::Workout(workout_data(activity, duration_sec, distance_km)),
-        )
-    }
-
-    fn entries() -> Vec<HealthEntry> {
-        vec![
-            sleep(
-                ANN,
-                "2026-10-09",
-                "2026-10-08T23:00:00Z",
-                "2026-10-09T07:30:00Z",
-            ),
-            sleep(
-                BOB,
-                "2026-10-09",
-                "2026-10-09T01:00:00Z",
-                "2026-10-09T07:00:00Z",
-            ),
-            sleep(
-                ANN,
-                "2026-10-08",
-                "2026-10-07T22:00:00Z",
-                "2026-10-08T05:00:00Z",
-            ),
-            meal(ANN, "2026-10-09", Some(600)),
-            meal(ANN, "2026-10-09", Some(400)),
-            meal(BOB, "2026-10-09", None),
-            workout(BOB, "2026-10-09", "Run", 45 * 60, Some(8.5)),
-            workout(BOB, "2026-10-01", "Run", 30 * 60, Some(5.0)),
-            workout(ANN, "2026-10-05", "Yoga", 30 * 60 + 30, None),
-        ]
+    fn workout(user: Id, date: &str, activity: &str, duration_sec: i64, distance_km: Option<f64>) -> HealthEntry {
+        entry(user, date, HealthData::Workout(workout_data(activity, duration_sec, distance_km)))
     }
 
     fn nutrients(kcal: f64, protein: Option<f64>) -> Nutrients {
-        Nutrients {
-            kcal,
-            protein,
-            ..Default::default()
-        }
+        Nutrients { kcal, protein, ..Default::default() }
     }
 
     fn item(name: &str, amount: f64, kcal: f64, protein: f64) -> MealItem {
-        MealItem {
-            food_id: None,
-            name: name.into(),
-            brand: String::new(),
-            unit: FoodUnit::G,
-            amount,
-            per100: nutrients(kcal, Some(protein)),
-        }
+        MealItem { food_id: None, name: name.into(), brand: String::new(), unit: FoodUnit::G, amount, per100: nutrients(kcal, Some(protein)) }
     }
 
-    fn food(name: &str, brand: &str, serving_amount: f64, n: Nutrients) -> Food {
-        Food {
-            id: Uuid::new_v4(),
-            workspace_id: Uuid::nil(),
-            name: name.into(),
-            brand: brand.into(),
-            unit: FoodUnit::G,
-            serving_amount,
-            nutrients: n,
-            created_by: None,
-        }
+    fn food(name: &str, brand: &str, serving_amount: f64, nutrients: Nutrients) -> Food {
+        Food { id: Uuid::new_v4(), workspace_id: Uuid::nil(), name: name.into(), brand: brand.into(), unit: FoodUnit::G, serving_amount, nutrients, created_by: None }
     }
 
     fn chicken() -> Food {
-        food(
-            "마일드 가슴살",
-            "홀리닭",
-            110.0,
-            Nutrients {
-                carbs: Some(2.2),
-                fat: Some(0.9),
-                ..nutrients(100.4, Some(20.9))
-            },
-        )
+        food("마일드 가슴살", "홀리닭", 110.0, Nutrients { carbs: Some(2.2), fat: Some(0.9), ..nutrients(100.4, Some(20.9)) })
     }
 
     fn ramen() -> Food {
-        food(
-            "신라면 건면",
-            "농심",
-            97.0,
-            Nutrients {
-                carbs: Some(68.0),
-                fat: Some(4.6),
-                ..nutrients(350.0, Some(9.0))
-            },
-        )
+        food("신라면 건면", "농심", 97.0, Nutrients { carbs: Some(68.0), fat: Some(4.6), ..nutrients(350.0, Some(9.0)) })
     }
 
     fn egg() -> Food {
-        food(
-            "Boiled Egg (삶은 계란)",
-            "",
-            60.0,
-            nutrients(142.4, Some(12.2)),
-        )
-    }
-
-    fn meal_input(items: Vec<MealItem>, description: &str) -> HealthInput {
-        HealthInput {
-            date: day("2026-10-09"),
-            note: String::new(),
-            data: HealthData::Meal(meal_data(description, None, items)),
-        }
+        food("Boiled Egg (삶은 계란)", "", 60.0, nutrients(142.4, Some(12.2)))
     }
 
     fn input(data: HealthData) -> HealthInput {
-        HealthInput {
-            date: day("2026-10-09"),
-            note: String::new(),
-            data,
-        }
+        HealthInput { date: day("2026-10-09"), note: String::new(), data }
     }
 
-    fn first_message(i: &HealthInput) -> String {
-        validate_input(i).unwrap_err()
+    fn meal_input(items: Vec<MealItem>, description: &str) -> HealthInput {
+        input(HealthData::Meal(meal_data(description, None, items)))
     }
 
     fn validated_meal(i: &HealthInput) -> MealData {
@@ -1146,50 +968,37 @@ mod tests {
         }
     }
 
+    /// Each input's first problem, or `None` for one that's valid.
+    fn problems(cases: Vec<(HealthInput, Option<&str>)>) {
+        for (k, (i, want)) in cases.into_iter().enumerate() {
+            assert_eq!(validate_input(&i).err().as_deref(), want, "case {k}");
+        }
+    }
+
     #[test]
     fn daily_series_average_members_who_logged_and_summaries_sum_a_range() {
-        let entries = entries();
+        let entries = [
+            sleep(ANN, "2026-10-09", "2026-10-08T23:00:00Z", "2026-10-09T07:30:00Z"),
+            sleep(BOB, "2026-10-09", "2026-10-09T01:00:00Z", "2026-10-09T07:00:00Z"),
+            sleep(ANN, "2026-10-08", "2026-10-07T22:00:00Z", "2026-10-08T05:00:00Z"),
+            meal(ANN, "2026-10-09", Some(600)),
+            meal(ANN, "2026-10-09", Some(400)),
+            meal(BOB, "2026-10-09", None),
+            workout(BOB, "2026-10-09", "Run", 45 * 60, Some(8.5)),
+            workout(BOB, "2026-10-01", "Run", 30 * 60, Some(5.0)),
+            workout(ANN, "2026-10-05", "Yoga", 30 * 60 + 30, None),
+        ];
         let days = [day("2026-10-08"), day("2026-10-09"), day("2026-10-10")];
-        assert_eq!(
-            daily_series(&entries, Metric::SleepHours, &days, None),
-            [(days[0], Some(7.0)), (days[1], Some(7.25)), (days[2], None)]
-        );
+        assert_eq!(daily_series(&entries, Metric::SleepHours, &days, None), [(days[0], Some(7.0)), (days[1], Some(7.25)), (days[2], None)]);
         // Calories: ann 1000, bob 0 (a meal without calories) → 500.
+        for (metric, who, want) in [(Metric::Calories, None, Some(500.0)), (Metric::Calories, Some(ANN), Some(1000.0)), (Metric::WorkoutMinutes, Some(ANN), None), (Metric::WorkoutMinutes, None, Some(45.0))] {
+            assert_eq!(daily_series(&entries, metric, &days, who)[1].1, want, "{metric:?} {who:?}");
+        }
         assert_eq!(
-            daily_series(&entries, Metric::Calories, &days, None)[1].1,
-            Some(500.0)
-        );
-        assert_eq!(
-            daily_series(&entries, Metric::Calories, &days, Some(ANN))[1].1,
-            Some(1000.0)
-        );
-        assert_eq!(
-            daily_series(&entries, Metric::WorkoutMinutes, &days, Some(ANN))[1].1,
-            None
-        );
-        assert_eq!(
-            daily_series(&entries, Metric::WorkoutMinutes, &days, None)[1].1,
-            Some(45.0)
-        );
-        // Per member over a range.
-        let summaries = member_summaries(&entries, &day_range(day("2026-10-09"), 7));
-        assert_eq!(
-            summaries,
+            member_summaries(&entries, &day_range(day("2026-10-09"), 7)),
             [
-                MemberSummary {
-                    user_id: ANN,
-                    avg_sleep_hours: Some(7.75),
-                    meals: 2,
-                    workout_minutes: 31,
-                    run_km: 0.0
-                },
-                MemberSummary {
-                    user_id: BOB,
-                    avg_sleep_hours: Some(6.0),
-                    meals: 1,
-                    workout_minutes: 45,
-                    run_km: 8.5
-                },
+                MemberSummary { user_id: ANN, avg_sleep_hours: Some(7.75), meals: 2, workout_minutes: 31, run_km: 0.0 },
+                MemberSummary { user_id: BOB, avg_sleep_hours: Some(6.0), meals: 1, workout_minutes: 45, run_km: 8.5 },
             ]
         );
         assert!(member_summaries(&entries, &[day("2026-09-01")]).is_empty());
@@ -1197,453 +1006,151 @@ mod tests {
 
     #[test]
     fn sleep_must_end_after_it_starts_and_last_at_most_a_day() {
-        let ok = SleepData {
-            bed_at: utc("2026-10-08T23:00:00Z"),
-            wake_at: utc("2026-10-09T07:00:00Z"),
-            quality: Some(4),
-        };
+        let ok = SleepData { bed_at: utc("2026-10-08T23:00:00Z"), wake_at: utc("2026-10-09T07:00:00Z"), quality: Some(4) };
         let night = |s: SleepData| input(HealthData::Sleep(s));
-        assert!(validate_input(&night(ok.clone())).is_ok());
-        assert_eq!(
-            first_message(&night(SleepData {
-                wake_at: utc("2026-10-08T22:00:00Z"),
-                ..ok.clone()
-            })),
-            "Wake time must be after bedtime"
-        );
-        assert_eq!(
-            first_message(&night(SleepData {
-                wake_at: ok.bed_at,
-                ..ok.clone()
-            })),
-            "Wake time must be after bedtime"
-        );
-        assert_eq!(
-            first_message(&night(SleepData {
-                wake_at: utc("2026-10-10T07:00:00Z"),
-                ..ok.clone()
-            })),
-            "Sleep can be at most 24 hours"
-        );
-        assert!(
-            validate_input(&night(SleepData {
-                wake_at: utc("2026-10-09T23:00:00Z"),
-                ..ok.clone()
-            }))
-            .is_ok()
-        );
-        assert_eq!(
-            first_message(&night(SleepData {
-                quality: Some(6),
-                ..ok.clone()
-            })),
-            "Quality must be between 1 and 5"
-        );
-        assert_eq!(
-            first_message(&night(SleepData {
-                quality: Some(0),
-                ..ok.clone()
-            })),
-            "Quality must be between 1 and 5"
-        );
-        let noted = HealthInput {
-            note: format!("  {}  ", "n".repeat(1000)),
-            ..night(ok.clone())
-        };
+        problems(vec![
+            (night(ok.clone()), None),
+            (night(SleepData { wake_at: utc("2026-10-08T22:00:00Z"), ..ok.clone() }), Some("Wake time must be after bedtime")),
+            (night(SleepData { wake_at: ok.bed_at, ..ok.clone() }), Some("Wake time must be after bedtime")),
+            (night(SleepData { wake_at: utc("2026-10-10T07:00:00Z"), ..ok.clone() }), Some("Sleep can be at most 24 hours")),
+            (night(SleepData { wake_at: utc("2026-10-09T23:00:00Z"), ..ok.clone() }), None),
+            (night(SleepData { quality: Some(6), ..ok.clone() }), Some("Quality must be between 1 and 5")),
+            (night(SleepData { quality: Some(0), ..ok.clone() }), Some("Quality must be between 1 and 5")),
+            (HealthInput { note: "n".repeat(1001), ..night(ok.clone()) }, Some("Note is too long")),
+        ]);
+        let noted = HealthInput { note: format!("  {}  ", "n".repeat(1000)), ..night(ok) };
         assert_eq!(validate_input(&noted).unwrap().note, "n".repeat(1000));
-        assert_eq!(
-            first_message(&HealthInput {
-                note: "n".repeat(1001),
-                ..night(ok)
-            }),
-            "Note is too long"
-        );
     }
 
     #[test]
     fn meals_and_workouts_check_their_fields() {
-        let salad = input(HealthData::Meal(MealData {
-            description: " Salad ".into(),
-            ..meal_data("", Some(450), Vec::new())
-        }));
-        assert_eq!(validated_meal(&salad).description, "Salad");
-        assert_eq!(validated_meal(&salad).calories, Some(450));
+        let m = validated_meal(&input(HealthData::Meal(meal_data(" Salad ", Some(450), Vec::new()))));
+        assert_eq!((m.description.as_str(), m.calories), ("Salad", Some(450)));
         let brunch = json!({ "kind": "meal", "date": "2026-10-09", "meal": "brunch", "description": "x", "calories": null, "protein_g": null });
         assert!(serde_json::from_value::<HealthInput>(brunch).is_err());
 
         let run = workout_data("Run", 1800, None);
         let w = |w: WorkoutData| input(HealthData::Workout(w));
-        assert!(validate_input(&w(run.clone())).is_ok());
-        assert_eq!(
-            first_message(&w(WorkoutData {
-                duration_sec: 0,
-                ..run.clone()
-            })),
-            "Enter how long the workout took"
-        );
-        assert_eq!(
-            first_message(&w(WorkoutData {
-                duration_sec: 86_401,
-                ..run.clone()
-            })),
-            "A workout can be at most 24 hours"
-        );
-        assert_eq!(
-            first_message(&w(WorkoutData {
-                activity: "  ".into(),
-                ..run.clone()
-            })),
-            "Activity is required"
-        );
-        assert_eq!(
-            first_message(&w(WorkoutData {
-                distance_km: Some(0.0),
-                ..run.clone()
-            })),
-            "Distance must be more than 0"
-        );
-        assert_eq!(
-            first_message(&w(WorkoutData {
-                distance_km: Some(1000.5),
-                ..run.clone()
-            })),
-            "Distance is too long"
-        );
-        assert_eq!(
-            first_message(&w(WorkoutData {
-                calories: Some(-1),
-                ..run.clone()
-            })),
-            "Calories can't be negative"
-        );
-        let stored = validate_input(&w(WorkoutData {
-            activity: " Run ".into(),
-            distance_km: Some(5.004),
-            ..run.clone()
-        }))
-        .unwrap();
-        assert_eq!(
-            stored.data,
-            HealthData::Workout(WorkoutData {
-                distance_km: Some(5.0),
-                ..run
-            })
-        );
-        let run = json!({ "kind": "workout", "date": "2026-10-09", "activity": "Run", "duration_sec": 1800, "distance_km": null, "intensity": "high", "calories": null });
-        assert!(validate_input(&serde_json::from_value(run).unwrap()).is_ok());
-        let invalid_date = json!({ "kind": "workout", "date": "2026-02-30", "activity": "Run", "duration_sec": 1800, "distance_km": null, "intensity": "high", "calories": null });
-        assert!(serde_json::from_value::<HealthInput>(invalid_date).is_err());
+        problems(vec![
+            (w(run.clone()), None),
+            (w(WorkoutData { duration_sec: 0, ..run.clone() }), Some("Enter how long the workout took")),
+            (w(WorkoutData { duration_sec: 86_401, ..run.clone() }), Some("A workout can be at most 24 hours")),
+            (w(WorkoutData { activity: "  ".into(), ..run.clone() }), Some("Activity is required")),
+            (w(WorkoutData { distance_km: Some(0.0), ..run.clone() }), Some("Distance must be more than 0")),
+            (w(WorkoutData { distance_km: Some(1000.5), ..run.clone() }), Some("Distance is too long")),
+            (w(WorkoutData { calories: Some(-1), ..run.clone() }), Some("Calories can't be negative")),
+        ]);
+        let stored = validate_input(&w(WorkoutData { activity: " Run ".into(), distance_km: Some(5.004), ..run.clone() })).unwrap();
+        assert_eq!(stored.data, HealthData::Workout(WorkoutData { distance_km: Some(5.0), ..run }));
+        let posted = |date: &str| json!({ "kind": "workout", "date": date, "activity": "Run", "duration_sec": 1800, "distance_km": null, "intensity": "high", "calories": null });
+        assert!(validate_input(&serde_json::from_value(posted("2026-10-09")).unwrap()).is_ok());
+        assert!(serde_json::from_value::<HealthInput>(posted("2026-02-30")).is_err());
         assert!(serde_json::from_value::<HealthInput>(json!({ "kind": "nap", "date": "2026-10-09" })).is_err());
     }
 
     #[test]
     fn meals_of_foods_are_named_after_them_and_store_their_totals() {
-        let (chicken, ramen) = (
-            item("마일드 가슴살", 110.0, 100.4, 20.9),
-            item("신라면 건면", 97.0, 350.0, 9.0),
-        );
-        assert_eq!(
-            validated_meal(&meal_input(vec![chicken.clone(), ramen.clone()], "")).description,
-            "마일드 가슴살, 신라면 건면"
-        );
-        assert_eq!(
-            validated_meal(&meal_input(vec![chicken.clone()], "Lunch box")).description,
-            "Lunch box"
-        );
+        let (chicken, ramen) = (item("마일드 가슴살", 110.0, 100.4, 20.9), item("신라면 건면", 97.0, 350.0, 9.0));
+        assert_eq!(validated_meal(&meal_input(vec![chicken.clone(), ramen.clone()], "")).description, "마일드 가슴살, 신라면 건면");
+        assert_eq!(validated_meal(&meal_input(vec![chicken.clone()], "Lunch box")).description, "Lunch box");
         let long = vec![item(&"가".repeat(100), 10.0, 100.0, 1.0); 4];
-        assert_eq!(
-            validated_meal(&meal_input(long, ""))
-                .description
-                .chars()
-                .count(),
-            300
-        );
-        let padded = MealItem {
-            name: "  Rice ".into(),
-            brand: " Brand ".into(),
-            ..chicken
-        };
-        let m = validated_meal(&meal_input(vec![padded], ""));
-        assert_eq!(
-            (
-                m.description.as_str(),
-                m.items[0].name.as_str(),
-                m.items[0].brand.as_str()
-            ),
-            ("Rice", "Rice", "Brand")
-        );
+        assert_eq!(validated_meal(&meal_input(long, "")).description.chars().count(), 300);
+        let m = validated_meal(&meal_input(vec![MealItem { name: "  Rice ".into(), brand: " Brand ".into(), ..chicken.clone() }], ""));
+        assert_eq!((m.description.as_str(), m.items[0].name.as_str(), m.items[0].brand.as_str()), ("Rice", "Rice", "Brand"));
         // They store the foods' totals, not typed ones.
-        let items = vec![
-            item("마일드 가슴살", 110.0, 100.4, 20.9),
-            item("신라면 건면", 97.0, 350.0, 9.0),
-        ];
-        let mut typed = meal_input(items, "");
+        let mut typed = meal_input(vec![chicken, ramen], "");
         if let HealthData::Meal(m) = &mut typed.data {
             (m.calories, m.protein_g) = (Some(9999), Some(999));
         }
         let m = validated_meal(&typed);
         assert_eq!((m.calories, m.protein_g), (Some(450), Some(32)));
-        let unknown = MealItem {
-            per100: nutrients(100.0, None),
-            ..item("Tea", 100.0, 0.0, 0.0)
-        };
+        let unknown = MealItem { per100: nutrients(100.0, None), ..item("Tea", 100.0, 0.0, 0.0) };
         let m = validated_meal(&meal_input(vec![unknown], ""));
         assert_eq!((m.calories, m.protein_g), (Some(100), None));
     }
 
     #[test]
     fn meals_need_a_description_or_foods_within_the_limits() {
-        assert_eq!(
-            first_message(&meal_input(Vec::new(), "  ")),
-            "Describe the meal"
-        );
         // Rice keeps 50 servings inside the calorie and protein limits, so only the count is tested.
         let rice = item("Rice", 100.0, 130.0, 2.7);
-        assert!(validate_input(&meal_input(vec![rice.clone(); 50], "Feast")).is_ok());
-        assert_eq!(
-            first_message(&meal_input(vec![rice; 51], "Feast")),
-            "A meal can have at most 50 foods"
-        );
-        assert_eq!(
-            first_message(&meal_input(Vec::new(), &"x".repeat(301))),
-            "Description is too long"
-        );
-
-        // Each food's own problem is reported.
         let chicken = item("마일드 가슴살", 110.0, 100.4, 20.9);
-        assert_eq!(
-            first_message(&meal_input(
-                vec![MealItem {
-                    amount: 0.0,
-                    ..chicken.clone()
-                }],
-                ""
-            )),
-            "Enter an amount"
-        );
-        assert_eq!(
-            first_message(&meal_input(
-                vec![MealItem {
-                    amount: f64::NAN,
-                    ..chicken.clone()
-                }],
-                ""
-            )),
-            "Enter an amount"
-        );
-        assert_eq!(
-            first_message(&meal_input(
-                vec![MealItem {
-                    amount: 10_001.0,
-                    ..chicken.clone()
-                }],
-                ""
-            )),
-            "Amount is too large"
-        );
-        assert_eq!(
-            first_message(&meal_input(
-                vec![MealItem {
-                    name: " ".into(),
-                    ..chicken.clone()
-                }],
-                ""
-            )),
-            "Food name is required"
-        );
-        let bad_nutrient = MealItem {
-            per100: Nutrients {
-                fat: Some(-1.0),
-                ..chicken.per100.clone()
-            },
-            ..chicken
-        };
-        assert_eq!(
-            first_message(&meal_input(vec![bad_nutrient], "")),
-            "Fat (g) must be between 0 and 100,000"
-        );
-
-        // Totals stay within the calorie and protein limits.
-        let pizza = item("Large Pepperoni Lovers pizza (whole)", 8470.0, 230.2, 12.0);
-        assert_eq!(
-            first_message(&meal_input(vec![pizza], "Pizza night")),
-            "A meal can be at most 10,000 kcal"
-        );
-        assert_eq!(
-            first_message(&meal_input(
-                vec![item("Protein powder", 3000.0, 0.0, 40.0)],
-                "Shake"
-            )),
-            "A meal can have at most 1,000 g protein"
-        );
-        let typed = input(HealthData::Meal(MealData {
-            protein_g: Some(1001),
-            ..meal_data("Steak", Some(10_001), Vec::new())
-        }));
-        assert_eq!(first_message(&typed), "A meal can be at most 10,000 kcal");
+        let one = |i: MealItem| meal_input(vec![i], "");
+        problems(vec![
+            (meal_input(Vec::new(), "  "), Some("Describe the meal")),
+            (meal_input(vec![rice.clone(); 50], "Feast"), None),
+            (meal_input(vec![rice; 51], "Feast"), Some("A meal can have at most 50 foods")),
+            (meal_input(Vec::new(), &"x".repeat(301)), Some("Description is too long")),
+            // Each food's own problem is reported.
+            (one(MealItem { amount: 0.0, ..chicken.clone() }), Some("Enter an amount")),
+            (one(MealItem { amount: f64::NAN, ..chicken.clone() }), Some("Enter an amount")),
+            (one(MealItem { amount: 10_001.0, ..chicken.clone() }), Some("Amount is too large")),
+            (one(MealItem { name: " ".into(), ..chicken.clone() }), Some("Food name is required")),
+            (one(MealItem { per100: Nutrients { fat: Some(-1.0), ..chicken.per100.clone() }, ..chicken }), Some("Fat (g) must be between 0 and 100,000")),
+            // Totals stay within the calorie and protein limits.
+            (meal_input(vec![item("Large Pepperoni Lovers pizza (whole)", 8470.0, 230.2, 12.0)], "Pizza night"), Some("A meal can be at most 10,000 kcal")),
+            (meal_input(vec![item("Protein powder", 3000.0, 0.0, 40.0)], "Shake"), Some("A meal can have at most 1,000 g protein")),
+            (input(HealthData::Meal(MealData { protein_g: Some(1001), ..meal_data("Steak", Some(10_001), Vec::new()) })), Some("A meal can be at most 10,000 kcal")),
+        ]);
     }
 
     #[test]
     fn summarises_entries() {
-        let mut lunch = entry(
-            ANN,
-            "2026-10-09",
-            HealthData::Meal(MealData {
-                protein_g: Some(32),
-                ..meal_data("whatever", Some(450), Vec::new())
-            }),
-        );
-        if let HealthData::Meal(m) = &mut lunch.data {
-            m.items = vec![
-                item("마일드 가슴살", 110.0, 100.4, 20.9),
-                item("신라면 건면", 97.0, 350.0, 9.0),
-            ];
-        }
-        assert_eq!(
-            entry_summary(&lunch),
-            "Lunch · 마일드 가슴살, 신라면 건면 · 450 kcal · 32 g protein"
-        );
+        let lunch = entry(ANN, "2026-10-09", HealthData::Meal(MealData { protein_g: Some(32), ..meal_data("whatever", Some(450), vec![item("마일드 가슴살", 110.0, 100.4, 20.9), item("신라면 건면", 97.0, 350.0, 9.0)]) }));
+        assert_eq!(entry_summary(&lunch), "Lunch · 마일드 가슴살, 신라면 건면 · 450 kcal · 32 g protein");
         assert_eq!(entry_summary(&meal(ANN, "2026-10-09", None)), "Lunch · x");
-
-        let mut night = sleep(
-            ANN,
-            "2026-10-09",
-            "2026-10-08T23:00:00Z",
-            "2026-10-09T07:30:00Z",
-        );
+        let mut night = sleep(ANN, "2026-10-09", "2026-10-08T23:00:00Z", "2026-10-09T07:30:00Z");
         assert_eq!(entry_summary_in(&night, &Utc), "8h 30m · 23:00 → 07:30");
         if let HealthData::Sleep(s) = &mut night.data {
             s.quality = Some(4);
         }
-        assert_eq!(
-            entry_summary_in(&night, &FixedOffset::east_opt(9 * 3600).unwrap()),
-            "8h 30m · ★★★★ · 08:00 → 16:30"
-        );
-        assert_eq!(
-            entry_summary(&workout(ANN, "2026-10-09", "Swim", 2700, None)),
-            "Swim · 45 min · medium"
-        );
+        assert_eq!(entry_summary_in(&night, &FixedOffset::east_opt(9 * 3600).unwrap()), "8h 30m · ★★★★ · 08:00 → 16:30");
+        assert_eq!(entry_summary(&workout(ANN, "2026-10-09", "Swim", 2700, None)), "Swim · 45 min · medium");
         assert_eq!(entry_input(&lunch).data, lunch.data);
     }
 
     #[test]
     fn meal_totals_sum_each_nutrient_per_100_over_the_amounts() {
-        let (chicken, ramen) = (chicken(), ramen());
-        let items = [item_from_food(&chicken, None), item_from_food(&ramen, None)];
-        assert_eq!(
-            meal_totals(&items),
-            MealTotals {
-                kcal: 450,
-                protein: Some(32),
-                carbs: Some(68),
-                fat: Some(5)
-            }
-        );
-        let mystery = food("Mystery", "", 100.0, nutrients(50.0, None));
-        assert_eq!(
-            meal_totals(&[
-                item_from_food(&mystery, None),
-                item_from_food(&chicken, None)
-            ])
-            .protein,
-            Some(23)
-        );
-        assert_eq!(meal_totals(&[item_from_food(&mystery, None)]).protein, None);
-        assert_eq!(
-            meal_totals(&[]),
-            MealTotals {
-                kcal: 0,
-                protein: None,
-                carbs: None,
-                fat: None
-            }
-        );
+        let (chicken, ramen, mystery) = (chicken(), ramen(), food("Mystery", "", 100.0, nutrients(50.0, None)));
+        let totals = |foods: &[&Food]| meal_totals(&foods.iter().map(|f| item_from_food(f, None)).collect::<Vec<_>>());
+        assert_eq!(totals(&[&chicken, &ramen]), MealTotals { kcal: 450, protein: Some(32), carbs: Some(68), fat: Some(5) });
+        assert_eq!(totals(&[&mystery, &chicken]).protein, Some(23));
+        assert_eq!(totals(&[&mystery]).protein, None);
+        assert_eq!(totals(&[]), MealTotals { kcal: 0, protein: None, carbs: None, fat: None });
     }
 
     #[test]
     fn nutrients_keep_known_values_and_require_kcal() {
-        let parsed: Nutrients =
-            serde_json::from_value(json!({ "kcal": 29, "protein": 3.6, "extra": 1 })).unwrap();
-        assert_eq!((parsed.protein, parsed.fat), (Some(3.6), None));
+        let mut n: Nutrients = serde_json::from_value(json!({ "kcal": 29, "protein": 3.6, "extra": 1 })).unwrap();
+        assert_eq!((n.protein, n.fat), (Some(3.6), None));
         assert!(serde_json::from_value::<Nutrients>(json!({ "protein": 1 })).is_err());
-        let mut n = parsed;
-        assert_eq!(
-            NUTRIENT_KEYS
-                .iter()
-                .filter_map(|k| nutrient(&n, k))
-                .collect::<Vec<_>>(),
-            [29.0, 3.6]
-        );
+        assert_eq!(NUTRIENT_KEYS.iter().filter_map(|k| nutrient(&n, k)).collect::<Vec<_>>(), [29.0, 3.6]);
         set_nutrient(&mut n, "vitamin_c_mg", Some(12.0));
         set_nutrient(&mut n, "protein", None);
         set_nutrient(&mut n, "kcal", Some(30.0));
-        assert_eq!(
-            (n.vitamin_c_mg, n.protein, n.kcal),
-            (Some(12.0), None, 30.0)
-        );
+        assert_eq!((n.vitamin_c_mg, n.protein, n.kcal), (Some(12.0), None, 30.0));
         assert_eq!(nutrient(&n, "nope"), None);
         let json = serde_json::to_value(&n).unwrap();
-        assert!(
-            NUTRIENT_KEYS
-                .iter()
-                .all(|k| json.get(k).is_some() && !nutrient_label(k).is_empty())
-        );
+        assert!(NUTRIENT_KEYS.iter().all(|k| json.get(k).is_some() && !nutrient_label(k).is_empty()));
     }
 
     #[test]
     fn food_fields_are_checked() {
         let valid: FoodInput = serde_json::from_value(json!({ "name": " Kimchi ", "unit": "g", "serving_amount": 50, "nutrients": { "kcal": 20 } })).unwrap();
         assert_eq!(validate_food(&valid).unwrap().name, "Kimchi");
-        let err = |f: FoodInput| validate_food(&f).unwrap_err();
-        assert_eq!(
-            err(FoodInput {
-                name: " ".into(),
-                ..valid.clone()
-            }),
-            "Name is required"
-        );
-        assert_eq!(
-            err(FoodInput {
-                name: "x".repeat(101),
-                ..valid.clone()
-            }),
-            "Name is too long"
-        );
-        assert_eq!(
-            err(FoodInput {
-                brand: "x".repeat(101),
-                ..valid.clone()
-            }),
-            "Brand is too long"
-        );
-        assert_eq!(
-            err(FoodInput {
-                serving_amount: 0.0,
-                ..valid.clone()
-            }),
-            "Enter a serving size"
-        );
-        assert_eq!(
-            err(FoodInput {
-                serving_amount: 10_001.0,
-                ..valid.clone()
-            }),
-            "Serving is too large"
-        );
-        assert_eq!(
-            err(FoodInput {
-                nutrients: nutrients(10_001.0, None),
-                ..valid.clone()
-            }),
-            "Energy (kcal) must be between 0 and 10,000"
-        );
-        assert_eq!(
-            err(FoodInput {
-                nutrients: nutrients(1.0, Some(f64::NAN)),
-                ..valid
-            }),
-            "Protein (g) must be between 0 and 100,000"
-        );
+        for (k, (bad, want)) in [
+            (FoodInput { name: " ".into(), ..valid.clone() }, "Name is required"),
+            (FoodInput { name: "x".repeat(101), ..valid.clone() }, "Name is too long"),
+            (FoodInput { brand: "x".repeat(101), ..valid.clone() }, "Brand is too long"),
+            (FoodInput { serving_amount: 0.0, ..valid.clone() }, "Enter a serving size"),
+            (FoodInput { serving_amount: 10_001.0, ..valid.clone() }, "Serving is too large"),
+            (FoodInput { nutrients: nutrients(10_001.0, None), ..valid.clone() }, "Energy (kcal) must be between 0 and 10,000"),
+            (FoodInput { nutrients: nutrients(1.0, Some(f64::NAN)), ..valid }, "Protein (g) must be between 0 and 100,000"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(validate_food(&bad).unwrap_err(), want, "case {k}");
+        }
         assert!(serde_json::from_value::<FoodInput>(json!({ "name": "Kimchi", "unit": "oz", "serving_amount": 50, "nutrients": { "kcal": 20 } })).is_err());
         // The seeded foods pass the same checks unchanged.
         assert!(default_foods().iter().all(|f| validate_food(f).as_ref() == Ok(f)));
@@ -1652,186 +1159,58 @@ mod tests {
     #[test]
     fn search_matches_name_or_brand_ignoring_case() {
         let foods = [ramen(), egg(), chicken()];
-        let names = |q: &str| {
-            search_foods(&foods, q)
-                .iter()
-                .map(|f| f.name.as_str())
-                .collect::<Vec<_>>()
-        };
+        let names = |q: &str| search_foods(&foods, q).iter().map(|f| f.name.as_str()).collect::<Vec<_>>();
         assert_eq!(names("가슴살"), ["마일드 가슴살"]);
         assert_eq!(names("홀리닭"), ["마일드 가슴살"]);
         assert_eq!(names(" egg "), ["Boiled Egg (삶은 계란)"]);
         assert_eq!(names(" EGG"), ["Boiled Egg (삶은 계란)"]);
         // The same words typed as separate jamo (NFD).
-        assert_eq!(
-            names("\u{1100}\u{1161}\u{1109}\u{1173}\u{11B7}"),
-            ["마일드 가슴살"]
-        );
-        assert_eq!(
-            names(""),
-            ["Boiled Egg (삶은 계란)", "마일드 가슴살", "신라면 건면"]
-        );
+        assert_eq!(names("\u{1100}\u{1161}\u{1109}\u{1173}\u{11B7}"), ["마일드 가슴살"]);
+        assert_eq!(names(""), ["Boiled Egg (삶은 계란)", "마일드 가슴살", "신라면 건면"]);
         assert!(names("pizza").is_empty());
     }
 
     #[test]
     fn workout_streaks() {
-        let days = |keys: &[&str]| keys.iter().map(|k| day(k)).collect::<HashSet<_>>();
-        let today = day("2026-10-09");
-        assert_eq!(
-            workout_streak(&days(&["2026-10-07", "2026-10-08", "2026-10-09"]), today),
-            3
-        );
-        assert_eq!(
-            workout_streak(&days(&["2026-10-07", "2026-10-08"]), today),
-            2
-        );
-        assert_eq!(
-            workout_streak(&days(&["2026-10-06", "2026-10-08", "2026-10-09"]), today),
-            2
-        );
-        assert_eq!(workout_streak(&days(&[]), today), 0);
-        assert_eq!(workout_streak(&days(&["2026-10-10"]), today), 0);
-        assert_eq!(
-            workout_streak(&days(&["2026-09-30", "2026-10-01"]), day("2026-10-01")),
-            2
-        );
-        assert_eq!(
-            workout_days_in_month(
-                &days(&["2026-09-30", "2026-10-01", "2026-10-02", "2025-10-03"]),
-                2026,
-                10
-            ),
-            2
-        );
-    }
-
-    #[test]
-    fn workout_highlights() {
-        let me = Uuid::from_u128(7);
-        let today = "2026-10-09";
-        assert_eq!(
-            workout_highlight(
-                &[workout(me, today, "Walk", 98 * 60, Some(7.0))],
-                me,
-                day(today)
-            )
-            .as_deref(),
-            Some("Walk 7 km")
-        );
-        assert_eq!(
-            workout_highlight(&[workout(me, today, "Swim", 45 * 60, None)], me, day(today))
-                .as_deref(),
-            Some("Swim 45 min")
-        );
-        assert_eq!(
-            workout_highlight(&[workout(me, today, "Run", 1530, None)], me, day(today)).as_deref(),
-            Some("Run 25:30")
-        );
-        let two = [
-            workout(me, today, "Swim", 1800, None),
-            workout(me, today, "Yoga", 1800, None),
-            meal(me, today, None),
-        ];
-        assert_eq!(
-            workout_highlight(&two, me, day(today)).as_deref(),
-            Some("2 workouts")
-        );
-        assert_eq!(
-            workout_highlight(
-                &[workout(BOB, today, "Run", 1800, Some(5.0))],
-                me,
-                day(today)
-            ),
-            None
-        );
-        assert_eq!(
-            workout_highlight(
-                &[workout(me, "2026-10-08", "Run", 1800, Some(5.0))],
-                me,
-                day(today)
-            ),
-            None
-        );
-        let mixed = [
-            workout(BOB, today, "Run", 1800, Some(5.0)),
-            workout(me, today, "Swim", 1800, None),
-        ];
-        assert_eq!(
-            workout_highlight(&mixed, me, day(today)).as_deref(),
-            Some("Swim 30 min")
-        );
+        for (today, days, want) in [
+            ("2026-10-09", &["2026-10-07", "2026-10-08", "2026-10-09"][..], 3),
+            ("2026-10-09", &["2026-10-07", "2026-10-08"], 2),
+            ("2026-10-09", &["2026-10-06", "2026-10-08", "2026-10-09"], 2),
+            ("2026-10-09", &[], 0),
+            ("2026-10-09", &["2026-10-10"], 0),
+            ("2026-10-01", &["2026-09-30", "2026-10-01"], 2),
+        ] {
+            assert_eq!(workout_streak(&days.iter().map(|k| day(k)).collect(), day(today)), want, "{today} {days:?}");
+        }
     }
 
     #[test]
     fn recognises_runs_in_english_and_korean() {
-        for a in [
-            "Run",
-            "morning run",
-            "Running",
-            "Trail running",
-            "jog",
-            "Jogging",
-            "러닝",
-            "아침 달리기",
-            "조깅",
-            "런닝",
-            "RUN!",
-            "Run/walk",
-            "아침run",
-        ] {
+        for a in ["Run", "morning run", "Running", "Trail running", "jog", "Jogging", "러닝", "아침 달리기", "조깅", "런닝", "RUN!", "Run/walk", "아침run"] {
             assert!(is_run(a), "{a}");
         }
-        for a in [
-            "Yoga", "Swim", "Brunch", "Rowing", "Weights", "", "rerun", "runner", "jogs",
-            "run_club",
-        ] {
+        for a in ["Yoga", "Swim", "Brunch", "Rowing", "Weights", "", "rerun", "runner", "jogs", "run_club"] {
             assert!(!is_run(a), "{a}");
         }
     }
 
     #[test]
     fn parses_durations() {
-        assert_eq!(parse_duration("45"), Some(2700));
-        assert_eq!(parse_duration(" 25:30 "), Some(1530));
-        assert_eq!(parse_duration("1:02:03"), Some(3723));
-        assert_eq!(parse_duration("90:00"), Some(5400));
-        assert_eq!(parse_duration("0:05"), Some(5));
-        for t in [
-            "",
-            "0",
-            "0:00",
-            "abc",
-            "25:60",
-            "1:60:00",
-            "1:2",
-            "25:",
-            ":30",
-            "1:02:03:04",
-            "-5",
-            "2.5",
-            "٣",
-            "99999999999999999999",
-        ] {
+        for (t, want) in [("45", 2700), (" 25:30 ", 1530), ("1:02:03", 3723), ("90:00", 5400), ("0:05", 5)] {
+            assert_eq!(parse_duration(t), Some(want), "{t}");
+        }
+        for t in ["", "0", "0:00", "abc", "25:60", "1:60:00", "1:2", "25:", ":30", "1:02:03:04", "-5", "2.5", "٣", "99999999999999999999"] {
             assert_eq!(parse_duration(t), None, "{t}");
         }
     }
 
     #[test]
     fn clocks_paces_and_distances() {
-        assert_eq!(format_clock(65), "1:05");
-        assert_eq!(format_clock(3600), "1:00:00");
-        assert_eq!(pace_sec_per_km(3723, Some(10.55)), Some(353));
-        assert_eq!(pace_sec_per_km(1530, Some(0.0)), None);
-        assert_eq!(pace_sec_per_km(1530, None), None);
-        assert_eq!(format_pace(306), "5:06 /km");
-        assert_eq!(format_pace(353), "5:53 /km");
-        assert_eq!(format_km(5.0), "5 km");
-        assert_eq!(format_km(5.2), "5.2 km");
-        assert_eq!(format_km(10.55), "10.55 km");
-        assert_eq!(format_km(0.125), "0.13 km");
-        assert_eq!(format_km(1.115), "1.11 km");
-        assert_eq!(format_km(1.005), "1 km");
-        assert_eq!(format_km(-0.001), "0 km");
+        assert_eq!((format_clock(65), format_clock(3600)), ("1:05".into(), "1:00:00".into()));
+        assert_eq!([pace_sec_per_km(3723, Some(10.55)), pace_sec_per_km(1530, Some(0.0)), pace_sec_per_km(1530, None)], [Some(353), None, None]);
+        assert_eq!((format_pace(306), format_pace(353)), ("5:06 /km".into(), "5:53 /km".into()));
+        for (km, want) in [(5.0, "5 km"), (5.2, "5.2 km"), (10.55, "10.55 km"), (0.125, "0.13 km"), (1.115, "1.11 km"), (1.005, "1 km"), (-0.001, "0 km")] {
+            assert_eq!(format_km(km), want, "{km}");
+        }
     }
 }

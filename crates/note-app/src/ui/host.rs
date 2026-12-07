@@ -127,7 +127,7 @@ pub fn show(ui: &mut Ui, st: &mut State) {
         ui.add_space(4.0);
         ui.label(RichText::new("People on the same Wi-Fi who have the link can open this page and the pages inside it, and nothing else in your notes.").font(font(13.0)).color(p.muted));
         ui.add_space(14.0);
-        let current = hosted.map(|h| h.role()).unwrap_or(d.role);
+        let current = hosted.map(note_server::hosted::Hosted::role).unwrap_or(d.role);
         ui.horizontal(|ui| {
             ui.label(RichText::new("People who join from Notes").font(font(13.5)).color(p.text));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

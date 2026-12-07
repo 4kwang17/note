@@ -544,7 +544,7 @@ fn add_blocks(doc: &mut Doc, blocks: &[NewBlock], depth: u8, dir: Option<&Path>)
             BlockType::Table => doc.parts.push(Part::Table(b.rows.iter().map(|r| r.iter().map(|c| c.as_str().to_owned()).collect()).collect())),
             BlockType::Image | BlockType::File => {
                 let url = &b.props.url;
-                let local = dir.filter(|_| !url.is_empty() && !url.contains("://") && !url.starts_with("data:")).map(|d| d.join(percent_decode(url)));
+                let local = dir.filter(|_| !url.is_empty() && !url.contains("://") && !url.starts_with("data:")).map(|d| d.join(note_core::import::percent_decode(url)));
                 match local.and_then(|p| std::fs::metadata(&p).ok().filter(|m| m.len() <= MAX_PICTURE).and_then(|_| std::fs::read(&p).ok())) {
                     Some(data) => {
                         let part = doc.picture(data);
@@ -559,32 +559,13 @@ fn add_blocks(doc: &mut Doc, blocks: &[NewBlock], depth: u8, dir: Option<&Path>)
     }
 }
 
-/// `%20` and the like in a link's path.
-fn percent_decode(s: &str) -> String {
-    let bytes = s.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%'
-            && let Some(b) = s.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(h, 16).ok())
-        {
-            out.push(b);
-            i += 3;
-        } else {
-            out.push(bytes[i]);
-            i += 1;
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
 /// A path given to the app (on its command line): a file URL (`file:///…`, as some file
 /// managers pass) becomes its path; others stay as they are.
 pub fn path_of_arg(arg: &str) -> std::path::PathBuf {
     match arg.strip_prefix("file://") {
         // `file:///C:/x` on Windows; `file://host/x` names another computer, kept as it is.
         Some(rest) if rest.starts_with('/') => {
-            let decoded = percent_decode(rest);
+            let decoded = note_core::import::percent_decode(rest);
             if cfg!(windows) && decoded.get(2..3) == Some(":") { decoded[1..].into() } else { decoded.into() }
         }
         _ => arg.into(),

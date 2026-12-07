@@ -1,5 +1,4 @@
-//! Health logs and the workspace food database (spec: calendar, graph and health §3.3;
-//! workout streaks and food database). Everyone in a workspace sees everyone's entries;
+//! Health logs and the workspace food database. Everyone in a workspace sees everyone's entries;
 //! entries belong to whoever logged them.
 
 use axum::extract::{Path, Query, State};

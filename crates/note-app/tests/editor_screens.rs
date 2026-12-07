@@ -1,36 +1,17 @@
 //! Every block type, the gutter, the formatting toolbar, block selection and the `[[`
 //! picker, rendered headlessly: `cargo test -p note-app --test editor_screens -- --nocapture`.
 
-use std::path::PathBuf;
-use std::time::{Duration, Instant};
 
 use egui_kittest::Harness;
 use note_app::NotesApp;
-use note_app::app::State;
 use note_app::editor::CursorReq;
 use note_app::prefs::ServerChoice;
-use note_core::api::{AuthResponse, Me, SignupRequest};
 use note_core::doc::{BlockProps, BlockType, NewBlock, Placement, ROOT, TextTarget};
 use note_core::rich::{MarkPatch, Marks, RichText};
 
-fn shot(h: &mut Harness<'_, NotesApp>, name: &str) {
-    let dir = std::env::var("NOTES_SCREENS").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("screens"));
-    std::fs::create_dir_all(&dir).unwrap();
-    h.run_steps(3);
-    let path = dir.join(format!("{name}.png"));
-    h.render().expect("render").save(&path).unwrap();
-    println!("screenshot: {}", path.display());
-}
+mod common;
 
-fn wait(h: &mut Harness<'_, NotesApp>, what: &str, cond: impl Fn(&State) -> bool) {
-    let start = Instant::now();
-    while !cond(&h.state().state) {
-        h.step();
-        std::thread::sleep(Duration::from_millis(10));
-        assert!(start.elapsed() < Duration::from_secs(30), "timed out waiting for {what}");
-    }
-    h.run_steps(3);
-}
+use common::{local_account, shot_hovering, wait};
 
 fn styled(parts: &[(&str, Marks)]) -> RichText {
     RichText::from_segments(parts.iter().map(|(t, m)| (*t, m.clone())))
@@ -42,20 +23,12 @@ fn all_blocks() {
     // SAFETY: the only test in this binary.
     unsafe {
         std::env::set_var("NOTES_HOME", home.path());
-        std::env::set_var("NOTES_FILES_HOME", home.path().join("Home"));
     }
     let mut h = Harness::builder().with_size([1280.0, 1500.0]).with_theme(egui::Theme::Light).build_eframe(|cc| NotesApp::new(cc));
     {
         let st = &mut h.state_mut().state;
-        st.prefs.local_port = 0;
-        st.start_local().expect("local server");
-        let api = st.net.api.clone();
-        let req = SignupRequest { email: "kim@example.com".into(), password: "correct horse".into(), name: "Kim".into() };
-        let auth: AuthResponse = st.net.rt.block_on(api.post("/api/auth/signup", &req)).expect("signup");
-        api.set_token(Some(auth.token));
         st.prefs.server = ServerChoice::Local;
-        let me: Me = st.net.rt.block_on(api.get("/api/me")).expect("me");
-        st.signed_in(me);
+        local_account(st, "kim@example.com", "Kim");
     }
     wait(&mut h, "first page", |st| st.editor.as_ref().is_some_and(|e| e.synced));
     let other = h.state().state.editor.as_ref().unwrap().page_id;
@@ -120,13 +93,13 @@ fn all_blocks() {
         ed.flush(&st.net);
     }
     h.run_steps(6);
-    shot(&mut h, "10-all-blocks");
+    shot_hovering(&mut h, "10-all-blocks");
 
     // Hover a block: the gutter appears.
     let rect = h.state().state.editor.as_ref().unwrap().row_rects[4].1;
     h.hover_at(rect.left_center() + egui::vec2(40.0, 0.0));
     h.run_steps(4);
-    shot(&mut h, "11-gutter");
+    shot_hovering(&mut h, "11-gutter");
 
     // Hover a code block (its language and copy button show) and a sub-page link (its row lights up).
     for (kind, name) in [(BlockType::Code, "11b-code-hover"), (BlockType::Subpage, "11c-subpage-hover")] {
@@ -137,7 +110,7 @@ fn all_blocks() {
         };
         h.hover_at(rect.left_center() + egui::vec2(50.0, 0.0));
         h.run_steps(4);
-        shot(&mut h, name);
+        shot_hovering(&mut h, name);
     }
 
     // Select a word: the formatting toolbar.
@@ -148,7 +121,7 @@ fn all_blocks() {
     }
     h.remove_cursor();
     h.run_steps(6);
-    shot(&mut h, "12-toolbar");
+    shot_hovering(&mut h, "12-toolbar");
 
     // ⌘K on the selection, type an address, Enter: the word becomes a link.
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::K);
@@ -158,7 +131,7 @@ fn all_blocks() {
         h.event(egui::Event::Text(c.to_string()));
         h.step();
     }
-    shot(&mut h, "12b-link-field");
+    shot_hovering(&mut h, "12b-link-field");
     h.key_press(egui::Key::Enter);
     h.run_steps(4);
     {
@@ -177,7 +150,7 @@ fn all_blocks() {
     }
     h.step();
     h.run_steps(3);
-    shot(&mut h, "12c-turn-into");
+    shot_hovering(&mut h, "12c-turn-into");
     {
         use egui_kittest::kittest::Queryable;
         h.get_by_label_contains("Heading 2").click();
@@ -221,7 +194,7 @@ fn all_blocks() {
     }
 
     // Block selection of a few blocks: drag a box from the empty margin across them.
-    h.ctx.memory_mut(|m| m.stop_text_input());
+    h.ctx.memory_mut(egui::Memory::stop_text_input);
     h.run_steps(2);
     let (want, from, to) = {
         let ed = h.state().state.editor.as_ref().unwrap();
@@ -234,7 +207,7 @@ fn all_blocks() {
         h.hover_at(from + (to - from) * (k as f32 / 8.0));
         h.step();
     }
-    shot(&mut h, "13-block-selection");
+    shot_hovering(&mut h, "13-block-selection");
     h.drop_at(to);
     h.run_steps(3);
     assert_eq!(h.state().state.editor.as_ref().unwrap().selected, want, "the box selects the blocks it touches");
@@ -253,7 +226,7 @@ fn all_blocks() {
     }
     h.run_steps(4);
     assert!(h.state().state.editor.as_ref().unwrap().picker.is_some(), "the [[ picker opens");
-    shot(&mut h, "14-link-picker");
+    shot_hovering(&mut h, "14-link-picker");
     h.key_press(egui::Key::Enter);
     h.run_steps(6);
     let linked = h.state().state.editor.as_ref().unwrap().linked_pages();
@@ -265,7 +238,7 @@ fn all_blocks() {
         h.get_by_label("Table of contents").hover();
     }
     h.run_steps(3);
-    shot(&mut h, "16-table-of-contents");
+    shot_hovering(&mut h, "16-table-of-contents");
     let heading3 = h.state().state.editor.as_ref().unwrap().rows.iter().find(|r| r.block.text.as_str() == "Heading three").unwrap().block.id.clone();
     {
         use egui_kittest::kittest::Queryable;
@@ -285,6 +258,6 @@ fn all_blocks() {
         st.apply_theme();
     }
     h.run_steps(4);
-    shot(&mut h, "15-all-blocks-dark");
+    shot_hovering(&mut h, "15-all-blocks-dark");
     h.state_mut().state.shutdown();
 }

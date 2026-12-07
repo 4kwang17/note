@@ -3,8 +3,7 @@
 //! window, and saves screenshots: `cargo test -p note-app --test health_screens --
 //! --nocapture`. Set `NOTES_SCREENS` to choose where the PNGs go.
 
-use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use chrono::{Days, Local, NaiveDate, NaiveTime};
 use egui::accesskit::Role;
@@ -19,32 +18,12 @@ use note_core::api::{
     AuthResponse, CreateInvite, Food, FoodInput, FoodUnit, HealthData, HealthEntry, HealthInput, HealthKind, Id, Intensity, Invite, Me, MealData, MealItem, MealType, Nutrients, Role as WsRole,
     SignupRequest, SleepData, Workspace, WorkoutData,
 };
-use note_core::calendar::local_instant;
+use note_core::dates::local_instant;
 use note_core::health::item_from_food;
 
-fn screens_dir() -> PathBuf {
-    std::env::var("NOTES_SCREENS").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("screens"))
-}
+mod common;
 
-fn shot(h: &mut Harness<'_, NotesApp>, name: &str) {
-    let dir = screens_dir();
-    std::fs::create_dir_all(&dir).unwrap();
-    h.run_steps(3);
-    let img = h.render().expect("render");
-    let path = dir.join(format!("{name}.png"));
-    img.save(&path).unwrap();
-    println!("screenshot: {}", path.display());
-}
-
-fn wait(h: &mut Harness<'_, NotesApp>, what: &str, cond: impl Fn(&State) -> bool) {
-    let start = Instant::now();
-    while !cond(&h.state().state) {
-        h.step();
-        std::thread::sleep(Duration::from_millis(15));
-        assert!(start.elapsed() < Duration::from_secs(30), "timed out waiting for {what}");
-    }
-    h.run_steps(4);
-}
+use common::{shot_hovering, wait};
 
 /// Lets in-flight requests land (e.g. the refetches after a burst of saves).
 fn settle(h: &mut Harness<'_, NotesApp>) {
@@ -235,7 +214,6 @@ fn health_walkthrough() {
     // SAFETY: the only test in this binary; nothing else reads the environment concurrently.
     unsafe {
         std::env::set_var("NOTES_HOME", home.path());
-        std::env::set_var("NOTES_FILES_HOME", home.path().join("Home"));
     }
     let mut h = Harness::builder().with_size([1280.0, 820.0]).with_theme(egui::Theme::Light).build_eframe(|cc| NotesApp::new(cc));
     let today = Local::now().date_naive();
@@ -274,7 +252,7 @@ fn health_walkthrough() {
         assert!(entries.iter().all(|e| e.date >= today - Days::new(59)), "the first fetch covers 60 days");
         assert_eq!(st.ui.health.foods().len(), 11);
     }
-    shot(&mut h, "h01-overview");
+    shot_hovering(&mut h, "h01-overview");
 
     // Another member's new entry and food arrive live.
     let swim: HealthEntry = {
@@ -293,17 +271,17 @@ fn health_walkthrough() {
     let chart = h.get_by_role_and_label(Role::Unknown, "Sleep per night").rect();
     h.hover_at(egui::pos2(chart.right() - 12.0, chart.bottom() - 30.0));
     h.run_steps(3);
-    shot(&mut h, "h02-chart-hover");
+    shot_hovering(&mut h, "h02-chart-hover");
     h.hover_at(egui::pos2(5.0, 5.0));
 
     // 30 days.
     click(&mut h, "30 days");
-    shot(&mut h, "h03-overview-30-days");
+    shot_hovering(&mut h, "h03-overview-30-days");
     click(&mut h, "7 days");
 
     // The Log menu.
     click(&mut h, "Log");
-    shot(&mut h, "h04-log-menu");
+    shot_hovering(&mut h, "h04-log-menu");
     click(&mut h, "Log sleep");
     assert!(h.state().state.ui.health.dialog_open());
     click(&mut h, "Cancel");
@@ -311,11 +289,11 @@ fn health_walkthrough() {
     // One member only, and that member's meals with day totals.
     h.get_by_label("Member: Everyone").click();
     h.run_steps(3);
-    shot(&mut h, "h05-member-menu");
+    shot_hovering(&mut h, "h05-member-menu");
     click(&mut h, "Mina");
-    shot(&mut h, "h06-overview-one-member");
+    shot_hovering(&mut h, "h06-overview-one-member");
     click(&mut h, "Diet");
-    shot(&mut h, "h07-diet-one-member");
+    shot_hovering(&mut h, "h07-diet-one-member");
     h.get_by_label("Member: Mina").click();
     h.run_steps(3);
     click(&mut h, "Everyone");
@@ -323,11 +301,11 @@ fn health_walkthrough() {
     // The tabs.
     click(&mut h, "Sleep");
     assert_eq!(h.state().state.ui.health.tab(), Tab::Sleep);
-    shot(&mut h, "h08-sleep");
+    shot_hovering(&mut h, "h08-sleep");
     click(&mut h, "Diet");
-    shot(&mut h, "h09-diet");
+    shot_hovering(&mut h, "h09-diet");
     click(&mut h, "Workouts");
-    shot(&mut h, "h10-workouts");
+    shot_hovering(&mut h, "h10-workouts");
 
     // Log a run for today: the streak toast follows.
     click(&mut h, "Log workout");
@@ -336,7 +314,7 @@ fn health_walkthrough() {
     fill(&mut h, "Duration", "26:40");
     fill(&mut h, "Distance (km)", "5.2");
     fill(&mut h, "Calories", "360");
-    shot(&mut h, "h11-log-workout");
+    shot_hovering(&mut h, "h11-log-workout");
     click(&mut h, "Log");
     wait(&mut h, "the workout to save", |st| !st.ui.health.dialog_open());
     wait(&mut h, "the streak toast", |st| st.toasts.iter().any(|t| t.text.contains("streak")));
@@ -352,7 +330,7 @@ fn health_walkthrough() {
         let toast = st.toasts.iter().find(|t| t.text.contains("streak")).map(|t| t.text.clone()).unwrap_or_default();
         assert_eq!(toast, "🔥 6-day streak — nice!");
     }
-    shot(&mut h, "h12-streak-toast");
+    shot_hovering(&mut h, "h12-streak-toast");
     h.state_mut().state.toasts.clear();
 
     // A sleep with a mistake, then fixed (the problem goes once the field changes), logged
@@ -362,14 +340,14 @@ fn health_walkthrough() {
     fill(&mut h, "Wake time", "7");
     click(&mut h, "Log");
     assert!(h.query_by_label("Enter the wake time as HH:MM").is_some());
-    shot(&mut h, "h13-log-sleep-error");
+    shot_hovering(&mut h, "h13-log-sleep-error");
     fill(&mut h, "Wake time", "06:45");
     assert!(h.query_by_label("Enter the wake time as HH:MM").is_none(), "editing clears the problem");
     fill(&mut h, "Bedtime", "23:20");
     let gap = today - Days::new(9);
     fill(&mut h, "Woke up on", &gap.format("%Y-%m-%d").to_string());
     click(&mut h, "Good");
-    shot(&mut h, "h14-log-sleep");
+    shot_hovering(&mut h, "h14-log-sleep");
     click(&mut h, "Log");
     wait(&mut h, "the sleep to save", |st| !st.ui.health.dialog_open());
     {
@@ -386,13 +364,13 @@ fn health_walkthrough() {
     wait(&mut h, "the earlier entries", |st| st.ui.health.is_loaded());
     settle(&mut h);
     assert!(h.query_by_label("Showing the last 120 days.").is_some());
-    shot(&mut h, "h15-show-earlier");
+    shot_hovering(&mut h, "h15-show-earlier");
 
     // A meal of foods: search, add, a new food, live totals.
     click(&mut h, "Diet");
     click(&mut h, "Log meal");
     type_text(&mut h, "가슴살");
-    shot(&mut h, "h16-meal-search");
+    shot_hovering(&mut h, "h16-meal-search");
     click(&mut h, "마일드 가슴살");
     type_text(&mut h, "신라면");
     click(&mut h, "신라면 건면");
@@ -403,10 +381,10 @@ fn health_walkthrough() {
     fill(&mut h, "Protein (g)", "9");
     fill(&mut h, "Carbs (g)", "3.6");
     fill(&mut h, "Fat (g)", "5");
-    shot(&mut h, "h17-new-food");
+    shot_hovering(&mut h, "h17-new-food");
     click(&mut h, "Save food");
     wait(&mut h, "the new food", |st| st.ui.health.foods().iter().any(|f| f.name == "Greek yogurt"));
-    shot(&mut h, "h18-meal-foods");
+    shot_hovering(&mut h, "h18-meal-foods");
     click(&mut h, "Lunch");
     click(&mut h, "Log");
     wait(&mut h, "the meal to save", |st| !st.ui.health.dialog_open());
@@ -428,7 +406,7 @@ fn health_walkthrough() {
         assert_eq!(meal.calories, Some(595), "totals come from the foods (110.4 + 339.5 + 145.5)");
         assert_eq!(meal.meal, MealType::Lunch);
     }
-    shot(&mut h, "h19-diet-after-log");
+    shot_hovering(&mut h, "h19-diet-after-log");
 
     // Edit one's own entry.
     let entry = {
@@ -438,14 +416,14 @@ fn health_walkthrough() {
     };
     health::open_edit(&mut h.state_mut().state, &entry);
     h.run_steps(4);
-    shot(&mut h, "h20-edit-meal");
+    shot_hovering(&mut h, "h20-edit-meal");
     click(&mut h, "Cancel");
 
     // The food database: browse, edit, and delete after confirming.
     click(&mut h, "Foods");
-    shot(&mut h, "h21-foods");
+    shot_hovering(&mut h, "h21-foods");
     click(&mut h, "마일드 가슴살");
-    shot(&mut h, "h22-edit-food");
+    shot_hovering(&mut h, "h22-edit-food");
     click(&mut h, "Cancel");
     click(&mut h, "Greek yogurt");
     fill(&mut h, "Serving size (g)", "170");
@@ -457,7 +435,7 @@ fn health_walkthrough() {
     h.hover_at(row.center());
     h.run_steps(3);
     click(&mut h, "Delete Silken tofu");
-    shot(&mut h, "h23-delete-food");
+    shot_hovering(&mut h, "h23-delete-food");
     click(&mut h, "Delete");
     wait(&mut h, "the deleted food", |st| !st.ui.health.foods().iter().any(|f| f.name == "Silken tofu"));
     h.key_press(egui::Key::Escape);
@@ -472,11 +450,11 @@ fn health_walkthrough() {
     let row = h.get_all_by_label(snack).next().expect("a snack row").rect();
     h.hover_at(row.center());
     h.run_steps(3);
-    shot(&mut h, "h24-row-hover");
+    shot_hovering(&mut h, "h24-row-hover");
     click(&mut h, "Delete");
     wait(&mut h, "the delete", |st| st.toasts.iter().any(|t| t.text == "Entry deleted" && t.action.is_some()));
     assert_eq!(h.state().state.ui.health.entries().len(), before - 1);
-    shot(&mut h, "h25-undo-toast");
+    shot_hovering(&mut h, "h25-undo-toast");
     click(&mut h, "Undo");
     wait(&mut h, "the undo", |st| st.ui.health.entries().len() == before);
     assert!(h.state().state.ui.health.entries().iter().any(|e| e.date == today - Days::new(1) && matches!(&e.data, HealthData::Meal(m) if m.description == "Banana")));
@@ -486,16 +464,16 @@ fn health_walkthrough() {
     // Dark.
     set_theme(&mut h, true);
     set_tab(&mut h, Tab::Overview);
-    shot(&mut h, "h26-dark-overview");
+    shot_hovering(&mut h, "h26-dark-overview");
     set_tab(&mut h, Tab::Diet);
-    shot(&mut h, "h27-dark-diet");
+    shot_hovering(&mut h, "h27-dark-diet");
     click(&mut h, "Log meal");
     type_text(&mut h, "순두부");
     click(&mut h, "순두부");
-    shot(&mut h, "h28-dark-meal");
+    shot_hovering(&mut h, "h28-dark-meal");
     click(&mut h, "Cancel");
     click(&mut h, "Foods");
-    shot(&mut h, "h29-dark-foods");
+    shot_hovering(&mut h, "h29-dark-foods");
     h.key_press(egui::Key::Escape);
     h.run_steps(3);
     set_theme(&mut h, false);
@@ -503,16 +481,16 @@ fn health_walkthrough() {
     // A narrow window.
     h.set_size(egui::vec2(800.0, 700.0));
     set_tab(&mut h, Tab::Overview);
-    shot(&mut h, "h30-narrow-overview");
+    shot_hovering(&mut h, "h30-narrow-overview");
     set_tab(&mut h, Tab::Workouts);
-    shot(&mut h, "h31-narrow-workouts");
+    shot_hovering(&mut h, "h31-narrow-workouts");
     click(&mut h, "Log workout");
     click(&mut h, "Walk");
-    shot(&mut h, "h32-narrow-log-workout");
+    shot_hovering(&mut h, "h32-narrow-log-workout");
     click(&mut h, "Cancel");
     h.state_mut().state.prefs.sidebar_open = false;
     set_tab(&mut h, Tab::Overview);
-    shot(&mut h, "h33-narrow-no-sidebar");
+    shot_hovering(&mut h, "h33-narrow-no-sidebar");
     h.state_mut().state.prefs.sidebar_open = true;
     h.set_size(egui::vec2(1280.0, 820.0));
 
@@ -529,10 +507,10 @@ fn health_walkthrough() {
     wait(&mut h, "the viewer's health log", |st| st.ui.health.is_loaded());
     settle(&mut h);
     assert!(h.query_by_role_and_label(Role::Button, "Log").is_none(), "viewers can't log");
-    shot(&mut h, "h34-viewer");
+    shot_hovering(&mut h, "h34-viewer");
     click(&mut h, "Foods");
     assert!(h.query_by_role_and_label(Role::Button, "New food").is_none(), "viewers only browse foods");
-    shot(&mut h, "h35-viewer-foods");
+    shot_hovering(&mut h, "h35-viewer-foods");
     h.key_press(egui::Key::Escape);
     h.run_steps(3);
 
@@ -544,9 +522,9 @@ fn health_walkthrough() {
     wait(&mut h, "the empty health log", |st| st.ui.health.is_loaded());
     settle(&mut h);
     assert!(h.state().state.ui.health.entries().is_empty());
-    shot(&mut h, "h36-empty-overview");
+    shot_hovering(&mut h, "h36-empty-overview");
     set_tab(&mut h, Tab::Workouts);
-    shot(&mut h, "h37-empty-workouts");
+    shot_hovering(&mut h, "h37-empty-workouts");
 
     h.state_mut().state.shutdown();
 }

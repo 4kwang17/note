@@ -41,7 +41,7 @@ fn relink_pages(text: &note_core::rich::RichText, pages: &[Id]) -> note_core::ri
     note_core::rich::RichText::from_segments(text.segments().map(|s| {
         let mut m = s.marks.clone();
         if let Some(i) = m.page.as_deref().and_then(|p| p.strip_prefix(PAGE_REF)).and_then(|i| i.parse::<usize>().ok()) {
-            m.page = pages.get(i).map(|id| id.to_string());
+            m.page = pages.get(i).map(std::string::ToString::to_string);
         }
         (s.text.to_owned(), m)
     }))
@@ -57,7 +57,7 @@ pub(crate) fn resolve_block(b: &NewBlock, pages: &[Id], assets: &HashMap<String,
         }
     }
     if let Some(i) = out.props.page.strip_prefix(PAGE_REF).and_then(|i| i.parse::<usize>().ok()) {
-        out.props.page = pages.get(i).map(|id| id.to_string()).unwrap_or_default();
+        out.props.page = pages.get(i).map(std::string::ToString::to_string).unwrap_or_default();
     }
     out.text = relink_pages(&b.text, pages);
     out.rows = b.rows.iter().map(|r| r.iter().map(|c| relink_pages(c, pages)).collect()).collect();
@@ -144,7 +144,7 @@ async fn import(State(st): State<AppState>, user: AuthUser, Path(workspace): Pat
     })
     .await??;
     if plan.is_empty() {
-        return Err(AppError::bad_request("Nothing to import: no notes, tables or calendar events were found"));
+        return Err(AppError::bad_request("Nothing to import: no notes or tables were found"));
     }
     let mut warnings = plan.warnings.clone();
     let page_ids: Vec<Id> = plan.pages.iter().map(|_| Id::new_v4()).collect();
@@ -221,14 +221,12 @@ async fn import(State(st): State<AppState>, user: AuthUser, Path(workspace): Pat
     }
 
     let wanted_health = member.as_ref().map_or(0, |m| plan.health.iter().filter(|r| &r.member == m).count());
-    let wanted_events = plan.events.len();
 
     // Everything in one transaction.
     let n_pages = plan.pages.len();
     let n_files = stored.len();
     let ids = page_ids.clone();
     let uid = user.id;
-    let skip_events = options.skip_events;
     let saved = st
         .db
         .write(move |tx| {
@@ -257,14 +255,13 @@ async fn import(State(st): State<AppState>, user: AuthUser, Path(workspace): Pat
                 tx.execute("UPDATE pages SET content_text = ? WHERE id = ?", params![text, id_str(ids[i])])?;
                 search::index_body(tx, ids[i], text)?;
             }
-            restore_daily_notes(tx, &plan, &ids, workspace, uid, parent.is_none())?;
             for (id, page, rel, name, mime, size) in &stored {
                 tx.execute(
                     "INSERT INTO assets (id, workspace_id, page_id, path, file_name, mime, size, uploaded_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     params![id_str(*id), id_str(workspace), id_str(*page), rel, name, mime, *size as i64, id_str(uid), db::now_ts()],
                 )?;
             }
-            let id_set: HashSet<String> = ids.iter().map(|id| id.to_string()).collect();
+            let id_set: HashSet<String> = ids.iter().map(std::string::ToString::to_string).collect();
             for (i, (_, _, links)) in bodies.iter().enumerate() {
                 for target in links {
                     if id_set.contains(target) && *target != ids[i].to_string() {
@@ -272,15 +269,13 @@ async fn import(State(st): State<AppState>, user: AuthUser, Path(workspace): Pat
                     }
                 }
             }
-            let events = if skip_events { 0 } else { insert_events(tx, &plan, &ids, workspace, uid)? };
-            let health = match &member {
-                Some(m) => insert_health(tx, &plan, m, workspace, uid)?,
-                None => 0,
-            };
-            Ok((events, health))
+            match &member {
+                Some(m) => insert_health(tx, &plan, m, workspace, uid),
+                None => Ok(0),
+            }
         })
         .await;
-    let (n_events, n_health) = match saved {
+    let n_health = match saved {
         Ok(counts) => counts,
         Err(e) => {
             remove_files(&st, written).await;
@@ -297,9 +292,6 @@ async fn import(State(st): State<AppState>, user: AuthUser, Path(workspace): Pat
         notify_pages(&st, workspace).await;
     }
     if let Ok(users) = st.db.run(move |c| member_ids(c, workspace)).await {
-        if n_events > 0 {
-            st.hub.notify(users.clone(), Topic::Calendar { workspace });
-        }
         if n_health > 0 {
             st.hub.notify(users.clone(), Topic::Health { workspace });
         }
@@ -307,87 +299,11 @@ async fn import(State(st): State<AppState>, user: AuthUser, Path(workspace): Pat
             st.hub.notify(users, Topic::Links { workspace });
         }
     }
-    if wanted_events > n_events && !skip_events {
-        let same = wanted_events - n_events;
-        warnings.push(format!("{same} calendar {} already in the calendar", if same == 1 { "event was" } else { "events were" }));
-    }
     if wanted_health > n_health {
         let same = wanted_health - n_health;
         warnings.push(format!("{same} health {} already logged", if same == 1 { "entry was" } else { "entries were" }));
     }
-    Ok(Json(ImportResult { pages: n_pages, files: n_files, events: n_events, health: n_health, first: tops.first().copied(), warnings }))
-}
-
-/// An export's "Daily notes" page and daily notes become the caller's again, unless the
-/// caller already has daily notes here (or the import goes inside a page): then they stay
-/// ordinary pages.
-fn restore_daily_notes(tx: &Transaction, plan: &ImportPlan, ids: &[Id], workspace: Id, user: Id, at_top: bool) -> ApiResult<()> {
-    let Some(root) = plan.pages.iter().position(|p| p.daily_root) else { return Ok(()) };
-    let has_root: i64 = tx.query_row(
-        "SELECT count(*) FROM pages WHERE workspace_id = ? AND created_by = ? AND daily_root = 1 AND deleted_at IS NULL",
-        params![id_str(workspace), id_str(user)],
-        |r| r.get(0),
-    )?;
-    if !at_top || has_root > 0 {
-        return Ok(());
-    }
-    tx.execute("UPDATE pages SET daily_root = 1 WHERE id = ?", [id_str(ids[root])])?;
-    for (i, page) in plan.pages.iter().enumerate() {
-        if let Some(date) = page.daily_date
-            && page.parent == Some(root)
-        {
-            let taken: i64 = tx.query_row(
-                "SELECT count(*) FROM pages WHERE workspace_id = ? AND created_by = ? AND daily_date = ? AND deleted_at IS NULL",
-                params![id_str(workspace), id_str(user), date_str(date)],
-                |r| r.get(0),
-            )?;
-            if taken == 0 {
-                tx.execute("UPDATE pages SET daily_date = ? WHERE id = ?", params![date_str(date), id_str(ids[i])])?;
-            }
-        }
-    }
-    Ok(())
-}
-
-/// The plan's events, but none the calendar already has (same title and time). Returns
-/// how many were added.
-fn insert_events(tx: &Transaction, plan: &ImportPlan, ids: &[Id], workspace: Id, user: Id) -> ApiResult<usize> {
-    let mut added = 0;
-    let now = db::now_ts();
-    for e in &plan.events {
-        let Ok(input) = note_core::calendar::validate_event(&e.input) else { continue };
-        let (starts, ends) = (input.starts_at.map(db::ts), input.ends_at.map(db::ts));
-        let (start_date, end_date) = (input.start_date.map(date_str), input.end_date.map(date_str));
-        let exists: i64 = tx.query_row(
-            "SELECT count(*) FROM calendar_events WHERE workspace_id = ? AND title = ? AND all_day = ? AND starts_at IS ? AND ends_at IS ? AND start_date IS ? AND end_date IS ?",
-            params![id_str(workspace), input.title, input.all_day as i64, starts, ends, start_date, end_date],
-            |r| r.get(0),
-        )?;
-        if exists > 0 {
-            continue;
-        }
-        tx.execute(
-            "INSERT INTO calendar_events (id, workspace_id, title, all_day, starts_at, ends_at, start_date, end_date, page_id, color, created_by, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            params![
-                id_str(Id::new_v4()),
-                id_str(workspace),
-                input.title,
-                input.all_day as i64,
-                starts,
-                ends,
-                start_date,
-                end_date,
-                e.page.and_then(|p| ids.get(p)).map(|id| id_str(*id)),
-                input.color.as_str(),
-                id_str(user),
-                now,
-                now
-            ],
-        )?;
-        added += 1;
-    }
-    Ok(added)
+    Ok(Json(ImportResult { pages: n_pages, files: n_files, health: n_health, first: tops.first().copied(), warnings }))
 }
 
 /// The member's health rows as the caller's entries, but none already logged. Returns how

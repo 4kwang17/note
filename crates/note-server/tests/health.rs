@@ -1,72 +1,22 @@
-//! Calendar events, daily notes (per person), health logs (own entries, owner deletes,
-//! meals made of foods), workout days, the food database, and their live notices.
+//! Health logs (own entries, owner deletes, meals made of foods), workout days, the food
+//! database, and their live notices.
 
 mod common;
 
 use chrono::{DateTime, NaiveDate, Utc};
 use common::*;
 use note_core::api::{
-    CalendarEvent, DailyNote, EventColor, EventInput, Food, FoodInput, FoodUnit, HealthData, HealthEntry, HealthInput, Id, Intensity,
-    MealData, MealType, Nutrients, OpenDailyNote, Role, ShareRole, SleepData, Topic, WorkoutData,
+    Food, FoodInput, FoodUnit, HealthData, HealthEntry, HealthInput, Id, Intensity, MealData, MealType, Nutrients, Role, SleepData, Topic, WorkoutData,
 };
-
-fn date(s: &str) -> NaiveDate {
-    s.parse().unwrap()
-}
 
 fn instant(s: &str) -> DateTime<Utc> {
     s.parse().unwrap()
 }
 
-fn timed(title: &str, start: &str, end: &str) -> EventInput {
-    EventInput {
-        title: title.into(),
-        all_day: false,
-        starts_at: Some(instant(start)),
-        ends_at: Some(instant(end)),
-        start_date: None,
-        end_date: None,
-        page_id: None,
-        color: EventColor::Default,
-    }
+fn date(s: &str) -> NaiveDate {
+    s.parse().unwrap()
 }
 
-fn all_day(title: &str, start: &str, end: &str) -> EventInput {
-    EventInput {
-        title: title.into(),
-        all_day: true,
-        starts_at: None,
-        ends_at: None,
-        start_date: Some(date(start)),
-        end_date: Some(date(end)),
-        page_id: None,
-        color: EventColor::Blue,
-    }
-}
-
-async fn create_event(user: &User, ws: Id, input: &EventInput) -> ApiResult<CalendarEvent> {
-    user.api.post(&format!("/api/workspaces/{ws}/events"), input).await
-}
-
-async fn update_event(user: &User, id: Id, input: &EventInput) -> ApiResult<CalendarEvent> {
-    user.api.patch(&format!("/api/events/{id}"), input).await
-}
-
-async fn delete_event(user: &User, id: Id) -> ApiResult<()> {
-    user.api.delete(&format!("/api/events/{id}")).await
-}
-
-/// Events of the month view of October 2026 (UTC).
-async fn october(user: &User, ws: Id) -> ApiResult<Vec<CalendarEvent>> {
-    let range = [("first_day", "2026-09-28"), ("last_day", "2026-11-08"), ("from", "2026-09-28T00:00:00Z"), ("to", "2026-11-09T00:00:00Z")];
-    user.api.get_query(&format!("/api/workspaces/{ws}/events"), &range).await
-}
-
-async fn daily_note(user: &User, ws: Id, day: &str) -> ApiResult<DailyNote> {
-    user.api.post(&format!("/api/workspaces/{ws}/daily-notes"), &OpenDailyNote { date: date(day) }).await
-}
-
-/// Owner, two workspace editors, a workspace viewer and an outsider.
 async fn team(server: &Server) -> (User, User, User, User, User) {
     let owner = server.signup_named("owner@example.com", "Owner").await;
     let editor = server.signup_named("editor@example.com", "Editor One").await;
@@ -77,258 +27,6 @@ async fn team(server: &Server) -> (User, User, User, User, User) {
     server.add_member(&owner, owner.ws, &editor2, Role::Editor).await;
     server.add_member(&owner, owner.ws, &viewer, Role::Viewer).await;
     (owner, editor, editor2, viewer, outsider)
-}
-
-// ---------------------------------------------------------------------------
-// Calendar
-// ---------------------------------------------------------------------------
-
-#[tokio::test(flavor = "multi_thread")]
-async fn editors_manage_events_and_only_members_list_them() {
-    let server = Server::start().await;
-    let (owner, editor, _, viewer, outsider) = team(&server).await;
-    let ws = owner.ws;
-
-    let standup = create_event(&editor, ws, &timed("  Standup ", "2026-10-09T09:00:00Z", "2026-10-09T09:15:00Z")).await.unwrap();
-    assert_eq!((standup.title.as_str(), standup.all_day, standup.created_by, standup.workspace_id), ("Standup", false, Some(editor.id()), ws));
-    assert_eq!(standup.starts_at, Some(instant("2026-10-09T09:00:00Z")));
-    let offsite = create_event(&owner, ws, &all_day("Offsite", "2026-10-31", "2026-11-02")).await.unwrap();
-    assert_eq!((offsite.start_date, offsite.end_date, offsite.color), (Some(date("2026-10-31")), Some(date("2026-11-02")), EventColor::Blue));
-    create_event(&owner, ws, &all_day("Later", "2026-12-01", "2026-12-01")).await.unwrap();
-    create_event(&owner, ws, &all_day("Earlier", "2026-09-01", "2026-09-27")).await.unwrap();
-    // Range edges: a timed event ending as the range starts is in, one starting as it ends is out.
-    create_event(&owner, ws, &timed("Ends at the start", "2026-09-27T23:00:00Z", "2026-09-28T00:00:00Z")).await.unwrap();
-    create_event(&owner, ws, &timed("Starts at the end", "2026-11-09T00:00:00Z", "2026-11-09T01:00:00Z")).await.unwrap();
-    create_event(&owner, ws, &all_day("Spans the start", "2026-09-20", "2026-09-28")).await.unwrap();
-
-    let titles: Vec<String> = october(&viewer, ws).await.unwrap().into_iter().map(|e| e.title).collect();
-    assert_eq!(titles, vec!["Spans the start", "Ends at the start", "Standup", "Offsite"]);
-
-    // Editors change any event; colours and times are kept as given.
-    let mut moved = timed("Standup (moved)", "2026-10-10T09:00:00Z", "2026-10-10T09:15:00Z");
-    moved.color = EventColor::Green;
-    let updated = update_event(&owner, standup.id, &moved).await.unwrap();
-    assert_eq!((updated.title.as_str(), updated.color, updated.created_by), ("Standup (moved)", EventColor::Green, Some(editor.id())));
-    // Timed ↔ all-day.
-    let updated = update_event(&editor, standup.id, &all_day("Standup day", "2026-10-10", "2026-10-10")).await.unwrap();
-    assert_eq!((updated.all_day, updated.starts_at, updated.start_date), (true, None, Some(date("2026-10-10"))));
-
-    delete_event(&editor, offsite.id).await.unwrap();
-    let titles: Vec<String> = october(&owner, ws).await.unwrap().into_iter().map(|e| e.title).collect();
-    assert_eq!(titles, vec!["Spans the start", "Ends at the start", "Standup day"]);
-    expect_status(delete_event(&editor, offsite.id).await, StatusCode::NOT_FOUND);
-    expect_status(update_event(&editor, offsite.id, &moved).await, StatusCode::NOT_FOUND);
-
-    // Viewers can't change events, and outsiders can't see them.
-    let nope = all_day("Nope", "2026-10-15", "2026-10-15");
-    expect_status(create_event(&viewer, ws, &nope).await, StatusCode::FORBIDDEN);
-    expect_status(update_event(&viewer, standup.id, &nope).await, StatusCode::FORBIDDEN);
-    expect_status(delete_event(&viewer, standup.id).await, StatusCode::FORBIDDEN);
-    expect_status(october(&outsider, ws).await, StatusCode::NOT_FOUND);
-    expect_status(create_event(&outsider, ws, &nope).await, StatusCode::NOT_FOUND);
-    expect_status(update_event(&outsider, standup.id, &nope).await, StatusCode::NOT_FOUND);
-    expect_status(delete_event(&outsider, standup.id).await, StatusCode::NOT_FOUND);
-    let titles: Vec<String> = october(&viewer, ws).await.unwrap().into_iter().map(|e| e.title).collect();
-    assert_eq!(titles, vec!["Spans the start", "Ends at the start", "Standup day"]);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn events_are_checked() {
-    let server = Server::start().await;
-    let (owner, _, _, _, outsider) = team(&server).await;
-    let ws = owner.ws;
-    let bad_request = StatusCode::BAD_REQUEST;
-
-    expect_status(create_event(&owner, ws, &timed("Backwards", "2026-10-09T10:00:00Z", "2026-10-09T09:00:00Z")).await, bad_request);
-    expect_status(create_event(&owner, ws, &all_day("Backwards", "2026-10-09", "2026-10-08")).await, bad_request);
-    let mut mixed = all_day("Mixed", "2026-10-09", "2026-10-09");
-    mixed.starts_at = Some(instant("2026-10-09T10:00:00Z"));
-    expect_status(create_event(&owner, ws, &mixed).await, bad_request);
-    let mut mixed = timed("Mixed", "2026-10-09T09:00:00Z", "2026-10-09T10:00:00Z");
-    mixed.start_date = Some(date("2026-10-09"));
-    expect_status(create_event(&owner, ws, &mixed).await, bad_request);
-    let mut missing = all_day("Missing", "2026-10-09", "2026-10-09");
-    missing.end_date = None;
-    expect_status(create_event(&owner, ws, &missing).await, bad_request);
-    let mut missing = timed("Missing", "2026-10-09T09:00:00Z", "2026-10-09T10:00:00Z");
-    missing.ends_at = None;
-    expect_status(create_event(&owner, ws, &missing).await, bad_request);
-    for title in ["", "   ", &"x".repeat(201)] {
-        expect_status(create_event(&owner, ws, &all_day(title, "2026-10-09", "2026-10-09")).await, bad_request);
-    }
-    // A zero-length timed event is fine; so is a 200-character title.
-    create_event(&owner, ws, &timed("Instant", "2026-10-09T09:00:00Z", "2026-10-09T09:00:00Z")).await.unwrap();
-    create_event(&owner, ws, &all_day(&"x".repeat(200), "2026-10-09", "2026-10-09")).await.unwrap();
-
-    // A linked page must be in the workspace.
-    let foreign = outsider.page("Theirs").await;
-    let mut linked = all_day("Linked", "2026-10-09", "2026-10-09");
-    linked.page_id = Some(foreign);
-    expect_status(create_event(&owner, ws, &linked).await, bad_request);
-    linked.page_id = Some(Id::new_v4());
-    expect_status(create_event(&owner, ws, &linked).await, bad_request);
-    let ours = owner.page("Ours").await;
-    linked.page_id = Some(ours);
-    let event = create_event(&owner, ws, &linked).await.unwrap();
-    assert_eq!(event.page_id, Some(ours));
-    linked.page_id = Some(foreign);
-    expect_status(update_event(&owner, event.id, &linked).await, bad_request);
-    // Deleting the page forever unlinks it.
-    owner.trash(ours).await.unwrap();
-    owner.delete_forever(ours).await.unwrap();
-    let events = october(&owner, ws).await.unwrap();
-    assert_eq!(events.iter().find(|e| e.id == event.id).unwrap().page_id, None);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn calendar_and_health_changes_are_announced_to_the_members() {
-    let server = Server::start().await;
-    let (owner, editor, _, viewer, outsider) = team(&server).await;
-    let ws = owner.ws;
-    let mut viewer_live = server.live(&viewer).await;
-    let mut outsider_live = server.live(&outsider).await;
-    let topic = Topic::Calendar { workspace: ws };
-
-    let event = create_event(&editor, ws, &all_day("Live", "2026-10-09", "2026-10-09")).await.unwrap();
-    viewer_live.invalidated(topic.clone()).await;
-    update_event(&owner, event.id, &all_day("Live 2", "2026-10-10", "2026-10-10")).await.unwrap();
-    viewer_live.invalidated(topic.clone()).await;
-    delete_event(&owner, event.id).await.unwrap();
-    viewer_live.invalidated(topic.clone()).await;
-    outsider_live.not_invalidated(topic).await;
-
-    let topic = Topic::Health { workspace: ws };
-    let entry = log(&editor, ws, &meal_entry("2026-10-09", "Soup", None)).await.unwrap();
-    viewer_live.invalidated(topic.clone()).await;
-    update_entry(&editor, entry.id, &meal_entry("2026-10-09", "Stew", None)).await.unwrap();
-    viewer_live.invalidated(topic.clone()).await;
-    delete_entry(&owner, entry.id).await.unwrap();
-    viewer_live.invalidated(topic.clone()).await;
-    outsider_live.not_invalidated(topic).await;
-}
-
-// ---------------------------------------------------------------------------
-// Daily notes
-// ---------------------------------------------------------------------------
-
-#[tokio::test(flavor = "multi_thread")]
-async fn daily_notes_are_one_per_person_and_date() {
-    let server = Server::start().await;
-    let (owner, editor, _, viewer, outsider) = team(&server).await;
-    let ws = owner.ws;
-
-    // Concurrent opens of the same day make one note.
-    let opens = futures_util::future::join_all((0..5).map(|_| daily_note(&owner, ws, "2026-10-09"))).await;
-    let notes: Vec<DailyNote> = opens.into_iter().map(|r| r.unwrap()).collect();
-    assert!(notes.iter().all(|n| n.page_id == notes[0].page_id), "{:?}", notes.iter().map(|n| n.page_id).collect::<Vec<_>>());
-    assert_eq!(notes.iter().filter(|n| n.created).count(), 1);
-    let oct9 = notes[0].page_id;
-    let oct10 = daily_note(&owner, ws, "2026-10-10").await.unwrap();
-    assert!(oct10.created);
-
-    // Both under one "Daily notes" page at the top level, newest first.
-    let tree = owner.tree(ws).await;
-    let roots: Vec<_> = tree.pages.iter().filter(|p| p.daily_root).collect();
-    assert_eq!(roots.len(), 1);
-    let root = roots[0];
-    assert_eq!((root.title.as_str(), root.icon.as_deref(), root.parent_id), ("Daily notes", Some("📅"), None));
-    let mut kids: Vec<_> = tree.pages.iter().filter(|p| p.parent_id == Some(root.id)).collect();
-    kids.sort_by(|a, b| a.position.cmp(&b.position));
-    assert_eq!(kids.iter().map(|p| (p.id, p.title.as_str())).collect::<Vec<_>>(), vec![(oct10.page_id, "2026-10-10"), (oct9, "2026-10-09")]);
-    assert_eq!(kids[1].daily_date, Some(date("2026-10-09")));
-    // The root's body lists its notes in the same order.
-    assert_eq!(server.body(&owner, root.id).await.subpages(), vec![oct10.page_id, oct9]);
-    // Asking again finds the same note.
-    let again = daily_note(&owner, ws, "2026-10-09").await.unwrap();
-    assert_eq!((again.page_id, again.created), (oct9, false));
-
-    // Daily notes are per person: the editor gets their own note and root for that date.
-    let theirs = daily_note(&editor, ws, "2026-10-09").await.unwrap();
-    assert!(theirs.created);
-    assert_ne!(theirs.page_id, oct9);
-    let detail = editor.detail(theirs.page_id).await.unwrap();
-    assert_ne!(detail.page.parent_id, Some(root.id));
-    assert_eq!(detail.ancestors.len(), 1);
-    assert_eq!(owner.access(theirs.page_id).await, None);
-    assert_eq!(editor.access(oct9).await, None);
-    assert_eq!(daily_note(&owner, ws, "2026-10-09").await.unwrap().page_id, oct9);
-    // And per workspace.
-    let other_ws = owner.workspace("Other").await;
-    assert_ne!(daily_note(&owner, other_ws, "2026-10-09").await.unwrap().page_id, oct9);
-
-    // Viewers and outsiders get none. Sharing the owner's note with the viewer gives access to
-    // that page, but it isn't the viewer's note for the day.
-    expect_status(daily_note(&viewer, ws, "2026-10-09").await, StatusCode::NOT_FOUND);
-    owner.share(oct9, viewer.email(), ShareRole::Viewer).await;
-    expect_status(daily_note(&viewer, ws, "2026-10-09").await, StatusCode::NOT_FOUND);
-    expect_status(daily_note(&viewer, ws, "2030-01-01").await, StatusCode::NOT_FOUND);
-    expect_status(daily_note(&outsider, ws, "2026-10-09").await, StatusCode::NOT_FOUND);
-    assert_eq!(viewer.access(oct9).await, Some(note_core::api::Access::View));
-    // Dates must be real.
-    let bad = owner.api.post::<DailyNote>(&format!("/api/workspaces/{ws}/daily-notes"), &serde_json::json!({ "date": "2026-02-30" })).await;
-    assert!(bad.unwrap_err().0.is_client_error());
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn trashed_daily_notes_are_replaced_and_come_back_without_a_clashing_date() {
-    let server = Server::start().await;
-    let owner = server.signup("owner@example.com").await;
-    let ws = owner.ws;
-    let first = daily_note(&owner, ws, "2026-11-01").await.unwrap().page_id;
-    owner.trash(first).await.unwrap();
-
-    let second = daily_note(&owner, ws, "2026-11-01").await.unwrap();
-    assert!(second.created);
-    assert_ne!(second.page_id, first);
-
-    let restored = owner.restore(first).await.unwrap();
-    assert_eq!((restored.deleted_at, restored.daily_date), (None, None));
-    assert_eq!(owner.detail(second.page_id).await.unwrap().page.daily_date, Some(date("2026-11-01")));
-    assert_eq!(daily_note(&owner, ws, "2026-11-01").await.unwrap().page_id, second.page_id);
-
-    // Without a clash, a restored note keeps its date.
-    let third = daily_note(&owner, ws, "2026-11-02").await.unwrap().page_id;
-    owner.trash(third).await.unwrap();
-    assert_eq!(owner.restore(third).await.unwrap().daily_date, Some(date("2026-11-02")));
-    let found = daily_note(&owner, ws, "2026-11-02").await.unwrap();
-    assert_eq!((found.page_id, found.created), (third, false));
-
-    // A trashed "Daily notes" page is replaced too (in a workspace of its own here).
-    let ws = owner.workspace("Second").await;
-    let old_note = daily_note(&owner, ws, "2026-12-24").await.unwrap().page_id;
-    let old_root = owner.detail(old_note).await.unwrap().page.parent_id.unwrap();
-    owner.trash(old_root).await.unwrap();
-
-    let note = daily_note(&owner, ws, "2026-12-25").await.unwrap().page_id;
-    let new_root = owner.detail(note).await.unwrap().page.parent_id.unwrap();
-    assert_ne!(new_root, old_root);
-    // The old date is free again too.
-    let again = daily_note(&owner, ws, "2026-12-24").await.unwrap();
-    assert!(again.created);
-
-    // Restoring the old root keeps it as an ordinary page (and its clashing note too).
-    let restored = owner.restore(old_root).await.unwrap();
-    assert!(!restored.daily_root);
-    assert_eq!(owner.detail(old_note).await.unwrap().page.daily_date, None);
-    let roots: Vec<Id> = owner.tree(ws).await.pages.iter().filter(|p| p.daily_root && p.is_live()).map(|p| p.id).collect();
-    assert_eq!(roots, vec![new_root]);
-    assert_eq!(daily_note(&owner, ws, "2026-12-24").await.unwrap().page_id, again.page_id);
-
-    // An editor of a shared "Daily notes" page may restore a note, and it loses its date.
-    let invitee = server.signup("invitee@example.com").await;
-    let note = daily_note(&owner, owner.ws, "2030-05-05").await.unwrap().page_id;
-    let root = owner.detail(note).await.unwrap().page.parent_id.unwrap();
-    owner.share(root, invitee.email(), ShareRole::Editor).await;
-    owner.trash(note).await.unwrap();
-    let replacement = daily_note(&owner, owner.ws, "2030-05-05").await.unwrap();
-    assert!(replacement.created);
-    let restored = invitee.restore(note).await.unwrap();
-    assert_eq!((restored.deleted_at, restored.daily_date, restored.parent_id), (None, None, Some(root)));
-    // The note is still the owner's, whose lookup still finds the replacement.
-    assert_eq!(restored.created_by, Some(owner.id()));
-    assert_eq!(daily_note(&owner, owner.ws, "2030-05-05").await.unwrap().page_id, replacement.page_id);
-    // The invitee can't make daily notes in the owner's workspace.
-    expect_status(daily_note(&invitee, owner.ws, "2030-05-05").await, StatusCode::NOT_FOUND);
 }
 
 // ---------------------------------------------------------------------------
@@ -631,3 +329,19 @@ async fn members_read_the_foods_editors_change_them_and_meals_keep_their_totals(
     assert!(matches!(&updated.data, HealthData::Meal(m) if m.calories == Some(600)));
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn health_changes_are_announced_to_the_members() {
+    let server = Server::start().await;
+    let (owner, editor, _, viewer, outsider) = team(&server).await;
+    let ws = owner.ws;
+    let mut viewer_live = server.live(&viewer).await;
+    let mut outsider_live = server.live(&outsider).await;
+    let topic = Topic::Health { workspace: ws };
+    let entry = log(&editor, ws, &meal_entry("2026-10-09", "Soup", None)).await.unwrap();
+    viewer_live.invalidated(topic.clone()).await;
+    update_entry(&editor, entry.id, &meal_entry("2026-10-09", "Stew", None)).await.unwrap();
+    viewer_live.invalidated(topic.clone()).await;
+    delete_entry(&owner, entry.id).await.unwrap();
+    viewer_live.invalidated(topic.clone()).await;
+    outsider_live.not_invalidated(topic).await;
+}

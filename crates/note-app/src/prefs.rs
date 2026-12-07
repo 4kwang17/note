@@ -34,13 +34,6 @@ pub enum ServerChoice {
     },
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum CalendarMode {
-    #[default]
-    Month,
-    Week,
-}
-
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Prefs {
@@ -61,13 +54,6 @@ pub struct Prefs {
     pub expanded: HashSet<Id>,
     /// Collapsed sidebar sections by name.
     pub collapsed_sections: HashSet<String>,
-    /// The sidebar's Utility (Calendar, Graph, Health, Gallery) is open: closed until opened.
-    pub utility_open: bool,
-    /// Open folders in the sidebar's Files.
-    pub files_expanded: HashSet<PathBuf>,
-    /// Files shows hidden files (names starting with a dot).
-    pub files_hidden: bool,
-    pub calendar_mode: CalendarMode,
     /// Let other devices on the network use the built-in server.
     pub local_network: bool,
     pub local_port: u16,
@@ -96,10 +82,6 @@ impl Default for Prefs {
             sidebar_icons: false,
             expanded: HashSet::new(),
             collapsed_sections: HashSet::new(),
-            utility_open: false,
-            files_expanded: HashSet::new(),
-            files_hidden: false,
-            calendar_mode: CalendarMode::Month,
             local_network: false,
             local_port: 7878,
             zoom: 1.0,

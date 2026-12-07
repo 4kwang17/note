@@ -515,7 +515,7 @@ mod tests {
             (Method::POST, "/api/auth/login".into()),
             (Method::POST, "/api/auth/signup".into()),
             (Method::GET, "/api/vault/page".into()),
-            (Method::GET, format!("/api/workspaces/{page}/events")),
+            (Method::GET, format!("/api/workspaces/{page}/health")),
             (Method::GET, format!("/api/workspaces/{page}/search")),
             (Method::GET, "/api/pages/not-an-id".into()),
         ] {

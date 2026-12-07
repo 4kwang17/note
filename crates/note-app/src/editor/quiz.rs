@@ -117,7 +117,7 @@ const LETTERS: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 
 /// The card for a question; `number` counts quiz blocks on the page. Returns whether the
 /// pencil (edit the question's text) was clicked.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "the question (id, question, source, number), its state, what's read aloud, and how it's drawn (width, editable, palette)")]
 pub fn show(ui: &mut Ui, id: &str, question: &Question, source: &str, number: usize, state: &mut QuizState, reading: Option<Range<usize>>, width: f32, editable: bool, p: &Palette) -> bool {
     if state.source != source || (state.choice_order.len() != question.choices.len()) {
         state.start(question, id, source);
@@ -216,13 +216,13 @@ fn answer_ui(ui: &mut Ui, id: &str, q: &Question, state: &mut QuizState, width: 
             let multi = q.kind == Kind::Multi;
             for (k, &c) in state.choice_order.clone().iter().enumerate() {
                 let chosen = state.chosen.contains(&c);
-                let mark = done.then(|| (q.choices[c].correct, chosen));
+                let mark = Mark::new(chosen, done.then_some(q.choices[c].correct));
                 let selection = state.selection(c + 1);
                 let letter_read = state.reading.as_ref().is_some_and(|r| {
                     let start = state.speech_parts[c + 1].start;
                     r.start < start && r.end > start.saturating_sub(3)
                 });
-                if option_row(ui, (id, "choice", c), LETTERS.chars().nth(k), &q.choices[c].text, chosen, multi, mark, width, p, selection, letter_read, &mut state.reading_rects) && !done {
+                if option_row(ui, (id, "choice", c), LETTERS.chars().nth(k), &q.choices[c].text, mark, multi, width, p, selection, letter_read, &mut state.reading_rects) && !done {
                     if multi {
                         if chosen {
                             state.chosen.retain(|x| *x != c);
@@ -237,9 +237,8 @@ fn answer_ui(ui: &mut Ui, id: &str, q: &Question, state: &mut QuizState, width: 
         }
         Kind::Tf => {
             for (k, value) in [true, false].into_iter().enumerate() {
-                let chosen = state.truth == Some(value);
-                let mark = done.then(|| (q.truth == Some(value), chosen));
-                if option_row(ui, (id, "truth", k), None, if value { "True" } else { "False" }, chosen, false, mark, width, p, None, false, &mut state.reading_rects) && !done {
+                let mark = Mark::new(state.truth == Some(value), done.then_some(q.truth == Some(value)));
+                if option_row(ui, (id, "truth", k), None, if value { "True" } else { "False" }, mark, false, width, p, None, false, &mut state.reading_rects) && !done {
                     state.truth = Some(value);
                 }
             }
@@ -318,14 +317,46 @@ fn answer_ui(ui: &mut Ui, id: &str, q: &Question, state: &mut QuizState, width: 
 
 /// A choice as a bordered row: radio or box, letter, text. `mark`, once checked: (this
 /// option is right, it was chosen). Returns whether it was clicked.
-#[allow(clippy::too_many_arguments)]
-fn option_row(ui: &mut Ui, key: impl std::hash::Hash + std::fmt::Debug, letter: Option<char>, text: &str, chosen: bool, multi: bool, mark: Option<(bool, bool)>, width: f32, p: &Palette, selection: Option<Range<usize>>, letter_read: bool, rects: &mut Vec<Rect>) -> bool {
+/// A choice as shown: open to pick before the answer is checked, then marked.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Mark {
+    Open,
+    Picked,
+    /// Correct and picked.
+    Right,
+    /// Correct, not picked.
+    Missed,
+    /// Picked, not correct.
+    Wrong,
+    /// Neither picked nor correct.
+    Other,
+}
+
+impl Mark {
+    fn new(chosen: bool, correct: Option<bool>) -> Mark {
+        match (correct, chosen) {
+            (None, false) => Mark::Open,
+            (None, true) => Mark::Picked,
+            (Some(true), true) => Mark::Right,
+            (Some(true), false) => Mark::Missed,
+            (Some(false), true) => Mark::Wrong,
+            (Some(false), false) => Mark::Other,
+        }
+    }
+
+    fn chosen(self) -> bool {
+        matches!(self, Mark::Picked | Mark::Right | Mark::Wrong)
+    }
+}
+
+#[expect(clippy::too_many_arguments, reason = "a choice's look (key, letter, text, mark, kind, width, palette) and its reading aloud (selection, letter read, rects)")]
+fn option_row(ui: &mut Ui, key: impl std::hash::Hash + std::fmt::Debug, letter: Option<char>, text: &str, mark: Mark, multi: bool, width: f32, p: &Palette, selection: Option<Range<usize>>, letter_read: bool, rects: &mut Vec<Rect>) -> bool {
+    let chosen = mark.chosen();
     let (stroke, fill) = match mark {
-        Some((true, _)) => (good(p), Some(good(p))),
-        Some((false, true)) => (bad(p), Some(bad(p))),
-        Some((false, false)) => (p.border, None),
-        None if chosen => (p.accent, Some(p.accent)),
-        None => (p.border, None),
+        Mark::Right | Mark::Missed => (good(p), Some(good(p))),
+        Mark::Wrong => (bad(p), Some(bad(p))),
+        Mark::Picked => (p.accent, Some(p.accent)),
+        Mark::Open | Mark::Other => (p.border, None),
     };
     let base = p.card;
     let bg = fill.map_or(base, |c| base.lerp_to_gamma(c, if p.dark { 0.16 } else { 0.07 }));
@@ -335,7 +366,11 @@ fn option_row(ui: &mut Ui, key: impl std::hash::Hash + std::fmt::Debug, letter: 
         ui.horizontal_top(|ui| {
             let (r, _) = ui.allocate_exact_size(vec2(18.0, 20.0), Sense::hover());
             let c = r.center();
-            let on = if mark.is_some() { fill.unwrap_or(p.faint) } else if chosen { p.accent } else { p.muted };
+            let on = match mark {
+                Mark::Open => p.muted,
+                Mark::Picked => p.accent,
+                _ => fill.unwrap_or(p.faint),
+            };
             if multi {
                 let b = Rect::from_center_size(c, vec2(15.0, 15.0));
                 if chosen {
@@ -361,8 +396,8 @@ fn option_row(ui: &mut Ui, key: impl std::hash::Hash + std::fmt::Debug, letter: 
     ui.painter().set(bg_shape, egui::Shape::rect_filled(rect, CornerRadius::same(8), bg));
     ui.painter().rect_stroke(rect, CornerRadius::same(8), Stroke::new(1.0, stroke), egui::StrokeKind::Inside);
     let click = ui.interact(rect, EguiId::unique(key), Sense::click());
-    if mark.is_none() {
-        if click.hovered() && !chosen {
+    if matches!(mark, Mark::Open | Mark::Picked) {
+        if click.hovered() && mark == Mark::Open {
             ui.painter().rect_filled(rect, CornerRadius::same(8), p.hover);
         }
         click.clone().on_hover_cursor(egui::CursorIcon::PointingHand);

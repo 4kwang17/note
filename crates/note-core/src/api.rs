@@ -277,10 +277,6 @@ pub struct Page {
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     pub deleted_at: Option<DateTime<Utc>>,
-    /// Set on daily notes.
-    pub daily_date: Option<NaiveDate>,
-    /// The "Daily notes" container page.
-    pub daily_root: bool,
     /// The caller's access.
     pub access: Access,
 }
@@ -509,7 +505,7 @@ pub enum ExportScope {
     Page,
     /// A page and its sub-pages (`.zip`).
     Tree,
-    /// A whole workspace with its calendar and health logs (`.zip`).
+    /// A whole workspace with its health logs (`.zip`).
     Workspace,
 }
 
@@ -527,9 +523,6 @@ pub struct ImportOptions {
     /// none; `None` picks the member named like the caller, or the only one.
     #[serde(default)]
     pub health_member: Option<String>,
-    /// Leave calendar events out.
-    #[serde(default)]
-    pub skip_events: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -537,111 +530,12 @@ pub struct ImportResult {
     pub pages: usize,
     pub files: usize,
     #[serde(default)]
-    pub events: usize,
-    #[serde(default)]
     pub health: usize,
     /// The first imported top-level page.
     pub first: Option<Id>,
     /// What was left out, in words.
     #[serde(default)]
     pub warnings: Vec<String>,
-}
-
-// ---------------------------------------------------------------------------
-// Calendar
-// ---------------------------------------------------------------------------
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum EventColor {
-    #[default]
-    Default,
-    Blue,
-    Violet,
-    Green,
-    Rose,
-    Orange,
-}
-
-impl EventColor {
-    pub const ALL: [EventColor; 6] = [EventColor::Default, EventColor::Blue, EventColor::Violet, EventColor::Green, EventColor::Rose, EventColor::Orange];
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            EventColor::Default => "default",
-            EventColor::Blue => "blue",
-            EventColor::Violet => "violet",
-            EventColor::Green => "green",
-            EventColor::Rose => "rose",
-            EventColor::Orange => "orange",
-        }
-    }
-
-    pub fn parse(s: &str) -> Option<EventColor> {
-        EventColor::ALL.into_iter().find(|c| c.as_str() == s)
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            EventColor::Default => "Gray",
-            EventColor::Blue => "Blue",
-            EventColor::Violet => "Violet",
-            EventColor::Green => "Green",
-            EventColor::Rose => "Rose",
-            EventColor::Orange => "Orange",
-        }
-    }
-}
-
-/// A calendar event: timed (instants, shown in local time) or all-day (plain dates,
-/// inclusive range).
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-pub struct CalendarEvent {
-    pub id: Id,
-    pub workspace_id: Id,
-    pub title: String,
-    pub all_day: bool,
-    pub starts_at: Option<DateTime<Utc>>,
-    pub ends_at: Option<DateTime<Utc>>,
-    pub start_date: Option<NaiveDate>,
-    pub end_date: Option<NaiveDate>,
-    pub page_id: Option<Id>,
-    pub color: EventColor,
-    pub created_by: Option<Id>,
-}
-
-/// An event as entered in the dialog.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-pub struct EventInput {
-    pub title: String,
-    pub all_day: bool,
-    pub starts_at: Option<DateTime<Utc>>,
-    pub ends_at: Option<DateTime<Utc>>,
-    pub start_date: Option<NaiveDate>,
-    pub end_date: Option<NaiveDate>,
-    pub page_id: Option<Id>,
-    pub color: EventColor,
-}
-
-/// Visible range of the calendar: local day keys plus the matching instants (the app
-/// knows its time zone; the server does not).
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-pub struct EventRange {
-    pub first_day: NaiveDate,
-    pub last_day: NaiveDate,
-    pub from: DateTime<Utc>,
-    pub to: DateTime<Utc>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct OpenDailyNote {
-    pub date: NaiveDate,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct DailyNote {
-    pub page_id: Id,
-    pub created: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -917,7 +811,6 @@ pub enum Topic {
     Favorites,
     Members { workspace: Id },
     Invites { workspace: Id },
-    Calendar { workspace: Id },
     Health { workspace: Id },
     Foods { workspace: Id },
     Links { workspace: Id },

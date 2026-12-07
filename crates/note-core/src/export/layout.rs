@@ -106,7 +106,7 @@ pub(super) fn plan(
     let mut root_taken: HashSet<String> = [ASSETS_DIR]
         .iter()
         .chain(reserved)
-        .map(|name| name.to_string())
+        .map(std::string::ToString::to_string)
         .collect();
     for id in root_ids {
         let Some(&root) = by_id.get(id) else { continue };

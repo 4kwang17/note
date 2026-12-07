@@ -7,18 +7,12 @@ use std::time::{Duration, Instant};
 
 use egui_kittest::Harness;
 use note_app::NotesApp;
-use note_app::app::{Route, State};
+use note_app::app::Route;
 use note_app::instance;
 
-fn wait(h: &mut Harness<'_, NotesApp>, what: &str, cond: impl Fn(&State) -> bool) {
-    let start = Instant::now();
-    while !cond(&h.state().state) {
-        h.step();
-        std::thread::sleep(Duration::from_millis(10));
-        assert!(start.elapsed() < Duration::from_secs(30), "timed out waiting for {what}");
-    }
-    h.run_steps(3);
-}
+mod common;
+
+use common::wait;
 
 /// Hands `path` over from another thread (as another Notes would), stepping the window meanwhile.
 fn hand_over(h: &mut Harness<'_, NotesApp>, path: Option<std::path::PathBuf>) -> bool {
@@ -39,7 +33,6 @@ fn a_second_notes_hands_its_file_to_the_first() {
     // SAFETY: the only test in this binary.
     unsafe {
         std::env::set_var("NOTES_HOME", home.path());
-        std::env::set_var("NOTES_FILES_HOME", home.path().join("Home"));
     }
     let notes = docs.path().join("notes.txt");
     std::fs::write(&notes, "from the file manager\n").unwrap();

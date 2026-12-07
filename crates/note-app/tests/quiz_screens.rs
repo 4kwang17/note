@@ -2,42 +2,17 @@
 //! checked, wrong then right. Saves screenshots:
 //! `cargo test -p note-app --test quiz_screens -- --nocapture` (`NOTES_SCREENS` picks the folder).
 
-use std::path::PathBuf;
-use std::time::{Duration, Instant};
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use note_app::NotesApp;
-use note_app::app::State;
 use note_app::editor::CursorReq;
 use note_core::doc::{BlockProps, BlockType, NewBlock, Placement, ROOT, TextTarget};
 use note_core::rich::{Marks, RichText};
 
-fn screens_dir() -> PathBuf {
-    std::env::var("NOTES_SCREENS").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("quiz-screens"))
-}
+mod common;
 
-fn shot(h: &mut Harness<'_, NotesApp>, name: &str) {
-    let dir = screens_dir();
-    std::fs::create_dir_all(&dir).unwrap();
-    h.state_mut().state.toasts.clear();
-    h.remove_cursor();
-    h.run_steps(3);
-    let img = h.render().expect("render");
-    let path = dir.join(format!("{name}.png"));
-    img.save(&path).unwrap();
-    println!("screenshot: {}", path.display());
-}
-
-fn wait(h: &mut Harness<'_, NotesApp>, what: &str, cond: impl Fn(&State) -> bool) {
-    let start = Instant::now();
-    while !cond(&h.state().state) {
-        h.step();
-        std::thread::sleep(Duration::from_millis(15));
-        assert!(start.elapsed() < Duration::from_secs(30), "timed out waiting for {what}");
-    }
-    h.run_steps(4);
-}
+use common::{shot, wait};
 
 fn quiz(text: &str) -> NewBlock {
     NewBlock::new(BlockType::Quiz).with_text(RichText::plain(text))
@@ -58,7 +33,6 @@ fn quizzes_and_boxes() {
     // SAFETY: the only test in this binary.
     unsafe {
         std::env::set_var("NOTES_HOME", home.path());
-        std::env::set_var("NOTES_FILES_HOME", home.path().join("Home"));
     }
     let mut h = Harness::builder().with_size([1200.0, 1400.0]).with_theme(egui::Theme::Light).build_eframe(|cc| NotesApp::new(cc));
     h.state_mut().state.open_vault(docs.path().join("Study")).expect("vault");

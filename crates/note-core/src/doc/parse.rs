@@ -292,7 +292,7 @@ impl Builder {
     /// `==highlight==`), `<s>`/`<del>` and `<br>`. Returns whether `tag` was one.
     fn inline_tag(&mut self, tag: &str) -> bool {
         let t = tag.trim().to_ascii_lowercase();
-        let name: String = t.trim_start_matches(['<', '/']).chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
+        let name: String = t.trim_start_matches(['<', '/']).chars().take_while(char::is_ascii_alphanumeric).collect();
         let frame = match name.as_str() {
             "u" | "ins" => MarkFrame::Underline,
             "mark" => MarkFrame::Highlight("yellow".into()),

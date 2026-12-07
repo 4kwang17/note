@@ -4,7 +4,6 @@
 //! (`NOTES_SCREENS` picks the folder).
 
 use std::io::{BufRead, BufReader, Write};
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -21,6 +20,10 @@ use note_core::doc::{BlockProps, BlockType, NewBlock, Placement, ROOT, TextTarge
 use note_core::rich::RichText;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+
+mod common;
+
+use common::{shot, wait};
 
 /// What the stand-in was asked, request by request.
 type Seen = Arc<Mutex<Vec<Value>>>;
@@ -73,31 +76,6 @@ fn stand_in(ready: Arc<AtomicBool>, missing_qwen: Arc<AtomicBool>, hold_qwen: Ar
         }
     });
     (Engine::new(Box::new(to_program), Box::new(BufReader::new(from_program)), None), seen)
-}
-
-fn screens_dir() -> PathBuf {
-    std::env::var("NOTES_SCREENS").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("voice-screens"))
-}
-
-fn shot(h: &mut Harness<'_, NotesApp>, name: &str) {
-    let dir = screens_dir();
-    std::fs::create_dir_all(&dir).unwrap();
-    h.state_mut().state.toasts.clear();
-    h.remove_cursor();
-    h.run_steps(3);
-    let img = h.render().expect("render");
-    let path = dir.join(format!("{name}.png"));
-    img.save(&path).unwrap();
-    println!("screenshot: {}", path.display());
-}
-
-fn wait(h: &mut Harness<'_, NotesApp>, what: &str, cond: impl Fn(&State) -> bool) {
-    let start = Instant::now();
-    while !cond(&h.state().state) {
-        h.step();
-        std::thread::sleep(Duration::from_millis(15));
-        assert!(start.elapsed() < Duration::from_secs(30), "timed out waiting for {what}");
-    }
 }
 
 fn reading_text(st: &State) -> Option<String> {
@@ -158,7 +136,6 @@ fn reading_aloud_and_dictation() {
     // SAFETY: the only test in this binary, before the app starts.
     unsafe {
         std::env::set_var("NOTES_HOME", home.path());
-        std::env::set_var("NOTES_FILES_HOME", home.path().join("Home"));
     }
     let mut h = Harness::builder().with_size([1200.0, 760.0]).with_theme(egui::Theme::Light).build_eframe(|cc| NotesApp::new(cc));
     h.state_mut().state.open_vault(docs.path().join("Study")).expect("vault");

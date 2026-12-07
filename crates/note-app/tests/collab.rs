@@ -1,47 +1,19 @@
 //! Two app instances editing one page live: sharing, typing on both sides, convergence and
 //! each other's cursor. `cargo test -p note-app --test collab -- --nocapture`
 
-use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use egui_kittest::Harness;
 use note_app::NotesApp;
 use note_app::app::State;
 use note_app::editor::CursorReq;
 use note_app::prefs::ServerChoice;
-use note_core::api::{AuthResponse, Me, ShareList, SharePage, ShareRole, SignupRequest};
+use note_core::api::{ShareList, SharePage, ShareRole};
 use note_core::doc::TextTarget;
 
-fn shot(h: &mut Harness<'_, NotesApp>, name: &str) {
-    let dir = std::env::var("NOTES_SCREENS").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("screens"));
-    std::fs::create_dir_all(&dir).unwrap();
-    h.run_steps(2);
-    let path = dir.join(format!("{name}.png"));
-    h.render().expect("render").save(&path).unwrap();
-    println!("screenshot: {}", path.display());
-}
+mod common;
 
-/// Steps both apps until `cond` holds for the given one.
-fn wait_both(a: &mut Harness<'_, NotesApp>, b: &mut Harness<'_, NotesApp>, what: &str, cond: impl Fn(&State, &State) -> bool) {
-    let start = Instant::now();
-    while !cond(&a.state().state, &b.state().state) {
-        a.step();
-        b.step();
-        std::thread::sleep(Duration::from_millis(10));
-        assert!(start.elapsed() < Duration::from_secs(30), "timed out waiting for {what}");
-    }
-    a.run_steps(3);
-    b.run_steps(3);
-}
-
-fn sign_up(st: &mut State, email: &str, name: &str) {
-    let api = st.net.api.clone();
-    let req = SignupRequest { email: email.into(), password: "correct horse".into(), name: name.into() };
-    let auth: AuthResponse = st.net.rt.block_on(api.post("/api/auth/signup", &req)).expect("signup");
-    api.set_token(Some(auth.token));
-    let me: Me = st.net.rt.block_on(api.get("/api/me")).expect("me");
-    st.signed_in(me);
-}
+use common::{shot_hovering, sign_up, wait_both};
 
 fn type_text(h: &mut Harness<'_, NotesApp>, other: &mut Harness<'_, NotesApp>, text: &str) {
     for c in text.chars() {
@@ -61,7 +33,6 @@ fn two_people_one_page() {
     // SAFETY: the only test in this binary.
     unsafe {
         std::env::set_var("NOTES_HOME", home.path());
-        std::env::set_var("NOTES_FILES_HOME", home.path().join("Home"));
     }
     let build = || Harness::builder().with_size([1100.0, 700.0]).with_theme(egui::Theme::Light).build_eframe(|cc| NotesApp::new(cc));
     let mut a = build();
@@ -115,8 +86,8 @@ fn two_people_one_page() {
 
     // Kim sees Lee's cursor (and Lee's avatar in the header).
     wait_both(&mut a, &mut b, "Lee's presence at Kim", |a, _| a.editor.as_ref().is_some_and(|e| e.remotes.values().any(|r| r.presence.name == "Lee" && r.presence.cursor.is_some())));
-    shot(&mut a, "20-collab-kim");
-    shot(&mut b, "21-collab-lee");
+    shot_hovering(&mut a, "20-collab-kim");
+    shot_hovering(&mut b, "21-collab-lee");
 
     // A viewer can read but not type.
     {

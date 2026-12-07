@@ -20,3 +20,6 @@ thiserror.workspace = true
 uuid.workspace = true
 yrs.workspace = true
 zip = { version = "9.0", default-features = false, features = ["deflate"] }
+
+[lints]
+workspace = true

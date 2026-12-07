@@ -267,7 +267,21 @@ pub fn move_lines(text: &mut String, primary: usize, secondary: usize, down: boo
     let touched = touched_lines(text, primary, secondary);
     let (first_ls, last_le) = (touched[0].0, touched[touched.len() - 1].1);
     let total_chars = text.chars().count();
-    if !down {
+    if down {
+        if last_le >= total_chars {
+            return (primary, secondary);
+        }
+        // The line directly below starts at `last_le + 1` (after the `\n`).
+        let below_start_b = byte_of_char(text, last_le + 1);
+        let below_end_b = text[below_start_b..].find('\n').map_or(text.len(), |i| below_start_b + i);
+        let below_len_c = text[below_start_b..below_end_b].chars().count();
+        let block_start_b = byte_of_char(text, first_ls);
+        let block_end_b = byte_of_char(text, last_le);
+        let swapped = format!("{}\n{}", &text[below_start_b..below_end_b], &text[block_start_b..block_end_b]);
+        text.replace_range(block_start_b..below_end_b, &swapped);
+        let delta = below_len_c + 1;
+        (primary + delta, secondary + delta)
+    } else {
         if first_ls == 0 {
             return (primary, secondary);
         }
@@ -282,20 +296,6 @@ pub fn move_lines(text: &mut String, primary: usize, secondary: usize, down: boo
         text.replace_range(above_start_b..block_end_b, &swapped);
         let delta = above_len_c + 1;
         (primary - delta, secondary - delta)
-    } else {
-        if last_le >= total_chars {
-            return (primary, secondary);
-        }
-        // The line directly below starts at `last_le + 1` (after the `\n`).
-        let below_start_b = byte_of_char(text, last_le + 1);
-        let below_end_b = text[below_start_b..].find('\n').map_or(text.len(), |i| below_start_b + i);
-        let below_len_c = text[below_start_b..below_end_b].chars().count();
-        let block_start_b = byte_of_char(text, first_ls);
-        let block_end_b = byte_of_char(text, last_le);
-        let swapped = format!("{}\n{}", &text[below_start_b..below_end_b], &text[block_start_b..block_end_b]);
-        text.replace_range(block_start_b..below_end_b, &swapped);
-        let delta = below_len_c + 1;
-        (primary + delta, secondary + delta)
     }
 }
 

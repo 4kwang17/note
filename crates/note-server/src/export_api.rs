@@ -148,7 +148,6 @@ async fn export(State(st): State<AppState>, user: AuthUser, Query(q): Query<Expo
     let vault = st.config.vault.is_some();
     let output = tokio::task::spawn_blocking(move || -> ApiResult<ExportOutput> {
         let extras = if scope == ExportScope::Workspace {
-            let events = crate::calendar::all_events(&conn, workspace)?;
             let entries = crate::health::all_entries(&conn, workspace)?;
             let mut stmt = conn.prepare("SELECT u.id, u.name, u.email FROM workspace_members m JOIN users u ON u.id = m.user_id WHERE m.workspace_id = ?")?;
             let names: HashMap<Id, String> = stmt
@@ -158,7 +157,7 @@ async fn export(State(st): State<AppState>, user: AuthUser, Query(q): Query<Expo
                 })?
                 .collect::<Result<_, _>>()?;
             drop(stmt);
-            Some(ExportExtras { events, health: Some((entries, names)) })
+            Some(ExportExtras { health: Some((entries, names)) })
         } else {
             None
         };

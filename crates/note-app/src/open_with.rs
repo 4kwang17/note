@@ -1,8 +1,8 @@
 //! Opening files in the computer's own apps: a page's attached file (as a working copy under
 //! `<NOTES_HOME>/open/`, sent back to the page each time it's saved there) and files from the
-//! file browser (`ui/files.rs`). Programs, scripts and shortcuts are never opened
-//! (`reader::is_runnable`). Also where the parts of the Notes folder are: the first vault, the
-//! voice server, the study site.
+//! reader (`ui/files.rs`). Programs, scripts and shortcuts are never opened
+//! (`reader::is_runnable`). Also where the parts of the Notes folder are: the first vault and
+//! the voice server.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -61,20 +61,6 @@ pub fn voice_dir() -> PathBuf {
         return PathBuf::from(dir);
     }
     notes_dir().join("voice")
-}
-
-/// Where the study site is kept (its lessons in `content/`, slide pictures in `slides/`):
-/// `study/` in the Notes folder. `NOTES_STUDY_SITE` names another folder.
-pub fn study_dir() -> PathBuf {
-    if let Some(dir) = std::env::var_os("NOTES_STUDY_SITE") {
-        return PathBuf::from(dir);
-    }
-    notes_dir().join("study")
-}
-
-/// The study site the import finds by itself: [`study_dir`], when its lessons are there.
-pub fn study_site_dir() -> Option<PathBuf> {
-    Some(study_dir()).filter(|d| crate::ui::import::is_study_site(d))
 }
 
 /// The Notes folder of this Notes (see [`notes_folder`]).
