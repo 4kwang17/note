@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use base64::Engine as _;
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use uuid::Uuid;
 
@@ -505,7 +505,7 @@ pub enum ExportScope {
     Page,
     /// A page and its sub-pages (`.zip`).
     Tree,
-    /// A whole workspace with its health logs (`.zip`).
+    /// A whole workspace (`.zip`).
     Workspace,
 }
 
@@ -516,284 +516,17 @@ pub struct ImportOptions {
     /// Put the pages inside this page instead of at the top of the workspace.
     #[serde(default)]
     pub parent: Option<Id>,
-    /// The importer's IANA time zone, for times written without one.
-    #[serde(default)]
-    pub time_zone: Option<String>,
-    /// Whose health logs (the "Member" of an export) are the caller's: `Some("")` imports
-    /// none; `None` picks the member named like the caller, or the only one.
-    #[serde(default)]
-    pub health_member: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ImportResult {
     pub pages: usize,
     pub files: usize,
-    #[serde(default)]
-    pub health: usize,
     /// The first imported top-level page.
     pub first: Option<Id>,
     /// What was left out, in words.
     #[serde(default)]
     pub warnings: Vec<String>,
-}
-
-// ---------------------------------------------------------------------------
-// Health
-// ---------------------------------------------------------------------------
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum HealthKind {
-    Sleep,
-    Meal,
-    Workout,
-}
-
-impl HealthKind {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            HealthKind::Sleep => "sleep",
-            HealthKind::Meal => "meal",
-            HealthKind::Workout => "workout",
-        }
-    }
-
-    pub fn parse(s: &str) -> Option<HealthKind> {
-        match s {
-            "sleep" => Some(HealthKind::Sleep),
-            "meal" => Some(HealthKind::Meal),
-            "workout" => Some(HealthKind::Workout),
-            _ => None,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum MealType {
-    Breakfast,
-    Lunch,
-    Dinner,
-    Snack,
-}
-
-impl MealType {
-    pub const ALL: [MealType; 4] = [MealType::Breakfast, MealType::Lunch, MealType::Dinner, MealType::Snack];
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            MealType::Breakfast => "breakfast",
-            MealType::Lunch => "lunch",
-            MealType::Dinner => "dinner",
-            MealType::Snack => "snack",
-        }
-    }
-
-    pub fn parse(s: &str) -> Option<MealType> {
-        MealType::ALL.into_iter().find(|m| m.as_str() == s)
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            MealType::Breakfast => "Breakfast",
-            MealType::Lunch => "Lunch",
-            MealType::Dinner => "Dinner",
-            MealType::Snack => "Snack",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Intensity {
-    Low,
-    Medium,
-    High,
-}
-
-impl Intensity {
-    pub const ALL: [Intensity; 3] = [Intensity::Low, Intensity::Medium, Intensity::High];
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Intensity::Low => "low",
-            Intensity::Medium => "medium",
-            Intensity::High => "high",
-        }
-    }
-
-    pub fn parse(s: &str) -> Option<Intensity> {
-        Intensity::ALL.into_iter().find(|i| i.as_str() == s)
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum FoodUnit {
-    G,
-    Ml,
-}
-
-impl FoodUnit {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            FoodUnit::G => "g",
-            FoodUnit::Ml => "ml",
-        }
-    }
-
-    pub fn parse(s: &str) -> Option<FoodUnit> {
-        match s {
-            "g" => Some(FoodUnit::G),
-            "ml" => Some(FoodUnit::Ml),
-            _ => None,
-        }
-    }
-}
-
-/// Nutrients per 100 g or ml. `kcal` is required; the others are optional.
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
-pub struct Nutrients {
-    pub kcal: f64,
-    #[serde(default)]
-    pub kj: Option<f64>,
-    #[serde(default)]
-    pub protein: Option<f64>,
-    #[serde(default)]
-    pub carbs: Option<f64>,
-    #[serde(default)]
-    pub sugars: Option<f64>,
-    #[serde(default)]
-    pub fat: Option<f64>,
-    #[serde(default)]
-    pub saturated_fat: Option<f64>,
-    #[serde(default)]
-    pub fiber: Option<f64>,
-    #[serde(default)]
-    pub salt: Option<f64>,
-    #[serde(default)]
-    pub sodium_mg: Option<f64>,
-    #[serde(default)]
-    pub cholesterol_mg: Option<f64>,
-    #[serde(default)]
-    pub potassium_mg: Option<f64>,
-    #[serde(default)]
-    pub calcium_mg: Option<f64>,
-    #[serde(default)]
-    pub iron_mg: Option<f64>,
-    #[serde(default)]
-    pub vitamin_c_mg: Option<f64>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-pub struct Food {
-    pub id: Id,
-    pub workspace_id: Id,
-    pub name: String,
-    pub brand: String,
-    pub unit: FoodUnit,
-    pub serving_amount: f64,
-    pub nutrients: Nutrients,
-    pub created_by: Option<Id>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-pub struct FoodInput {
-    pub name: String,
-    #[serde(default)]
-    pub brand: String,
-    pub unit: FoodUnit,
-    pub serving_amount: f64,
-    pub nutrients: Nutrients,
-}
-
-/// A food eaten in a meal, with its own copy of the nutrients.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct MealItem {
-    pub food_id: Option<Id>,
-    pub name: String,
-    #[serde(default)]
-    pub brand: String,
-    pub unit: FoodUnit,
-    pub amount: f64,
-    pub per100: Nutrients,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-pub struct SleepData {
-    pub bed_at: DateTime<Utc>,
-    pub wake_at: DateTime<Utc>,
-    /// 1–5.
-    pub quality: Option<u8>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-pub struct MealData {
-    pub meal: MealType,
-    pub description: String,
-    pub calories: Option<i64>,
-    pub protein_g: Option<i64>,
-    #[serde(default)]
-    pub items: Vec<MealItem>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-pub struct WorkoutData {
-    pub activity: String,
-    pub duration_sec: i64,
-    /// Runs only.
-    pub distance_km: Option<f64>,
-    pub intensity: Intensity,
-    pub calories: Option<i64>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-#[serde(tag = "kind", rename_all = "lowercase")]
-pub enum HealthData {
-    Sleep(SleepData),
-    Meal(MealData),
-    Workout(WorkoutData),
-}
-
-impl HealthData {
-    pub fn kind(&self) -> HealthKind {
-        match self {
-            HealthData::Sleep(_) => HealthKind::Sleep,
-            HealthData::Meal(_) => HealthKind::Meal,
-            HealthData::Workout(_) => HealthKind::Workout,
-        }
-    }
-}
-
-/// A logged sleep, meal or workout. `date` is a plain calendar date (for sleep, the
-/// day of waking up).
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-pub struct HealthEntry {
-    pub id: Id,
-    pub workspace_id: Id,
-    pub user_id: Id,
-    pub date: NaiveDate,
-    pub note: String,
-    pub created_at: DateTime<Utc>,
-    #[serde(flatten)]
-    pub data: HealthData,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-pub struct HealthInput {
-    pub date: NaiveDate,
-    #[serde(default)]
-    pub note: String,
-    #[serde(flatten)]
-    pub data: HealthData,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct DateRange {
-    pub from: NaiveDate,
-    pub to: NaiveDate,
 }
 
 // ---------------------------------------------------------------------------
@@ -811,8 +544,6 @@ pub enum Topic {
     Favorites,
     Members { workspace: Id },
     Invites { workspace: Id },
-    Health { workspace: Id },
-    Foods { workspace: Id },
     Links { workspace: Id },
     Profile,
 }
@@ -884,26 +615,6 @@ pub mod double_option {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn health_entry_json_is_flat() {
-        let e = HealthInput {
-            date: NaiveDate::from_ymd_opt(2026, 10, 9).unwrap(),
-            note: String::new(),
-            data: HealthData::Workout(WorkoutData {
-                activity: "Run".into(),
-                duration_sec: 1530,
-                distance_km: Some(5.0),
-                intensity: Intensity::Medium,
-                calories: None,
-            }),
-        };
-        let json = serde_json::to_value(&e).unwrap();
-        assert_eq!(json["kind"], "workout");
-        assert_eq!(json["activity"], "Run");
-        let back: HealthInput = serde_json::from_value(json).unwrap();
-        assert_eq!(back, e);
-    }
 
     #[test]
     fn double_option_distinguishes_null_and_missing() {

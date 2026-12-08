@@ -71,22 +71,6 @@ fn rebuilds_an_export_tree_with_titles_links_and_files() {
 }
 
 #[test]
-fn reads_an_exports_health_logs() {
-    let files = vec![
-        file("Daily notes/Daily notes.md", "# 📅 Daily notes\n\n[📄 2026-10-09](2026-10-09.md)\n"),
-        file("Daily notes/2026-10-09.md", "# 2026-10-09\n\nA good day\n"),
-        file("Launch.md", "# 🚀 Launch\n"),
-        file("Health/Sleep.md", "# Sleep\n\n| Date | Member | Bedtime | Wake | Duration | Quality | Note |\n| --- | --- | --- | --- | --- | --- | --- |\n| 2026-10-09 | Ann | 22:00Z | 06:00Z | 8h | 4/5 |  |\n| 2026-10-09 | Bob | 23:00Z | 06:00Z | 7h |  |  |\n"),
-        file("Health/Diet.md", "# Diet\n\nNo entries.\n"),
-        file("Health/Workouts.md", "# Workouts\n\n| Date | Member | Activity | Duration | Distance (km) | Pace (min/km) | Intensity | Calories | Note |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- |\n| 2026-10-10 | Ann | Run | 40:00 | 8 | 5:00 | high | 350 |  |\n| 2026-10-11 | Ann | Run | soon |  |  | high |  |  |\n"),
-    ];
-    let plan = planned(&files);
-    assert_eq!(titles(&plan), vec!["Daily notes", "Launch", "2026-10-09"]);
-    assert_eq!(plan.health_members(), vec![("Ann".to_owned(), 2), ("Bob".to_owned(), 1)]);
-    assert_eq!(plan.warnings, vec!["1 health log row couldn't be read and was left out"]);
-}
-
-#[test]
 fn reads_a_notion_export() {
     let id = |n: u8| format!("{:032x}", n as u128 + 0xabc0);
     let (home, tasks, t1, t2, sub) = (id(1), id(2), id(3), id(4), id(5));

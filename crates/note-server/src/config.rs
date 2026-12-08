@@ -21,10 +21,8 @@ pub struct Config {
     /// Keep the one workspace in this folder of Markdown files (see `vault`); the database
     /// in `data_dir` is then only a cache of it, and nobody signs up or in.
     pub vault: Option<PathBuf>,
-    /// The vault owner's name (on health logs and cursors).
+    /// The vault owner's name (on cursors).
     pub user_name: String,
-    /// IANA name of the local time zone, for times written without one (sleep logs).
-    pub time_zone: Option<String>,
 }
 
 impl Config {
@@ -36,7 +34,6 @@ impl Config {
             name: "Notes".into(),
             vault: None,
             user_name: String::new(),
-            time_zone: None,
         }
     }
 

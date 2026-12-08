@@ -12,7 +12,7 @@ use note_core::doc::{BlockDoc, BlockType, NewBlock, Placement, ROOT, extract};
 use note_core::import::archive::{ArchiveError, MAX_ARCHIVE, unpack};
 use note_core::import::{ASSET_REF, ImportFile, ImportPlan, PAGE_REF, PlanOptions, asset_file_name, plan_import};
 use note_core::position::keys_between;
-use rusqlite::{Transaction, params};
+use rusqlite::params;
 use serde::Deserialize;
 use yrs::{Doc, ReadTxn, StateVector, Transact};
 
@@ -20,7 +20,7 @@ use crate::AppState;
 use crate::access::require_edit;
 use crate::assets::{remove_files, sniff_image, validate_upload};
 use crate::auth::AuthUser;
-use crate::db::{self, date_str, id_str};
+use crate::db::{self, id_str};
 use crate::error::{ApiResult, AppError};
 use crate::pages::{insert_page, notify_pages};
 use crate::search;
@@ -95,19 +95,6 @@ async fn read_form(form: &mut Multipart) -> ApiResult<(Vec<(String, Vec<u8>)>, I
     Ok((uploads, options))
 }
 
-/// The member whose health logs become the caller's (see [`ImportOptions::health_member`]).
-fn health_member(plan: &ImportPlan, options: &ImportOptions, user: &AuthUser) -> Option<String> {
-    let members = plan.health_members();
-    match &options.health_member {
-        Some(m) if m.is_empty() => None,
-        Some(m) => members.iter().any(|(n, _)| n == m).then(|| m.clone()),
-        None => {
-            let me = [user.display_name().to_lowercase(), user.name.trim().to_lowercase(), user.email.to_lowercase()];
-            members.iter().find(|(n, _)| me.contains(&n.trim().to_lowercase())).or(if members.len() == 1 { members.first() } else { None }).map(|(n, _)| n.clone())
-        }
-    }
-}
-
 async fn import(State(st): State<AppState>, user: AuthUser, Path(workspace): Path<Id>, Query(q): Query<ImportQuery>, mut form: Multipart) -> ApiResult<Json<ImportResult>> {
     let (uploads, options) = read_form(&mut form).await?;
     let parent = options.parent.or(q.parent);
@@ -133,13 +120,12 @@ async fn import(State(st): State<AppState>, user: AuthUser, Path(workspace): Pat
         .await?;
 
     // Read and plan off the async runtime.
-    let zone = options.time_zone.as_deref().and_then(note_core::import::zone);
     let (files, plan) = tokio::task::spawn_blocking(move || -> ApiResult<(Vec<ImportFile>, ImportPlan)> {
         let files = unpack(uploads).map_err(|e| match e {
             ArchiveError::TooLarge(m) => AppError::too_large(m),
             ArchiveError::Unreadable(m) => AppError::bad_request(m),
         })?;
-        let plan = plan_import(&files, &PlanOptions { zone, now: chrono::Utc::now(), vault: false });
+        let plan = plan_import(&files, &PlanOptions { now: chrono::Utc::now(), vault: false });
         Ok((files, plan))
     })
     .await??;
@@ -213,15 +199,6 @@ async fn import(State(st): State<AppState>, user: AuthUser, Path(workspace): Pat
     }
     let tops: Vec<Id> = plan.pages.iter().enumerate().filter(|(_, p)| p.parent.is_none()).map(|(i, _)| page_ids[i]).collect();
 
-    // Health logs: the chosen member's become the caller's.
-    let member = health_member(&plan, &options, &user);
-    let others: Vec<String> = plan.health_members().into_iter().map(|(n, _)| n).filter(|n| Some(n) != member.as_ref()).collect();
-    if !others.is_empty() {
-        warnings.push(format!("Health logs of {} weren't imported: logs can only be imported as your own", others.join(", ")));
-    }
-
-    let wanted_health = member.as_ref().map_or(0, |m| plan.health.iter().filter(|r| &r.member == m).count());
-
     // Everything in one transaction.
     let n_pages = plan.pages.len();
     let n_files = stored.len();
@@ -269,19 +246,13 @@ async fn import(State(st): State<AppState>, user: AuthUser, Path(workspace): Pat
                     }
                 }
             }
-            match &member {
-                Some(m) => insert_health(tx, &plan, m, workspace, uid),
-                None => Ok(0),
-            }
+            Ok(())
         })
         .await;
-    let n_health = match saved {
-        Ok(counts) => counts,
-        Err(e) => {
-            remove_files(&st, written).await;
-            return Err(e);
-        }
-    };
+    if let Err(e) = saved {
+        remove_files(&st, written).await;
+        return Err(e);
+    }
     // Under an existing page: show the new top pages in its body.
     if let Some(p) = parent {
         for id in &tops {
@@ -291,40 +262,10 @@ async fn import(State(st): State<AppState>, user: AuthUser, Path(workspace): Pat
     if n_pages > 0 {
         notify_pages(&st, workspace).await;
     }
-    if let Ok(users) = st.db.run(move |c| member_ids(c, workspace)).await {
-        if n_health > 0 {
-            st.hub.notify(users.clone(), Topic::Health { workspace });
-        }
-        if n_pages > 1 {
-            st.hub.notify(users, Topic::Links { workspace });
-        }
+    if n_pages > 1
+        && let Ok(users) = st.db.run(move |c| member_ids(c, workspace)).await
+    {
+        st.hub.notify(users, Topic::Links { workspace });
     }
-    if wanted_health > n_health {
-        let same = wanted_health - n_health;
-        warnings.push(format!("{same} health {} already logged", if same == 1 { "entry was" } else { "entries were" }));
-    }
-    Ok(Json(ImportResult { pages: n_pages, files: n_files, health: n_health, first: tops.first().copied(), warnings }))
-}
-
-/// The member's health rows as the caller's entries, but none already logged. Returns how
-/// many were added.
-fn insert_health(tx: &Transaction, plan: &ImportPlan, member: &str, workspace: Id, user: Id) -> ApiResult<usize> {
-    let mut added = 0;
-    let now = db::now_ts();
-    for row in plan.health.iter().filter(|r| r.member == member) {
-        let Ok(input) = note_core::health::validate_input(&row.input) else { continue };
-        let data = serde_json::to_string(&input.data).map_err(AppError::internal)?;
-        let kind = input.data.kind().as_str();
-        let mut stmt = tx.prepare_cached("SELECT data FROM health_entries WHERE workspace_id = ? AND user_id = ? AND kind = ? AND date = ? AND note = ?")?;
-        let same: Vec<String> = stmt.query_map(params![id_str(workspace), id_str(user), kind, date_str(input.date), input.note], |r| r.get(0))?.collect::<Result<_, _>>()?;
-        if same.iter().any(|d| serde_json::from_str::<note_core::api::HealthData>(d).is_ok_and(|d| d == input.data)) {
-            continue;
-        }
-        tx.execute(
-            "INSERT INTO health_entries (id, workspace_id, user_id, kind, date, note, data, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            params![id_str(Id::new_v4()), id_str(workspace), id_str(user), kind, date_str(input.date), input.note, data, now, now],
-        )?;
-        added += 1;
-    }
-    Ok(added)
+    Ok(Json(ImportResult { pages: n_pages, files: n_files, first: tops.first().copied(), warnings }))
 }

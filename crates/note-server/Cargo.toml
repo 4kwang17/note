@@ -35,7 +35,6 @@ tracing-subscriber.workspace = true
 uuid.workspace = true
 yrs.workspace = true
 zip = { version = "9.0", default-features = false, features = ["deflate"] }
-chrono-tz = "0.10"
 notify = "8"
 
 # Giving memory freed after reading a vault back to the system (vault::release_memory).

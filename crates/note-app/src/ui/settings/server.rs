@@ -60,7 +60,7 @@ pub fn show(ui: &mut Ui, st: &mut State) {
         server_card(ui, &p, ICON_LAPTOP_MAC, "On this computer", "The server built into Notes. Your notes are kept in:", Some(&folder));
         sharing(ui, st);
         let mut moving = false;
-        parts::row(ui, &p, "Move to a vault", "Copies this workspace's pages, files and health logs into a folder of Markdown files, and opens it.", |ui| {
+        parts::row(ui, &p, "Move to a vault", "Copies this workspace's pages and files into a folder of Markdown files, and opens it.", |ui| {
             moving = parts::button(ui, format!("{}  Move…", ICON_DRIVE_FILE_MOVE.codepoint), st.workspace.is_some()).clicked();
         });
         if moving && let Some(dir) = rfd::FileDialog::new().set_title("Choose an empty folder for the vault").pick_folder() {
@@ -94,7 +94,7 @@ fn vault(ui: &mut Ui, st: &mut State, path: &std::path::Path) {
     let p = st.palette;
     parts::title(ui, &p, "Vault", "Your notes are Markdown files in a folder. Other apps can open and change them too.");
     let folder = crate::ui::welcome::short_path(path);
-    server_card(ui, &p, ICON_FOLDER, path.file_name().and_then(|n| n.to_str()).unwrap_or("Vault"), "Pages, files, the calendar and health logs are kept in:", Some(&folder));
+    server_card(ui, &p, ICON_FOLDER, path.file_name().and_then(|n| n.to_str()).unwrap_or("Vault"), "Pages and files are kept in:", Some(&folder));
     let (mut reveal, mut other, mut close) = (false, false, false);
     let manager = crate::ui::sidebar::file_manager();
     parts::row(ui, &p, "Show the folder", format!("Open it in {manager}. Put it in iCloud Drive, Dropbox or a git repository to keep it on other computers too."), |ui| {

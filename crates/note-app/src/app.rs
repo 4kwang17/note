@@ -20,7 +20,6 @@ pub enum Route {
     /// Nothing open yet (or the open page went away).
     Home,
     Page(Id),
-    Health,
     Settings,
     /// A file of the computer, shown by the reader (`ui::files`).
     File(std::path::PathBuf),
@@ -406,7 +405,6 @@ impl State {
         self.vault_lock = Some(vault_lock(&crate::prefs::vault_cache_dir(&path))?);
         let mut config = note_server::Config::for_vault(&path, crate::prefs::vault_cache_dir(&path));
         config.user_name = owner_name();
-        config.time_zone = iana_time_zone::get_timezone().ok();
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "Notes".into());
         self.phase = Phase::Opening(name);
         self.net.spawn(note_server::embedded::start(config), move |st, res| {
@@ -445,7 +443,7 @@ impl State {
     }
 
     /// Moves the current workspace into a new vault at `dir`: exports it, opens the vault,
-    /// and imports the export there (with the caller's own health logs).
+    /// and imports the export there.
     pub fn move_to_vault(&mut self, dir: std::path::PathBuf) {
         let Some(ws) = self.workspace else { return };
         let has_notes = std::fs::read_dir(&dir).map(|mut d| d.any(|e| e.is_ok_and(|e| !e.file_name().to_string_lossy().starts_with('.')))).unwrap_or(false);
@@ -453,7 +451,6 @@ impl State {
             self.error("Choose an empty folder for the vault.");
             return;
         }
-        let me = self.me.as_ref().map(|u| u.name.clone()).filter(|n| !n.trim().is_empty());
         let api = self.net.api.clone();
         self.toast("Moving your notes into the vault…");
         self.net.spawn(async move { api.download(&format!("/api/export?scope=workspace&workspace={ws}")).await }, move |st, res| {
@@ -463,7 +460,7 @@ impl State {
             };
             let opened = st.open_vault_then(dir, move |st| {
                 let api = st.net.api.clone();
-                let options = note_core::api::ImportOptions { time_zone: iana_time_zone::get_timezone().ok(), health_member: me, ..Default::default() };
+                let options = note_core::api::ImportOptions::default();
                 st.net.spawn(
                     async move {
                         let me: Me = api.get("/api/me").await?;
@@ -1563,7 +1560,7 @@ impl State {
     }
 }
 
-/// The name on a vault owner's health logs: the account's user name, capitalised.
+/// A vault owner's name (on cursors and the profile): the account's user name, capitalised.
 pub(crate) fn owner_name() -> String {
     let user = std::env::var("USER").or_else(|_| std::env::var("USERNAME")).unwrap_or_default();
     let mut chars = user.chars();

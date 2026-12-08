@@ -111,8 +111,8 @@ fn check_icon(icon: Option<&str>) -> ApiResult<Option<String>> {
     }
 }
 
-/// Creates a workspace owned by `user`, with the default foods. A personal workspace (made
-/// at sign-up) also gets a getting-started page.
+/// Creates a workspace owned by `user`. A personal workspace (made at sign-up) gets a
+/// getting-started page.
 pub fn create_workspace(tx: &Transaction, user: Id, name: &str, icon: Option<&str>, personal: bool) -> ApiResult<Id> {
     let id = Id::new_v4();
     let now = db::now_ts();

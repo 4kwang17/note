@@ -3,10 +3,8 @@
 #![cfg_attr(not(test), warn(clippy::unwrap_used))]
 
 pub mod api;
-pub mod dates;
 pub mod doc;
 pub mod export;
-pub mod health;
 pub mod icons;
 pub mod import;
 pub mod math;

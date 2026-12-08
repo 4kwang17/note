@@ -60,12 +60,12 @@ fn a_window_half_a_screen_wide_fits_the_page_and_the_rest() {
     for (id, rect) in &ed.row_rects {
         assert!(rect.right() <= 590.0, "block {id} ends at {} in a 590-wide window", rect.right());
     }
-    // The health log's header and a Markdown file's bar and text don't run into each other or
+    // The settings' header and a Markdown file's bar and text don't run into each other or
     // off the window (look at the pictures).
     let readme = home.path().join("Home").join("readme.md");
     std::fs::create_dir_all(readme.parent().unwrap()).unwrap();
     std::fs::write(&readme, "# Hello\n\nA paragraph long enough to wrap in a window half a screen wide, as this one is.\n").unwrap();
-    for (name, route) in [("health", Route::Health), ("markdown", Route::File(readme))] {
+    for (name, route) in [("settings", Route::Settings), ("markdown", Route::File(readme))] {
         h.state_mut().state.navigate(route);
         for _ in 0..20 {
             h.step();

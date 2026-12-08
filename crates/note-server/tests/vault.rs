@@ -1,6 +1,6 @@
 //! A server keeping its workspace in a vault: pages written to Markdown files as they
 //! change, files changed elsewhere read back (keeping what Markdown can't hold), the
-//! trash, the health logs, and a cache rebuilt from the vault alone.
+//! trash, and a cache rebuilt from the vault alone.
 
 mod common;
 
@@ -9,7 +9,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
 use common::*;
-use note_core::api::{HealthData, HealthEntry, HealthInput, Id, Intensity, Me, WorkoutData};
+use note_core::api::{Id, Me};
 use note_core::doc::{BlockType, NewBlock, Placement, ROOT};
 use note_core::rich::{MarkPatch, Marks, RichText};
 
@@ -30,7 +30,6 @@ async fn open_with(vault: &Path, cache: tempfile::TempDir) -> VaultServer {
     let mut config = note_server::Config::for_vault(vault, cache.path());
     config.bind = SocketAddr::from(([127, 0, 0, 1], 0));
     config.user_name = "Ann".into();
-    config.time_zone = Some("UTC".into());
     let running = note_server::start(config).await.expect("server starts");
     let token = note_server::vault::local_token(&running.state).expect("a session");
     let api = Api::new(&format!("http://{}", running.addr)).with_token(&token);
@@ -124,7 +123,6 @@ async fn pages_become_files() {
     assert!(v.exists("Getting started.md"), "{:?}", std::fs::read_dir(dir.path()).unwrap().collect::<Vec<_>>());
     let me: Me = v.user.api.get("/api/me").await.unwrap();
     assert_eq!(me.workspaces[0].name, dir.path().file_name().unwrap().to_str().unwrap());
-    assert!(v.exists(".notes/foods.json"));
 
     let trip = v.user.page("Trip plan").await;
     let packing = v.sub_page(trip, "Packing list").await;
@@ -370,18 +368,20 @@ async fn opening_a_folder_of_notes_and_its_gallery() {
 }
 
 #[tokio::test]
-async fn health_logs() {
+async fn an_old_vaults_health_logs_are_notes() {
+    // Health was removed: its tables are notes like any other, and its sidecar is left alone.
     let dir = tempfile::tempdir().unwrap();
+    let workouts = "# Workouts\n\n| Date | Member | Activity |\n| --- | --- | --- |\n| 2026-10-10 | Ann | Run |\n";
+    std::fs::create_dir_all(dir.path().join("Health")).unwrap();
+    std::fs::write(dir.path().join("Health/Workouts.md"), workouts).unwrap();
+    std::fs::create_dir_all(dir.path().join(".notes")).unwrap();
+    std::fs::write(dir.path().join(".notes/health.json"), r#"{"items":[]}"#).unwrap();
     let v = open(dir.path()).await;
-    let run = HealthInput {
-        date: chrono::NaiveDate::from_ymd_opt(2026, 10, 10).unwrap(),
-        note: String::new(),
-        data: HealthData::Workout(WorkoutData { activity: "Run".into(), duration_sec: 2400, distance_km: Some(8.0), intensity: Intensity::High, calories: Some(350) }),
-    };
-    let _: HealthEntry = v.user.api.post(&format!("/api/workspaces/{}/health", v.user.ws), &run).await.unwrap();
     v.sync().await;
-    assert!(v.read("Health/Workouts.md").contains("| 2026-10-10 | Ann | Run |"), "{}", v.read("Health/Workouts.md"));
-
+    let page = v.page_titled("Workouts").await.expect("a page");
+    assert_eq!(page.parent_id, Some(v.page_titled("Health").await.expect("its folder's page").id));
+    assert_eq!(v.read("Health/Workouts.md"), workouts, "kept as written");
+    assert_eq!(v.read(".notes/health.json"), r#"{"items":[]}"#);
 }
 
 #[tokio::test]
@@ -391,12 +391,12 @@ async fn settles_when_nothing_changes() {
     v.user.page("Trip").await;
     v.sync().await;
     v.stop().await;
-    // Opened again: its first read finds the health sidecar.
+    // Opened again: its first read finds the workspace's sidecar.
     let v = open_with(dir.path(), v.cache).await;
     v.sync().await;
     tokio::time::sleep(std::time::Duration::from_millis(800)).await;
     // What the vault last wrote of itself isn't read as a change: nothing is written again.
-    let times = || ["health.json"].map(|f| std::fs::metadata(v.vault.join(".notes").join(f)).unwrap().modified().unwrap());
+    let times = || ["vault.json"].map(|f| std::fs::metadata(v.vault.join(".notes").join(f)).unwrap().modified().unwrap());
     let before = times();
     v.sync().await;
     tokio::time::sleep(std::time::Duration::from_millis(1500)).await;

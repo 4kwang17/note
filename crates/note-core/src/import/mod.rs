@@ -1,9 +1,9 @@
-//! Importing notes: exports of this app (pages, files and health logs), Notion
+//! Importing notes: exports of this app (pages and files), Notion
 //! exports (Markdown & CSV, or HTML), Obsidian vaults and other folders of Markdown, single
 //! Markdown, text, HTML and CSV files.
 //!
 //! [`plan_import`] reads the files into an [`ImportPlan`]: pages (parents first) with their
-//! blocks, the archive files they use and health log rows. Links between
+//! blocks and the archive files they use. Links between
 //! pages and to files are placeholders ([`PAGE_REF`], [`ASSET_REF`]) that whoever creates
 //! the pages swaps for real ids.
 //!
@@ -21,7 +21,6 @@
 //! become page links; images and files inside the import become uploads.
 
 pub mod archive;
-pub mod data;
 pub mod html;
 pub mod syntax;
 pub mod table;
@@ -37,7 +36,6 @@ use serde::{Deserialize, Serialize};
 use crate::doc::{BlockProps, BlockType, NewBlock, parse};
 use crate::rich::{Marks, RichText};
 use archive::decode_text;
-use data::HealthRow;
 use syntax::{Properties, WIKILINK};
 
 /// A file of the import (POSIX path relative to its root).
@@ -101,8 +99,6 @@ pub struct ImportPlan {
     pub assets: Vec<String>,
     /// Files that were written inside pages (`data:` images).
     pub inline_files: Vec<ImportFile>,
-    /// Health log rows of an export, with the member who logged them.
-    pub health: Vec<HealthRow>,
     /// What was left out or changed, in words.
     pub warnings: Vec<String>,
 }
@@ -113,42 +109,23 @@ impl ImportPlan {
         self.inline_files.iter().chain(files).find(|f| f.path == path).map(|f| f.data.as_slice())
     }
 
-    /// Who logged the health rows, with how many each, in order of appearance.
-    pub fn health_members(&self) -> Vec<(String, usize)> {
-        let mut out: Vec<(String, usize)> = Vec::new();
-        for row in &self.health {
-            match out.iter_mut().find(|(m, _)| *m == row.member) {
-                Some((_, n)) => *n += 1,
-                None => out.push((row.member.clone(), 1)),
-            }
-        }
-        out
-    }
-
     pub fn is_empty(&self) -> bool {
-        self.pages.is_empty() && self.health.is_empty()
+        self.pages.is_empty()
     }
 }
 
 /// How to read times.
 #[derive(Clone, Debug)]
 pub struct PlanOptions {
-    /// The importer's time zone (sleep times of an export).
-    pub zone: Option<chrono_tz::Tz>,
     pub now: DateTime<Utc>,
     /// The files are a vault this app keeps (see `crate::vault`): only Markdown files are
     /// pages, named by their file, and every folder is a page.
     pub vault: bool,
 }
 
-/// A time zone by its IANA name (`Asia/Seoul`).
-pub fn zone(name: &str) -> Option<chrono_tz::Tz> {
-    name.parse().ok()
-}
-
 impl Default for PlanOptions {
     fn default() -> Self {
-        PlanOptions { zone: None, now: Utc::now(), vault: false }
+        PlanOptions { now: Utc::now(), vault: false }
     }
 }
 
@@ -374,21 +351,13 @@ struct Shape {
     obsidian: bool,
     /// An Obsidian vault (it has `.obsidian/`): notes are named by their file.
     vault: bool,
-    /// The folder a Notes export's data sits in (`""` at the root).
-    data_root: Option<String>,
 }
 
 fn shape(files: &[&ImportFile], obsidian_folder: bool) -> Shape {
     let notion = files.iter().any(|f| f.path.split('/').any(|seg| notion_id(strip_ext_any(seg).strip_suffix("_all").unwrap_or(strip_ext_any(seg))).is_some()));
-    // `Health/Sleep.md` (`Diet.md`, `Workouts.md`) at the root, or one folder down (a zipped
-    // folder).
-    let data_root = files.iter().find_map(|f| {
-        let rest = ["Health/Sleep.md", "Health/Diet.md", "Health/Workouts.md"].iter().find_map(|h| f.path.strip_suffix(h))?;
-        (rest.is_empty() || (rest.ends_with('/') && !rest[..rest.len() - 1].contains('/'))).then(|| rest.trim_end_matches('/').to_owned())
-    });
-    let notes = !notion && (data_root.is_some() || files.iter().any(|f| is_export_asset(&f.path) || name_of(&f.path) == crate::export::ERRORS_FILE));
+    let notes = !notion && files.iter().any(|f| is_export_asset(&f.path) || name_of(&f.path) == crate::export::ERRORS_FILE);
     let wikilinks = files.iter().any(|f| kind_of(&f.path) == Some(Kind::Markdown) && f.data.windows(2).any(|w| w == b"[["));
-    Shape { notes, notion, obsidian: obsidian_folder || (!notes && !notion && wikilinks), vault: obsidian_folder, data_root }
+    Shape { notes, notion, obsidian: obsidian_folder || (!notes && !notion && wikilinks), vault: obsidian_folder }
 }
 
 fn strip_ext_any(name: &str) -> &str {
@@ -428,36 +397,16 @@ type ReadPage = (HashSet<String>, Option<Vec<String>>, ImportedPage, Vec<String>
 fn plan_files(files: &[ImportFile], opts: &PlanOptions, loose: &HashSet<String>, mut reuse: Read) -> (ImportPlan, Read) {
     let obsidian_folder = opts.vault || files.iter().any(|f| f.path.split('/').any(|s| s == ".obsidian"));
     let files: Vec<&ImportFile> = files.iter().filter(|f| !archive::is_ignored(&f.path)).collect();
-    let shape = if opts.vault { Shape { notes: false, notion: false, obsidian: true, vault: true, data_root: None } } else { shape(&files, obsidian_folder) };
+    let shape = if opts.vault { Shape { notes: false, notion: false, obsidian: true, vault: true } } else { shape(&files, obsidian_folder) };
     let mut plan = ImportPlan::default();
     let mut warnings: Vec<String> = Vec::new();
-
-    // A Notes export's health logs.
-    let mut data_paths: HashSet<String> = HashSet::new();
-    if shape.notes
-        && let Some(root) = &shape.data_root
-    {
-        let mut bad = 0;
-        for kind in ["Sleep", "Diet", "Workouts"] {
-            let path = join(root, &format!("Health/{kind}.md"));
-            if let Some(f) = files.iter().find(|f| f.path == path) {
-                let (rows, n) = data::parse_health(kind, &decode_text(&f.data), opts.zone);
-                plan.health.extend(rows);
-                bad += n;
-                data_paths.insert(path);
-            }
-        }
-        if bad > 0 {
-            warnings.push(format!("{bad} health log {} couldn't be read and {} left out", plural(bad, "row", "rows"), if bad == 1 { "was" } else { "were" }));
-        }
-    }
 
     // Page files. Of a Notion database's two CSVs, the one with every row (`_all`).
     let all_paths: HashSet<&str> = files.iter().map(|f| f.path.as_str()).collect();
     let page_files: Vec<(usize, &ImportFile, Kind)> = files
         .iter()
         .enumerate()
-        .filter(|(_, f)| !data_paths.contains(&f.path) && name_of(&f.path) != crate::export::ERRORS_FILE)
+        .filter(|(_, f)| name_of(&f.path) != crate::export::ERRORS_FILE)
         .filter_map(|(i, f)| kind_of(&f.path).map(|k| (i, *f, k)))
         .filter(|(_, _, k)| !opts.vault || *k == Kind::Markdown)
         .filter(|(_, f, k)| {
@@ -700,7 +649,7 @@ fn plan_files(files: &[ImportFile], opts: &PlanOptions, loose: &HashSet<String>,
     plan.inline_files = assets.inline;
 
     // Files nothing uses.
-    let used: HashSet<&str> = plan.assets.iter().map(String::as_str).chain(nodes.iter().map(|n| n.path.as_str())).chain(data_paths.iter().map(String::as_str)).collect();
+    let used: HashSet<&str> = plan.assets.iter().map(String::as_str).chain(nodes.iter().map(|n| n.path.as_str())).collect();
     let unused: Vec<&str> = files.iter().map(|f| f.path.as_str()).filter(|p| !used.contains(p) && name_of(p) != crate::export::ERRORS_FILE && !(shape.notion && ext_of(p) == "csv")).collect();
     if !unused.is_empty() {
         let names: Vec<&str> = unused.iter().take(3).map(|p| name_of(p)).collect();
@@ -733,10 +682,6 @@ fn plan_files(files: &[ImportFile], opts: &PlanOptions, loose: &HashSet<String>,
 /// The folder a page (by its index in the ordered list) stands for.
 fn folder_of_index(folder_of: &HashMap<usize, String>, order: &[usize], i: usize) -> Option<String> {
     folder_of.get(&order[i]).cloned()
-}
-
-fn plural(n: usize, one: &'static str, many: &'static str) -> &'static str {
-    if n == 1 { one } else { many }
 }
 
 fn plural_count(n: usize, one: &str, many: &str) -> String {

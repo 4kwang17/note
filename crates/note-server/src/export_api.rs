@@ -11,7 +11,7 @@ use axum::response::Response;
 use axum::{Router, routing};
 use note_core::api::{ExportScope, Id, Page};
 use note_core::doc::{Block, BlockDoc};
-use note_core::export::{ExportExtras, ExportInput, ExportOutput, ExportPage, ExportSource, build_export};
+use note_core::export::{ExportInput, ExportOutput, ExportPage, ExportSource, build_export};
 use r2d2::PooledConnection;
 use r2d2_sqlite::SqliteConnectionManager;
 use serde::Deserialize;
@@ -102,7 +102,7 @@ fn zip(files: Vec<note_core::export::ArchiveFile>) -> ApiResult<Vec<u8>> {
 async fn export(State(st): State<AppState>, user: AuthUser, Query(q): Query<ExportQuery>) -> ApiResult<Response> {
     // 1. What to export (as the caller sees it).
     let u = user.clone();
-    let (pages, roots, workspace, archive_name) = st
+    let (pages, roots, archive_name) = st
         .db
         .run(move |c| match q.scope {
             ExportScope::Page | ExportScope::Tree => {
@@ -118,7 +118,7 @@ async fn export(State(st): State<AppState>, user: AuthUser, Query(q): Query<Expo
                     pages.extend(visible.into_iter().filter(|p| p.id != id && subtree.contains(&p.id) && p.is_live()));
                 }
                 let name = page.display_title().to_owned();
-                Ok((pages, vec![id], page.workspace_id, name))
+                Ok((pages, vec![id], name))
             }
             ExportScope::Workspace => {
                 let ws = q.workspace.ok_or_else(|| AppError::bad_request("Which workspace?"))?;
@@ -128,7 +128,7 @@ async fn export(State(st): State<AppState>, user: AuthUser, Query(q): Query<Expo
                 let ids: HashSet<Id> = pages.iter().map(|p| p.id).collect();
                 let roots = pages.iter().filter(|p| p.parent_id.is_none_or(|parent| !ids.contains(&parent))).map(|p| p.id).collect();
                 let name: String = c.query_row("SELECT name FROM workspaces WHERE id = ?", [id_str(ws)], |r| r.get(0))?;
-                Ok((pages, roots, ws, name))
+                Ok((pages, roots, name))
             }
         })
         .await?;
@@ -147,21 +147,7 @@ async fn export(State(st): State<AppState>, user: AuthUser, Query(q): Query<Expo
     let assets_dir = st.config.assets_dir();
     let vault = st.config.vault.is_some();
     let output = tokio::task::spawn_blocking(move || -> ApiResult<ExportOutput> {
-        let extras = if scope == ExportScope::Workspace {
-            let entries = crate::health::all_entries(&conn, workspace)?;
-            let mut stmt = conn.prepare("SELECT u.id, u.name, u.email FROM workspace_members m JOIN users u ON u.id = m.user_id WHERE m.workspace_id = ?")?;
-            let names: HashMap<Id, String> = stmt
-                .query_map([id_str(workspace)], |r| {
-                    let (name, email): (String, String) = (r.get(1)?, r.get(2)?);
-                    Ok((crate::db::get_id(r, "id")?, if name.trim().is_empty() { email } else { name }))
-                })?
-                .collect::<Result<_, _>>()?;
-            drop(stmt);
-            Some(ExportExtras { health: Some((entries, names)) })
-        } else {
-            None
-        };
-        let input = ExportInput { pages: pages.iter().map(to_export_page).collect(), root_ids: roots, mode: scope, archive_name, extras };
+        let input = ExportInput { pages: pages.iter().map(to_export_page).collect(), root_ids: roots, mode: scope, archive_name };
         let source = Source { exported: pages.iter().map(|p| p.id).collect(), conn, states, assets_dir, vault };
         build_export(&input, &source).map_err(|e| AppError::new(axum::http::StatusCode::BAD_GATEWAY, e.to_string()))
     })

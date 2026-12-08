@@ -32,7 +32,7 @@ pub fn show(ui: &mut Ui, st: &mut State) {
             import = parts::button(ui, format!("{}  Import", ICON_UPLOAD.codepoint), true).clicked();
         });
     }
-    parts::row(ui, &p, "Export workspace", "Every page as Markdown with its files, plus the health logs, in one .zip file.", |ui| {
+    parts::row(ui, &p, "Export workspace", "Every page as Markdown with its files, in one .zip file.", |ui| {
         export = parts::button(ui, format!("{}  Export", ICON_DOWNLOAD.codepoint), true).clicked();
     });
     if import {
@@ -61,7 +61,7 @@ pub fn show(ui: &mut Ui, st: &mut State) {
         });
     }
     if owner {
-        parts::row(ui, &p, "Delete workspace", "Deletes every page, file, event and health log in it, for everyone. This can't be undone.", |ui| {
+        parts::row(ui, &p, "Delete workspace", "Deletes every page and file in it, for everyone. This can't be undone.", |ui| {
             delete = parts::danger(ui, &p, "Delete workspace", true).clicked();
         });
     }
@@ -197,7 +197,7 @@ fn confirm_delete(st: &mut State, ws: &Workspace) {
     let (id, name) = (ws.id, ws.name.clone());
     st.ui.confirm = Some(Confirm {
         title: format!("Delete \u{201c}{name}\u{201d}?"),
-        body: "Every page, file and health log in it will be deleted for everyone. This can't be undone.".into(),
+        body: "Every page and file in it will be deleted for everyone. This can't be undone.".into(),
         confirm: "Delete workspace".into(),
         danger: true,
         action: Box::new(move |st| {

@@ -131,8 +131,8 @@ fn host_a_page_on_wifi() {
     b.state_mut().state.open_page(trip);
     wait_both(&mut a, &mut b, "the page open at Lee", |_, b| b.editor.as_ref().is_some_and(|e| e.page_id == trip && e.synced && e.can_edit()));
     wait_both(&mut a, &mut b, "Lee listed in Kim's dialog", |a, _| a.hosting[&trip].guests() == vec!["Lee".to_owned()]);
-    // A guest's Notes has the page and nothing of its own: no search, health log or sharing.
-    for gone in ["Search", "Health", "Share"] {
+    // A guest's Notes has the page and nothing of its own: no search or sharing.
+    for gone in ["Search", "Share"] {
         assert!(b.query_by_label(gone).is_none(), "{gone} isn't shown to a guest");
     }
     assert!(b.query_by_label("Leave").is_some(), "the guest can leave");

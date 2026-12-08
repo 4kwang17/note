@@ -5,7 +5,7 @@ mod common;
 
 use common::*;
 use note_core::api::{
-    ApiError, AuthResponse, ChangePassword, CreateInvite, Food, Invite, LoginRequest, Me, Member, PageTree, Role, ServerInfo, SignupRequest,
+    ApiError, AuthResponse, ChangePassword, CreateInvite, Invite, LoginRequest, Me, Member, PageTree, Role, ServerInfo, SignupRequest,
     Topic, UpdateProfile, User as ApiUser, Workspace,
 };
 
@@ -40,7 +40,7 @@ async fn signup_normalises_the_email_and_makes_a_personal_workspace() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_new_account_starts_with_a_getting_started_page_and_the_default_foods() {
+async fn a_new_account_starts_with_a_getting_started_page() {
     let server = Server::start().await;
     let ann = server.signup_named("ann@example.com", "Ann").await;
 
@@ -64,20 +64,9 @@ async fn a_new_account_starts_with_a_getting_started_page_and_the_default_foods(
     assert!(texts.contains(&"Writing".to_owned()), "{texts:?}");
     assert!(body.kinds().contains(&note_core::doc::BlockType::Todo));
 
-    let foods: Vec<Food> = ann.api.get(&format!("/api/workspaces/{}/foods", ann.ws)).await.unwrap();
-    assert_eq!(foods.len(), 11);
-    let chicken = foods.iter().find(|f| f.name == "마일드 가슴살").expect("default chicken");
-    assert_eq!(chicken.brand, "홀리닭");
-    assert_eq!(chicken.unit, note_core::api::FoodUnit::G);
-    assert_eq!(chicken.serving_amount, 110.0);
-    assert_eq!(chicken.nutrients.kcal, 100.4);
-    assert!(foods.iter().all(|f| f.created_by.is_none() && f.workspace_id == ann.ws));
-
-    // Workspaces made later get the foods but no pages.
+    // Workspaces made later start empty.
     let team = ann.workspace("Team").await;
     assert!(ann.tree(team).await.pages.is_empty());
-    let team_foods: Vec<Food> = ann.api.get(&format!("/api/workspaces/{team}/foods")).await.unwrap();
-    assert_eq!(team_foods.len(), 11);
 }
 
 #[tokio::test(flavor = "multi_thread")]

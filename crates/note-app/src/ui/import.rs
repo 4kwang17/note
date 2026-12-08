@@ -1,5 +1,5 @@
 //! The Import dialog: pick (or drop) files or a folder, see what they hold, choose where the
-//! pages go and whose health logs are yours, then import.
+//! pages go, then import.
 //!
 //! Files are read and planned here first (with the same code the server uses), so the
 //! preview shows what an import will make before anything is uploaded.
@@ -8,7 +8,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use egui::{Align, Color32, ComboBox, Key, Layout, RichText, Sense, Ui, vec2};
+use egui::{Align, Color32, Key, Layout, RichText, Sense, Ui, vec2};
 use egui_material_icons::MaterialIcon;
 use egui_material_icons::icons::*;
 use note_core::api::{Id, ImportOptions, ImportResult, MAX_UPLOAD_BYTES};
@@ -24,8 +24,6 @@ pub struct Summary {
     pub source: ImportSource,
     pub pages: usize,
     pub files: usize,
-    /// Health log authors and how many rows each.
-    pub health: Vec<(String, usize)>,
     pub warnings: Vec<String>,
 }
 
@@ -35,8 +33,6 @@ pub struct Preview {
     pub size: u64,
     pub uploads: Vec<(String, Vec<u8>)>,
     pub summary: Summary,
-    /// Whose health logs are the caller's (`None`: none).
-    pub health_member: Option<String>,
 }
 
 pub enum Stage {
@@ -75,11 +71,6 @@ pub fn open_with(st: &mut State, parent: Option<Id>, paths: Vec<PathBuf>) {
 pub fn importable(path: &Path) -> bool {
     let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     path.is_dir() || matches!(ext.as_str(), "zip" | "md" | "markdown" | "txt" | "html" | "htm" | "csv" | "tsv")
-}
-
-/// The importer's IANA time zone.
-fn time_zone() -> Option<String> {
-    iana_time_zone::get_timezone().ok()
 }
 
 /// Files to upload: each one's path in the import and its bytes.
@@ -138,7 +129,7 @@ pub fn collect(paths: &[PathBuf]) -> Result<(Uploads, Vec<String>), String> {
         uploads.push((rel.clone(), data));
     }
     let files = unpack(uploads.clone()).map_err(|e| e.to_string())?;
-    let used: HashSet<String> = plan_import(&files, &PlanOptions { zone: None, now: chrono::Utc::now(), vault: false }).assets.into_iter().collect();
+    let used: HashSet<String> = plan_import(&files, &PlanOptions { now: chrono::Utc::now(), vault: false }).assets.into_iter().collect();
 
     let (mut unused, mut large) = (Vec::new(), Vec::new());
     let mut out = Vec::with_capacity(uploads.len());
@@ -169,21 +160,13 @@ fn left_out_line(names: &[String], why: &str) -> String {
 }
 
 /// What the uploads would make.
-pub fn summarize(uploads: &[(String, Vec<u8>)], zone: Option<&str>) -> Result<Summary, String> {
+pub fn summarize(uploads: &[(String, Vec<u8>)]) -> Result<Summary, String> {
     let files = unpack(uploads.to_vec()).map_err(|e| e.to_string())?;
-    let zone = zone.and_then(note_core::import::zone);
-    let plan = plan_import(&files, &PlanOptions { zone, now: chrono::Utc::now(), vault: false });
+    let plan = plan_import(&files, &PlanOptions { now: chrono::Utc::now(), vault: false });
     if plan.is_empty() {
         return Err("Nothing to import was found: no notes or tables.".into());
     }
-    Ok(Summary { source: plan.source, pages: plan.pages.len(), files: plan.assets.len(), health: plan.health_members(), warnings: plan.warnings })
-}
-
-/// The member to suggest as "me": named like me, or the only one.
-fn suggested_member(st: &State, members: &[(String, usize)]) -> Option<String> {
-    let me = st.me.as_ref()?;
-    let mine = [me.display_name().to_lowercase(), me.email.to_lowercase()];
-    members.iter().find(|(n, _)| mine.contains(&n.trim().to_lowercase())).or(if members.len() == 1 { members.first() } else { None }).map(|(n, _)| n.clone())
+    Ok(Summary { source: plan.source, pages: plan.pages.len(), files: plan.assets.len(), warnings: plan.warnings })
 }
 
 fn display_name(paths: &[PathBuf]) -> String {
@@ -203,15 +186,13 @@ fn read(st: &mut State, paths: Vec<PathBuf>) {
         d.stage = Stage::Reading(name.clone());
     }
     let poster = st.net.poster();
-    let zone = time_zone();
     std::thread::spawn(move || {
         let result = collect(&paths).and_then(|(uploads, left_out)| {
-            let mut summary = summarize(&uploads, zone.as_deref())?;
+            let mut summary = summarize(&uploads)?;
             summary.warnings.extend(left_out);
             Ok((uploads, summary))
         });
         poster.post(move |st| {
-            let suggested = result.as_ref().ok().and_then(|(_, s)| suggested_member(st, &s.health));
             let Some(d) = &mut st.ui.import else { return };
             if !matches!(d.stage, Stage::Reading(_)) {
                 return;
@@ -219,8 +200,7 @@ fn read(st: &mut State, paths: Vec<PathBuf>) {
             d.stage = match result {
                 Ok((uploads, summary)) => {
                     let size = uploads.iter().map(|(_, d)| d.len() as u64).sum();
-                    let health_member = suggested;
-                    Stage::Preview(Box::new(Preview { name, size, uploads, summary, health_member }))
+                    Stage::Preview(Box::new(Preview { name, size, uploads, summary }))
                 }
                 Err(e) => Stage::Failed(e),
             };
@@ -234,7 +214,7 @@ fn start(st: &mut State) {
     let Some(d) = &mut st.ui.import else { return };
     let Stage::Preview(preview) = std::mem::replace(&mut d.stage, Stage::Choose) else { return };
     let preview = *preview;
-    let options = ImportOptions { parent: d.parent, time_zone: time_zone(), health_member: Some(preview.health_member.clone().unwrap_or_default()) };
+    let options = ImportOptions { parent: d.parent };
     d.stage = Stage::Importing { name: preview.name.clone(), size: preview.size, since: Instant::now() };
     let api = st.net.api.clone();
     let uploads = preview.uploads;
@@ -261,7 +241,7 @@ fn count(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
-/// "48 pages, 3 files and 12 health logs".
+/// "48 pages and 3 files".
 fn list(parts: Vec<String>) -> String {
     match parts.len() {
         0 => "nothing".into(),
@@ -278,9 +258,6 @@ pub fn result_line(r: &ImportResult) -> String {
     }
     if r.files > 0 {
         parts.push(count(r.files, "file", "files"));
-    }
-    if r.health > 0 {
-        parts.push(count(r.health, "health log", "health logs"));
     }
     format!("Imported {}", list(parts))
 }
@@ -308,7 +285,7 @@ enum Pick {
 }
 
 const TILES: [SourceTile; 5] = [
-    SourceTile { icon: ICON_DESCRIPTION, title: "Notes export", detail: "A workspace .zip: pages, files and health logs.", pick: Pick::Files("Export", &["zip"]) },
+    SourceTile { icon: ICON_DESCRIPTION, title: "Notes export", detail: "A workspace .zip: pages and files.", pick: Pick::Files("Export", &["zip"]) },
     SourceTile { icon: ICON_DATASET, title: "Notion", detail: "Its export .zip, as Markdown & CSV or as HTML.", pick: Pick::Files("Notion export", &["zip", "md", "csv", "html", "htm"]) },
     SourceTile { icon: ICON_FOLDER, title: "Obsidian vault or a folder", detail: "Notes, sub-folders, [[links]] and attachments.", pick: Pick::Folder },
     SourceTile { icon: ICON_ARTICLE, title: "Markdown, text or HTML", detail: "One or more .md, .txt or .html files, or a .zip of them.", pick: Pick::Files("Notes", &["md", "markdown", "txt", "html", "htm", "zip"]) },
@@ -378,7 +355,6 @@ pub fn show(ui: &mut Ui, st: &mut State) {
         Pick(Pick),
         Start,
         Open(Id),
-        Member(Option<String>),
     }
     let mut act: Option<Act> = None;
     let modal = egui::Modal::new(egui::Id::unique("import")).frame(crate::ui::widgets::dialog_frame(ui)).show(ui.ctx(), |ui| {
@@ -438,29 +414,6 @@ pub fn show(ui: &mut Ui, st: &mut State) {
                             ui.label(icon.rich_text().size(15.0).color(p.muted));
                             ui.label(text);
                         });
-                    }
-                    if !s.health.is_empty() {
-                        ui.horizontal(|ui| {
-                            ui.label(ICON_FAVORITE.rich_text().size(15.0).color(p.muted));
-                            ui.label("Health logs to import as yours:");
-                            let label = match &pv.health_member {
-                                Some(m) => format!("{m} ({})", s.health.iter().find(|(n, _)| n == m).map_or(0, |(_, c)| *c)),
-                                None => "None".into(),
-                            };
-                            ComboBox::from_id_salt("import-health").selected_text(label).show_ui(ui, |ui| {
-                                for (name, n) in &s.health {
-                                    if ui.selectable_label(pv.health_member.as_deref() == Some(name), format!("{name} ({n})")).clicked() {
-                                        act = Some(Act::Member(Some(name.clone())));
-                                    }
-                                }
-                                if ui.selectable_label(pv.health_member.is_none(), "None").clicked() {
-                                    act = Some(Act::Member(None));
-                                }
-                            });
-                        });
-                        if s.health.len() > 1 {
-                            ui.label(RichText::new("Logs belong to whoever logged them, so only one person's can become yours.").size(12.0).color(p.muted));
-                        }
                     }
                     warnings(ui, st, &s.warnings);
                 });
@@ -544,11 +497,6 @@ pub fn show(ui: &mut Ui, st: &mut State) {
             st.ui.import = None;
             st.open_page(id);
         }
-        Some(Act::Member(m)) => {
-            if let Some(ImportDialog { stage: Stage::Preview(pv), .. }) = &mut st.ui.import {
-                pv.health_member = m;
-            }
-        }
     }
     let _ = Route::Home;
 }
@@ -610,7 +558,7 @@ mod tests {
         assert!(left_out.is_empty());
         let names: Vec<&str> = files.iter().map(|(n, _)| n.as_str()).collect();
         assert_eq!(names, ["Vault/.obsidian/vault", "Vault/Inbox.md", "Vault/Notes/Idea.md"]);
-        let s = summarize(&files, Some("Asia/Seoul")).unwrap();
+        let s = summarize(&files).unwrap();
         assert_eq!((s.source, s.pages), (ImportSource::Obsidian, 4));
         assert!(collect(&[dir.path().join("missing")]).is_err());
     }

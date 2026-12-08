@@ -376,8 +376,6 @@ pub struct Palette {
     pub danger: Color32,
     pub selection: Color32,
     pub block_selection: Color32,
-    pub workout: Color32,
-    pub workout_chip: Color32,
 }
 
 impl Palette {
@@ -414,8 +412,6 @@ impl Palette {
                 danger: Color32::from_rgb(235, 87, 87),
                 selection: selection.gamma_multiply(0.45),
                 block_selection: selection.gamma_multiply(0.22),
-                workout: Color32::from_rgb(28, 58, 40),
-                workout_chip: Color32::from_rgb(46, 139, 87),
             }
         } else {
             Palette {
@@ -438,8 +434,6 @@ impl Palette {
                 danger: Color32::from_rgb(212, 76, 71),
                 selection: selection.gamma_multiply(0.28),
                 block_selection: selection.gamma_multiply(0.14),
-                workout: Color32::from_rgb(226, 244, 230),
-                workout_chip: Color32::from_rgb(46, 139, 87),
             }
         }
     }

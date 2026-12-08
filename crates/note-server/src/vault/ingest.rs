@@ -1,14 +1,14 @@
 //! Reading the vault into the cache: pages from their files (exactly from their sidecars
-//! while a file is unchanged), the health logs from `Health/`, and the sidecars another device wrote.
+//! while a file is unchanged), and the sidecars another device wrote.
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-use note_core::api::{HealthEntry, HealthKind, Id, Topic};
+use note_core::api::{Id, Topic};
 use note_core::doc::{Block, BlockDoc, BlockType, NewBlock, Placement, ROOT, extract};
-use note_core::import::{ImportFile, PlanOptions, data, plan_import};
+use note_core::import::{ImportFile, PlanOptions, plan_import};
 use note_core::position::{key_between_lenient, name_order};
-use note_core::vault::{self as layout, DataMeta, Merged, PageMeta, SavedBlock, TreePage, VaultMeta, hash, merge, restore_block};
+use note_core::vault::{self as layout, Merged, PageMeta, SavedBlock, TreePage, VaultMeta, hash, merge, restore_block};
 use rusqlite::params;
 use yrs::{ReadTxn, StateVector, Transact};
 
@@ -16,19 +16,16 @@ use super::files::{self, Seen};
 use super::write::{Context, render_page};
 use super::{PageRow, Synced, Vault, load_rows, save_json};
 use crate::AppState;
-use crate::db::{self, date_str, id_str};
-use crate::error::{ApiResult, AppError};
-
-/// The health log files, by the kind `data::parse_health` reads.
-pub(super) const HEALTH_FILES: [(&str, &str); 3] = [("Sleep", "Health/Sleep.md"), ("Diet", "Health/Diet.md"), ("Workouts", "Health/Workouts.md")];
+use crate::db::{self, id_str};
+use crate::error::ApiResult;
 
 fn is_md(path: &str) -> bool {
     path.to_lowercase().ends_with(".md")
 }
 
-/// Files that are the workspace's data, not pages.
+/// Files that are the workspace's data, not pages: uploads waiting for their page's folder.
 fn is_data(path: &str) -> bool {
-    path.starts_with(&format!("{}/", layout::HEALTH_DIR)) || path.starts_with(&format!("{}/", layout::ASSETS_DIR))
+    path.starts_with(&format!("{}/", layout::ASSETS_DIR))
 }
 
 fn read(root: &Path, rel: &str) -> Option<Vec<u8>> {
@@ -69,22 +66,11 @@ pub(super) async fn ingest(st: &AppState, vault: &Vault, s: &mut Synced, first: 
         }
         s.pages.insert(meta.id, meta);
     }
-    let data_changed = |file: &str, meta: &str| {
-        now.get(file).is_some_and(|seen| changed(file, seen)) || gone(file) || metas.get(meta).is_some_and(|seen| changed(meta, seen))
-    };
-    let health_changed = HEALTH_FILES.iter().any(|(_, f)| data_changed(f, layout::HEALTH_META));
-    let foods_changed = metas.get(layout::FOODS_META).is_some_and(|seen| changed(layout::FOODS_META, seen));
     let meta_changed = metas.get(layout::VAULT_META).is_some_and(|seen| changed(layout::VAULT_META, seen));
     let seen_before = s.seen.clone();
 
     if pages_changed || !foreign.is_empty() {
         pages(st, vault, s, &now, &foreign, first).await?;
-    }
-    if health_changed {
-        health(st, vault, s).await?;
-    }
-    if foods_changed {
-        foods(st, vault, s).await?;
     }
     if meta_changed {
         workspace_meta(st, vault, s).await?;
@@ -219,7 +205,6 @@ async fn pages(st: &AppState, vault: &Vault, s: &mut Synced, now: &HashMap<Strin
     let root = vault.root.clone();
     // Every note, and every other file by name (links to them become uploads).
     let paths: Vec<String> = now.keys().filter(|p| !is_data(p) || p.starts_with(&format!("{}/", layout::ASSETS_DIR))).cloned().collect();
-    let zone = st.config.time_zone.as_deref().and_then(note_core::import::zone);
     let (plan, hashes) = tokio::task::spawn_blocking(move || {
         use rayon::prelude::*;
         // Read and fingerprinted on every core.
@@ -233,7 +218,7 @@ async fn pages(st: &AppState, vault: &Vault, s: &mut Synced, now: &HashMap<Strin
             .collect();
         let hashes: HashMap<String, String> = read.iter().filter_map(|(f, h)| h.clone().map(|h| (f.path.clone(), h))).collect();
         let files: Vec<ImportFile> = read.into_iter().map(|(f, _)| f).collect();
-        (plan_import(&files, &PlanOptions { zone, now: chrono::Utc::now(), vault: true }), hashes)
+        (plan_import(&files, &PlanOptions { now: chrono::Utc::now(), vault: true }), hashes)
     })
     .await?;
 
@@ -664,139 +649,6 @@ async fn pages(st: &AppState, vault: &Vault, s: &mut Synced, now: &HashMap<Strin
     if wrote || !gone.is_empty() || first {
         notify(st, vault, [Topic::Pages { workspace: ws }, Topic::Links { workspace: ws }]);
     }
-    Ok(())
-}
-
-// ---------------------------------------------------------------------------
-// The health logs
-// ---------------------------------------------------------------------------
-
-/// The combined [`hash`] of data files (empty when none exists).
-pub(super) fn data_hash_of(root: &Path, paths: &[&str]) -> String {
-    let parts: Vec<String> = paths.iter().map(|p| read(root, p).map(|d| hash(&d)).unwrap_or_default()).collect();
-    if parts.iter().all(String::is_empty) { String::new() } else { hash(parts.join(",").as_bytes()) }
-}
-
-/// A health row as the logs hold it.
-fn health_key(input: &note_core::api::HealthInput) -> String {
-    serde_json::to_string(input).unwrap_or_default()
-}
-
-fn read_health(root: &Path, zone: Option<chrono_tz::Tz>) -> Vec<note_core::api::HealthInput> {
-    let mut out = Vec::new();
-    for (kind, path) in HEALTH_FILES {
-        if let Some(d) = read(root, path) {
-            out.extend(data::parse_health(kind, &String::from_utf8_lossy(&d), zone).0.into_iter().map(|r| r.input));
-        }
-    }
-    out
-}
-
-async fn health(st: &AppState, vault: &Vault, s: &mut Synced) -> anyhow::Result<()> {
-    let ws = vault.workspace();
-    let user = vault.user();
-    if let Some(meta) = read_json::<DataMeta<HealthEntry>>(&vault.root, layout::HEALTH_META) {
-        s.health = meta;
-    }
-    let paths: Vec<&str> = HEALTH_FILES.iter().map(|(_, p)| *p).collect();
-    let file_hash = data_hash_of(&vault.root, &paths);
-    let entries = st.db.run(move |c| crate::health::all_entries(c, ws)).await?;
-    let zone = st.config.time_zone.as_deref().and_then(note_core::import::zone);
-    let names: HashMap<Id, String> = HashMap::from([(user, String::new())]);
-    let target: Vec<HealthEntry> = if file_hash == s.health.file_hash {
-        if s.health.items.is_empty() { entries.clone() } else { s.health.items.iter().cloned().map(|e| HealthEntry { user_id: user, workspace_id: ws, ..e }).collect() }
-    } else {
-        let rows = read_health(&vault.root, zone);
-        let old = if entries.is_empty() { s.health.items.clone() } else { entries.clone() };
-        // Each old entry as it reads back from its own row.
-        let old_keys: Vec<String> = old
-            .iter()
-            .map(|e| {
-                let (kind, path) = HEALTH_FILES[match e.data.kind() {
-                    HealthKind::Sleep => 0,
-                    HealthKind::Meal => 1,
-                    HealthKind::Workout => 2,
-                }];
-                note_core::export::health_markdown(std::slice::from_ref(e), &names)
-                    .into_iter()
-                    .find(|(f, _)| f == path)
-                    .and_then(|(_, md)| data::parse_health(kind, &md, zone).0.into_iter().next())
-                    .map(|r| health_key(&r.input))
-                    .unwrap_or_default()
-            })
-            .collect();
-        let new_keys: Vec<String> = rows.iter().map(health_key).collect();
-        layout::pair(&old_keys, &new_keys)
-            .into_iter()
-            .zip(rows)
-            .filter_map(|(m, input)| match m {
-                Some(i) => Some(HealthEntry { user_id: user, workspace_id: ws, ..old[i].clone() }),
-                None => {
-                    let input = note_core::health::validate_input(&input).ok()?;
-                    Some(HealthEntry { id: Id::new_v4(), workspace_id: ws, user_id: user, date: input.date, note: input.note, created_at: db::now(), data: input.data })
-                }
-            })
-            .collect()
-    };
-    let same = entries.len() == target.len() && target.iter().all(|t| entries.iter().any(|e| e == t));
-    if !same {
-        let target2 = target.clone();
-        st.db
-            .write(move |tx| {
-                tx.execute("DELETE FROM health_entries WHERE workspace_id = ?", [id_str(ws)])?;
-                for e in &target2 {
-                    tx.execute(
-                        "INSERT INTO health_entries (id, workspace_id, user_id, kind, date, note, data, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                        params![
-                            id_str(e.id),
-                            id_str(ws),
-                            id_str(user),
-                            e.data.kind().as_str(),
-                            date_str(e.date),
-                            e.note,
-                            serde_json::to_string(&e.data).map_err(AppError::internal)?,
-                            db::ts(e.created_at),
-                            db::now_ts()
-                        ],
-                    )?;
-                }
-                Ok(())
-            })
-            .await?;
-        notify(st, vault, [Topic::Health { workspace: ws }]);
-    }
-    let names = super::write::member_names(st, vault).await?;
-    let rendered: String = note_core::export::health_markdown(&target, &names).into_iter().map(|(_, md)| md).collect();
-    s.health = DataMeta { file_hash, rendered_hash: hash(rendered.as_bytes()), items: target };
-    let seen = save_json(&vault.root, layout::HEALTH_META, &s.health)?;
-    s.seen.insert(layout::HEALTH_META.into(), seen);
-    Ok(())
-}
-
-/// Foods from `.notes/foods.json`, which another device (or an earlier cache) wrote.
-async fn foods(st: &AppState, vault: &Vault, s: &mut Synced) -> anyhow::Result<()> {
-    let Some(meta) = read_json::<DataMeta<note_core::api::Food>>(&vault.root, layout::FOODS_META) else { return Ok(()) };
-    let ws = vault.workspace();
-    let current = st.db.run(move |c| crate::health::all_foods(c, ws)).await?;
-    let wanted: Vec<note_core::api::Food> = meta.items.iter().cloned().map(|f| note_core::api::Food { workspace_id: ws, ..f }).collect();
-    if !wanted.is_empty() && wanted != current {
-        let rows = wanted.clone();
-        st.db
-            .write(move |tx| {
-                tx.execute("DELETE FROM health_foods WHERE workspace_id = ?", [id_str(ws)])?;
-                let now = db::now_ts();
-                for f in &rows {
-                    tx.execute(
-                        "INSERT INTO health_foods (id, workspace_id, created_by, name, brand, unit, serving_amount, nutrients, created_at, updated_at) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?)",
-                        params![id_str(f.id), id_str(ws), f.name, f.brand, f.unit.as_str(), f.serving_amount, serde_json::to_string(&f.nutrients).map_err(AppError::internal)?, now, now],
-                    )?;
-                }
-                Ok(())
-            })
-            .await?;
-        notify(st, vault, [Topic::Foods { workspace: ws }]);
-    }
-    s.foods = DataMeta { items: wanted, ..meta };
     Ok(())
 }
 

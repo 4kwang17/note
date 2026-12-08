@@ -19,7 +19,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use note_core::api::{Id, Topic};
-use note_core::vault::{FoodsMeta, HealthMeta, PageMeta, VaultMeta};
+use note_core::vault::{PageMeta, VaultMeta};
 use rusqlite::params;
 
 use crate::AppState;
@@ -37,18 +37,16 @@ const POLL: Duration = Duration::from_secs(30);
 pub(crate) struct Dirty {
     pages: HashSet<Id>,
     tree: bool,
-    health: bool,
-    foods: bool,
     meta: bool,
 }
 
 impl Dirty {
     fn any(&self) -> bool {
-        !self.pages.is_empty() || self.tree || self.health || self.foods || self.meta
+        !self.pages.is_empty() || self.tree || self.meta
     }
 
     fn everything() -> Dirty {
-        Dirty { pages: HashSet::new(), tree: true, health: true, foods: true, meta: true }
+        Dirty { pages: HashSet::new(), tree: true, meta: true }
     }
 }
 
@@ -56,8 +54,6 @@ impl Dirty {
 #[derive(Default)]
 pub(crate) struct Synced {
     pages: HashMap<Id, PageMeta>,
-    health: HealthMeta,
-    foods: FoodsMeta,
     meta: VaultMeta,
     /// Files by path, as last read or written.
     seen: HashMap<String, Seen>,
@@ -99,10 +95,8 @@ impl Vault {
             let mut d = self.dirty.lock().expect("vault");
             match topic {
                 Topic::Pages { .. } | Topic::Shares => d.tree = true,
-                Topic::Health { .. } | Topic::Profile => d.health = true,
-                Topic::Foods { .. } => d.foods = true,
                 Topic::Workspaces | Topic::Favorites => d.meta = true,
-                Topic::Members { .. } | Topic::Invites { .. } | Topic::Links { .. } => return,
+                Topic::Members { .. } | Topic::Invites { .. } | Topic::Links { .. } | Topic::Profile => return,
             }
         }
         self.wake.notify_one();
@@ -314,12 +308,6 @@ async fn resume(st: &AppState, vault: &Vault, s: &mut Synced) -> anyhow::Result<
     })
     .await??;
     let unchanged = |path: &str| std::fs::metadata(files::abs(&vault.root, path)).ok().map(|m| Seen::of(&m)).is_some_and(|now| seen.get(path) == Some(&now));
-    if unchanged(note_core::vault::HEALTH_META) {
-        s.health = ingest::read_json(&vault.root, note_core::vault::HEALTH_META).unwrap_or_default();
-    }
-    if unchanged(note_core::vault::FOODS_META) {
-        s.foods = ingest::read_json(&vault.root, note_core::vault::FOODS_META).unwrap_or_default();
-    }
     if unchanged(note_core::vault::VAULT_META) {
         s.meta = ingest::read_json(&vault.root, note_core::vault::VAULT_META).unwrap_or_default();
     }

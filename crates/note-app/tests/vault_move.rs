@@ -1,12 +1,11 @@
-//! Moving notes kept in the built-in server's database into a vault: pages, files and the
-//! caller's health logs come along.
+//! Moving notes kept in the built-in server's database into a vault: pages and files come
+//! along.
 
 use std::time::{Duration, Instant};
 
 use egui_kittest::Harness;
 use note_app::NotesApp;
 use note_app::prefs::ServerChoice;
-use note_core::api::{HealthData, HealthEntry, HealthInput, Intensity, WorkoutData};
 
 mod common;
 
@@ -36,9 +35,6 @@ fn move_into_a_vault() {
             .rt
             .block_on(api.post("/api/pages", &note_core::api::CreatePage { workspace_id: ws, title: "Trip".into(), ..Default::default() }))
             .unwrap();
-        let day = chrono::NaiveDate::from_ymd_opt(2026, 10, 20).unwrap();
-        let run = HealthInput { date: day, note: String::new(), data: HealthData::Workout(WorkoutData { activity: "Run".into(), duration_sec: 1800, distance_km: Some(5.0), intensity: Intensity::Medium, calories: None }) };
-        let _: HealthEntry = st.net.rt.block_on(api.post(&format!("/api/workspaces/{ws}/health"), &run)).unwrap();
     }
     let vault = target.path().join("Moved");
     h.state_mut().state.move_to_vault(vault.clone());
@@ -47,11 +43,9 @@ fn move_into_a_vault() {
     let titles: Vec<&str> = st.pages.values().filter(|p| p.deleted_at.is_none()).map(|p| p.title.as_str()).collect();
     assert_eq!(titles.iter().filter(|t| **t == "Getting started").count(), 1, "no second welcome page: {titles:?}");
     let start = Instant::now();
-    while !(vault.join("Trip.md").exists() && vault.join("Health/Workouts.md").exists()) {
+    while !vault.join("Trip.md").exists() {
         h.step();
         std::thread::sleep(Duration::from_millis(30));
         assert!(start.elapsed() < Duration::from_secs(20), "the files: {:?}", std::fs::read_dir(&vault).unwrap().collect::<Vec<_>>());
     }
-    let workouts = std::fs::read_to_string(vault.join("Health/Workouts.md")).unwrap();
-    assert!(workouts.contains("| 2026-10-20 |") && workouts.contains("| Run |"), "{workouts}");
 }

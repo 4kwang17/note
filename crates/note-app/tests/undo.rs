@@ -79,7 +79,7 @@ fn new_page(h: &mut Harness<'_, NotesApp>, lines: &[&str]) {
 fn reopen(h: &mut Harness<'_, NotesApp>, expected: &[&str], when: &str) {
     pause(h);
     let page = h.state().state.editor.as_ref().unwrap().page_id;
-    h.state_mut().state.navigate(Route::Health);
+    h.state_mut().state.navigate(Route::Settings);
     h.run_steps(3);
     h.state_mut().state.open_page(page);
     wait(h, "the page again", |st| st.editor.as_ref().is_some_and(|e| e.synced && e.page_id == page));

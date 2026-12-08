@@ -144,8 +144,8 @@
         <table>
           <thead><tr><th>Crate</th><th>What it holds</th></tr></thead>
           <tbody>
-            <tr><td><code>note-core</code></td><td>Page bodies as Yjs documents, rich text, Markdown in and out, fractional ordering keys, access rules (<code>tree.rs</code>), import planning, export, vault layout and sidecars, health rules, date keys (<code>dates.rs</code>), API types.</td></tr>
-            <tr><td><code>note-server</code></td><td>Axum and SQLite. Pages, sharing, live sync over a WebSocket, search (FTS5 trigram), files, import and export, health, keeping a vault in step (<code>vault/</code>), and hosted pages (<code>hosted/</code>). Access checks sit in the handlers.</td></tr>
+            <tr><td><code>note-core</code></td><td>Page bodies as Yjs documents, rich text, Markdown in and out, fractional ordering keys, access rules (<code>tree.rs</code>), import planning, export, vault layout and sidecars, API types.</td></tr>
+            <tr><td><code>note-server</code></td><td>Axum and SQLite. Pages, sharing, live sync over a WebSocket, search (FTS5 trigram), files, import and export, keeping a vault in step (<code>vault/</code>), and hosted pages (<code>hosted/</code>). Access checks sit in the handlers.</td></tr>
             <tr><td><code>note-app</code></td><td>eframe and egui. The block editor, the screens, the client (<code>net.rs</code>), the file reader, reading aloud and dictation, asking AI, and the one-window rule.</td></tr>
           </tbody>
         </table>
@@ -168,7 +168,7 @@
         <li><strong>Vault</strong> is the default. A first run opens <code>NOTE/</code> in the Notes folder. Requests go straight to the router (<code>note_server::embedded</code>) and live editing runs over in-memory channels. There is one implicit user, so sign-in, sharing, members and invites are hidden.</li>
         <li><strong>Local</strong> hosts a server on this computer for other people, with email and password accounts. Network sharing binds it to every interface after a restart.</li>
         <li><strong>Remote</strong> connects to someone else's note-server.</li>
-        <li><strong>Guest</strong> is a single hosted page joined from the start screen. Search, Health, sharing, export and import are off, and <strong>Leave</strong> returns to the vault you came from.</li>
+        <li><strong>Guest</strong> is a single hosted page joined from the start screen. Search, sharing, export and import are off, and <strong>Leave</strong> returns to the vault you came from.</li>
       </ul>
 
       <div class="callout">
@@ -193,7 +193,7 @@ a1    Flights</code></pre>
       <ul>
         <li>One WebSocket per session. Subscribing to a page exchanges state vectors, so each side sends exactly what the other lacks; after that, edits travel as Yjs updates.</li>
         <li>The server keeps open pages in memory, saves them every second, and derives search text and <code>[[link]]</code> rows from them.</li>
-        <li>Change notices on the same socket ("pages changed", "health changed") keep sidebars and views fresh. Edits made offline are sent when the connection returns.</li>
+        <li>Change notices on the same socket ("pages changed", "members changed") keep sidebars and views fresh. Edits made offline are sent when the connection returns.</li>
         <li>Who may view, edit or share a page is decided in <code>note_core::tree</code>. The server applies it on every request and every subscription, and re-checks open pages the moment a share changes.</li>
       </ul>
 
@@ -205,7 +205,6 @@ a1    Flights</code></pre>
 ├── Trip plan/            its sub-pages, and the pictures and files added to it
 │   ├── Packing list.md
 │   └── map.png
-├── Health/               Sleep.md, Diet.md and Workouts.md, as tables
 ├── .notes/               what Markdown can't hold: exact blocks, icons, order, ids
 ├── .trash/               pages in the Trash, each with its folder
 └── .deleted/             pages deleted from the Trash, until you empty it</code></pre>

@@ -5,7 +5,6 @@ pub mod code_edit;
 pub mod emoji;
 pub mod files;
 pub mod highlight;
-pub mod health;
 pub mod host;
 pub mod icons;
 pub mod images;
@@ -46,7 +45,6 @@ pub struct UiState {
     pub host: Option<host::HostDialog>,
     pub import: Option<import::ImportDialog>,
     pub sidebar: sidebar::SidebarState,
-    pub health: health::HealthState,
     pub settings: settings::SettingsState,
     /// The Ask AI panel beside pages.
     pub ask: ask::AskPanel,
@@ -63,7 +61,6 @@ pub struct UiState {
 
 impl UiState {
     pub fn on_workspace_change(&mut self) {
-        self.health = health::HealthState::default();
         self.settings = settings::SettingsState::default();
         self.backlinks.clear();
         self.search = None;
@@ -79,8 +76,6 @@ impl UiState {
     /// Marks data a server notice says changed.
     pub fn invalidate(&mut self, topic: &Topic) {
         match topic {
-            Topic::Health { .. } => self.health.invalidate(),
-            Topic::Foods { .. } => self.health.invalidate_foods(),
             Topic::Links { .. } => self.backlinks.clear(),
             Topic::Members { .. } => self.settings.invalidate(),
             Topic::Invites { .. } => self.settings.invalidate(),
@@ -89,8 +84,6 @@ impl UiState {
     }
 
     pub fn invalidate_all(&mut self) {
-        self.health.invalidate();
-        self.health.invalidate_foods();
         self.settings.invalidate();
         self.backlinks.clear();
     }
@@ -137,7 +130,6 @@ pub fn show(ui: &mut Ui, st: &mut State) {
 fn window_title(ui: &Ui, st: &State) {
     let title = match &st.route {
         Route::Page(id) => format!("{} — Notes", st.page_title(*id)),
-        Route::Health => "Health — Notes".into(),
         Route::Settings => "Settings — Notes".into(),
         Route::Home => "Notes".into(),
         Route::File(path) => format!("{} — Notes", path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned())),
@@ -208,7 +200,6 @@ fn shell(ui: &mut Ui, st: &mut State) -> egui::Rect {
     ask::show(ui, st);
     let main = egui::CentralPanel::no_frame().show(ui, |ui| match st.route.clone() {
         Route::Page(id) => page::show(ui, st, id),
-        Route::Health => health::show(ui, st),
         Route::Settings => settings::show(ui, st),
         Route::Home => home(ui, st),
         Route::File(_) => files::main(ui, st),

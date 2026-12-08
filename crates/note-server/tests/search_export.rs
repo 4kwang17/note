@@ -8,10 +8,7 @@ use std::io::Read;
 use std::time::Duration;
 
 use common::*;
-use note_core::api::{
-    Asset, HealthData, HealthEntry, HealthInput, Id, Intensity, MealData, MealType, Role, ShareRole,
-    SleepData, UpdatePage, WorkoutData,
-};
+use note_core::api::{Asset, Id, Role, ShareRole, UpdatePage};
 
 /// A word no other page contains.
 fn word() -> String {
@@ -439,7 +436,7 @@ async fn a_tree_exports_as_a_zip_of_what_the_caller_sees() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_workspace_exports_its_pages_and_health_logs() {
+async fn a_workspace_exports_its_pages() {
     let server = Server::start().await;
     let owner = server.signup_named("owner@example.com", "Olive").await;
     let member = server.signup_named("member@example.com", "Max").await;
@@ -459,17 +456,6 @@ async fn a_workspace_exports_its_pages_and_health_logs() {
     live.edit(&doc, append_image(pic.id, "")).await;
     live.close().await;
 
-    let day = chrono::NaiveDate::from_ymd_opt(2026, 10, 9).unwrap();
-    let at = |h: u32| chrono::NaiveDate::from_ymd_opt(2026, 10, 9).unwrap().and_hms_opt(h, 0, 0).unwrap().and_utc();
-    let entries = [
-        HealthData::Sleep(SleepData { bed_at: at(0), wake_at: at(7), quality: Some(4) }),
-        HealthData::Meal(MealData { meal: MealType::Lunch, description: "Bibimbap".into(), calories: Some(600), protein_g: Some(25), items: vec![] }),
-        HealthData::Workout(WorkoutData { activity: "Run".into(), duration_sec: 1800, distance_km: Some(5.0), intensity: Intensity::Medium, calories: None }),
-    ];
-    for data in entries {
-        let _: HealthEntry = member.api.post(&format!("/api/workspaces/{ws}/health"), &HealthInput { date: day, note: String::new(), data }).await.unwrap();
-    }
-
     let ws_id = ws.to_string();
     let file = export(&owner, &[("scope", "workspace"), ("workspace", &ws_id)]).await.unwrap();
     assert_eq!(file.content_type, "application/zip");
@@ -477,7 +463,7 @@ async fn a_workspace_exports_its_pages_and_health_logs() {
     let files = unzip(&file.bytes);
     let paths: Vec<&str> = files.keys().map(String::as_str).collect();
     let asset_path = format!("assets/{}-pic.png", pic.id);
-    for expected in ["Alpha.md", "Beta/Beta.md", "Beta/Child.md", "Getting started.md", "Health/Sleep.md", "Health/Diet.md", "Health/Workouts.md", asset_path.as_str()] {
+    for expected in ["Alpha.md", "Beta/Beta.md", "Beta/Child.md", "Getting started.md", asset_path.as_str()] {
         assert!(paths.contains(&expected), "{expected} missing from {paths:?}");
     }
     // Only what the exporting member can see.
@@ -488,9 +474,6 @@ async fn a_workspace_exports_its_pages_and_health_logs() {
     assert!(alpha_md.contains("[Child](Beta/Child.md)"), "{alpha_md}");
     assert!(alpha_md.contains(&format!("({asset_path})")), "{alpha_md}");
     assert!(!alpha_md.contains(&secret.to_string()), "{alpha_md}");
-    assert!(text(&files, "Health/Sleep.md").contains("Max"));
-    assert!(text(&files, "Health/Diet.md").contains("Bibimbap"));
-    assert!(text(&files, "Health/Workouts.md").contains("Run"));
     assert!(text(&files, "Getting started.md").starts_with("# 👋 Getting started"));
 
     // The member's export has their page but not the owner's.

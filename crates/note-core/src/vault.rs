@@ -1,8 +1,7 @@
 //! A workspace kept as a folder of Markdown files: a vault, as in Obsidian.
 //!
 //! Each page is `Title.md`; its sub-pages sit in the folder `Title/` beside it. A page with
-//! sub-pages and no text of its own may be just the folder. Uploads go to their page's folder,
-//! the health logs to `Health/`, as an export writes them.
+//! sub-pages and no text of its own may be just the folder. Uploads go to their page's folder.
 //! The files are what counts: other apps may change them, and the app reads them back
 //! (with [`crate::import::plan_import`] in vault mode).
 //!
@@ -15,7 +14,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use serde::{Deserialize, Serialize};
 
-use crate::api::{Food, HealthEntry, Id};
+use crate::api::Id;
 use crate::doc::markdown::blocks_to_markdown;
 use crate::doc::{Block, BlockProps, BlockType, NewBlock};
 use crate::export::{UNTITLED, dedupe_name, safe_name};
@@ -30,15 +29,10 @@ pub const DELETED_DIR: &str = ".deleted";
 /// Files uploaded in the app land here; the vault writer then moves each into its page's
 /// folder (`Title/` beside `Title.md`).
 pub const ASSETS_DIR: &str = "assets";
-/// The health logs, as an export writes them.
-pub const HEALTH_DIR: &str = "Health";
-pub const HEALTH_META: &str = ".notes/health.json";
-pub const FOODS_META: &str = ".notes/foods.json";
 pub const VAULT_META: &str = ".notes/vault.json";
 
-/// Names a page can't take at the root (compared ignoring case): the uploads and the health
-/// logs.
-const RESERVED: [&str; 2] = ["assets", "health"];
+/// Names a page can't take at the root (compared ignoring case): the uploads.
+const RESERVED: [&str; 1] = ["assets"];
 
 /// A page's file: `{base}.md`, or `{base}/{name}.md` when it sits `inside` its folder.
 pub fn file_of(base: &str, inside: bool) -> String {
@@ -266,26 +260,6 @@ pub struct PageMeta {
     pub blocks: Vec<SavedBlock>,
 }
 
-/// The health logs (or foods) as last synced with their Markdown.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct DataMeta<T> {
-    #[serde(default)]
-    pub file_hash: String,
-    #[serde(default)]
-    pub rendered_hash: String,
-    #[serde(default = "Vec::new")]
-    pub items: Vec<T>,
-}
-
-impl<T> Default for DataMeta<T> {
-    fn default() -> Self {
-        DataMeta { file_hash: String::new(), rendered_hash: String::new(), items: Vec::new() }
-    }
-}
-
-pub type HealthMeta = DataMeta<HealthEntry>;
-pub type FoodsMeta = DataMeta<Food>;
-
 /// The workspace's own settings.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct VaultMeta {
@@ -363,7 +337,7 @@ mod tests {
             tp(1, None, "Trips", "a0", None),
             tp(2, Some(1), "Japan", "a0", None),
             tp(3, Some(1), "japan", "a1", None),
-            tp(4, None, "Health", "a1", None),
+            tp(4, None, "Assets", "a1", None),
             tp(5, None, "a/b: c?", "a2", None),
             tp(6, None, "", "a3", None),
         ];
@@ -371,7 +345,7 @@ mod tests {
         assert_eq!(l[&id(1)], "Trips");
         assert_eq!(l[&id(2)], "Trips/Japan");
         assert_eq!(l[&id(3)], "Trips/japan (2)");
-        assert_eq!(l[&id(4)], "Health (2)", "the health logs' name is taken at the root");
+        assert_eq!(l[&id(4)], "Assets (2)", "the uploads' folder's name is taken at the root");
         assert_eq!(l[&id(5)], "ab c");
         assert_eq!(l[&id(6)], "Untitled");
     }

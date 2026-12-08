@@ -1,5 +1,4 @@
-//! What a new workspace starts with: the default foods, and for a new account a
-//! "Getting started" page.
+//! What a new workspace starts with: for a new account, a "Getting started" page.
 
 use note_core::api::Id;
 use note_core::doc::{BlockDoc, BlockProps, BlockType, NewBlock, Placement, ROOT, extract};
@@ -7,12 +6,11 @@ use note_core::rich::{MarkPatch, Marks, RichText};
 use rusqlite::{Transaction, params};
 use yrs::{Doc, ReadTxn, StateVector, Transact};
 
-use crate::db::{self, id_str};
+use crate::db::id_str;
 use crate::error::ApiResult;
 use crate::pages::insert_page;
 
 pub fn seed_workspace(tx: &Transaction, workspace: Id, user: Id, personal: bool) -> ApiResult<()> {
-    seed_foods(tx, workspace)?;
     if personal {
         welcome_page(tx, workspace, user, false)?;
     }
@@ -30,28 +28,6 @@ pub fn welcome_page(tx: &Transaction, workspace: Id, user: Id, vault: bool) -> A
         let text = extract::plain_text(&BlockDoc::new(&doc).read(&doc.transact()));
         tx.execute("UPDATE pages SET content_text = ? WHERE id = ?", params![text, id_str(id)])?;
         crate::search::index_body(tx, id, &text)?;
-    }
-    Ok(())
-}
-
-fn seed_foods(tx: &Transaction, workspace: Id) -> ApiResult<()> {
-    let now = db::now_ts();
-    for food in note_core::health::default_foods() {
-        tx.execute(
-            "INSERT INTO health_foods (id, workspace_id, created_by, name, brand, unit, serving_amount, nutrients, created_at, updated_at)
-             VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?)",
-            params![
-                id_str(Id::new_v4()),
-                id_str(workspace),
-                food.name,
-                food.brand,
-                food.unit.as_str(),
-                food.serving_amount,
-                serde_json::to_string(&food.nutrients).unwrap_or_else(|_| "{}".into()),
-                now,
-                now
-            ],
-        )?;
     }
     Ok(())
 }
@@ -87,7 +63,7 @@ pub fn welcome_body(vault: bool) -> Vec<u8> {
     let blocks = BlockDoc::new(&doc);
     let list = |kind: BlockType, items: &[RichText]| items.iter().map(|t| NewBlock::new(kind).with_text(t.clone())).collect::<Vec<_>>();
     let mut content = vec![
-        NewBlock::paragraph(text("Welcome to Notes — pages inside pages, a health log and a reader for your documents, all in one place.")),
+        NewBlock::paragraph(text("Welcome to Notes — pages inside pages and a reader for your documents, all in one place.")),
         NewBlock::new(BlockType::Heading).with_props(BlockProps::heading(2)).with_text(text("Writing")),
     ];
     content.extend(list(
@@ -105,7 +81,7 @@ pub fn welcome_body(vault: bool) -> Vec<u8> {
         BlockType::Todo,
         &[
             with_bold("Create a page with + in the sidebar", "+"),
-            text("Log a workout in Health"),
+            text("Open a document with ⌘O to read it"),
         ],
     );
     todos[0].props.checked = false;

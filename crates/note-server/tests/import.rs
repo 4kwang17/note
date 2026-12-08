@@ -1,15 +1,12 @@
-//! Imports: a workspace export comes back whole (pages, files, health logs) and a second import
-//! adds no health logs twice; Notion and Obsidian files;
-//! whose health logs; who may import; large uploads.
+//! Imports: a workspace export comes back whole (pages and files); Notion and Obsidian files;
+//! who may import; large uploads.
 
 mod common;
 
 use std::io::Write;
 
 use common::*;
-use note_core::api::{
-    CreatePage, HealthData, HealthEntry, HealthInput, Id, ImportOptions, ImportResult, Intensity, Page, Role, SleepData, WorkoutData,
-};
+use note_core::api::{CreatePage, Id, ImportOptions, ImportResult, Page, Role};
 use note_core::doc::BlockType;
 
 fn zip_of(files: &[(&str, &[u8])]) -> Vec<u8> {
@@ -19,14 +16,6 @@ fn zip_of(files: &[(&str, &[u8])]) -> Vec<u8> {
         w.write_all(data).unwrap();
     }
     w.finish().unwrap().into_inner()
-}
-
-fn seoul() -> ImportOptions {
-    ImportOptions { time_zone: Some("Asia/Seoul".into()), ..Default::default() }
-}
-
-async fn health(user: &User, ws: Id) -> Vec<HealthEntry> {
-    user.api.get(&format!("/api/workspaces/{ws}/health?from=2000-01-01&to=2100-01-01")).await.unwrap()
 }
 
 fn by_title<'a>(pages: &'a [Page], ws: Id, title: &str) -> &'a Page {
@@ -40,7 +29,7 @@ async fn a_workspace_export_comes_back_whole() {
     let ws = ann.ws;
 
     // Pages: a parent with a sub-page (made from the sidebar, so its body shows it) and an
-    // uploaded image, and health logs.
+    // uploaded image.
     let trip: Page = ann.api.post("/api/pages", &CreatePage { workspace_id: ws, title: "Trip".into(), icon: Some("✈️".into()), ..Default::default() }).await.unwrap();
     let _packing: Page = ann.api.post("/api/pages", &CreatePage { workspace_id: ws, parent_id: Some(trip.id), title: "Packing".into(), add_block: true, ..Default::default() }).await.unwrap();
     let asset = ann.upload(trip.id, "map.png", "image/png", PNG).await.unwrap();
@@ -52,19 +41,13 @@ async fn a_workspace_export_comes_back_whole() {
         live.close().await;
     }
     write_body(&server, &ann, trip.id, &["Last line"]).await;
-    // Slept 23:00–07:00 in Seoul, woke on the 9th.
-    let sleep = HealthData::Sleep(SleepData { bed_at: "2026-10-08T14:00:00Z".parse().unwrap(), wake_at: "2026-10-08T22:00:00Z".parse().unwrap(), quality: Some(4) });
-    let run = HealthData::Workout(WorkoutData { activity: "Run".into(), duration_sec: 2400, distance_km: Some(8.0), intensity: Intensity::High, calories: Some(350) });
-    for (date, data) in [("2026-10-09", sleep.clone()), ("2026-10-10", run.clone())] {
-        let _: HealthEntry = ann.api.post(&format!("/api/workspaces/{ws}/health"), &HealthInput { date: date.parse().unwrap(), note: String::new(), data }).await.unwrap();
-    }
 
     let zip = ann.api.download_query("/api/export", &[("scope", "workspace"), ("workspace", &ws.to_string())]).await.unwrap().bytes;
 
     // Into a new workspace.
     let ws2 = ann.workspace("Copy").await;
-    let result = ann.api.import(ws2, vec![("export.zip", zip.clone())], &seoul()).await.unwrap();
-    assert_eq!((result.files, result.health), (1, 2), "{result:?}");
+    let result = ann.api.import(ws2, vec![("export.zip", zip)], &ImportOptions::default()).await.unwrap();
+    assert_eq!(result.files, 1, "{result:?}");
     assert!(result.warnings.is_empty(), "{:?}", result.warnings);
     let tree = ann.tree(ws2).await;
     let trip2 = by_title(&tree.pages, ws2, "Trip");
@@ -85,45 +68,9 @@ async fn a_workspace_export_comes_back_whole() {
     assert_ne!(new_asset, asset.id);
     assert_eq!(ann.api.download(&format!("/api/assets/{new_asset}")).await.unwrap().bytes, PNG);
 
-    // The health logs are Ann's again, at the same times.
-    let logs = health(&ann, ws2).await;
-    assert_eq!(logs.len(), 2);
-    assert!(logs.iter().all(|e| e.user_id == ann.id()));
-    assert!(logs.iter().any(|e| e.data == sleep && e.date.to_string() == "2026-10-09"));
-    assert!(logs.iter().any(|e| e.data == run));
-
     // Searchable.
     assert!(ann.search_ids(ws2, "snacks").await.contains(&trip2.id));
 
-    // Again: the pages come twice (as with any import), the logs don't.
-    let again = ann.api.import(ws2, vec![("export.zip", zip)], &seoul()).await.unwrap();
-    assert_eq!(again.health, 0);
-    assert_eq!(again.warnings, vec!["2 health entries were already logged"]);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn health_logs_are_imported_as_the_chosen_members() {
-    let server = Server::start().await;
-    let bob = server.signup_named("bob@example.com", "Bob").await;
-    let table = "# Workouts\n\n| Date | Member | Activity | Duration | Distance (km) | Pace (min/km) | Intensity | Calories | Note |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- |\n| 2026-10-10 | Ann | Yoga | 30:00 |  |  | low |  |  |\n| 2026-10-10 | Bob | Swim | 45:00 |  |  | medium |  |  |\n| 2026-10-11 | Bob | Swim | 40:00 |  |  | medium |  |  |\n";
-    let zip = zip_of(&[("Health/Workouts.md", table.as_bytes())]);
-
-    // Named like the caller: Bob's.
-    let r = bob.api.import(bob.ws, vec![("w.zip", zip.clone())], &ImportOptions::default()).await.unwrap();
-    assert_eq!((r.pages, r.health), (0, 2));
-    assert_eq!(r.warnings, vec!["Health logs of Ann weren't imported: logs can only be imported as your own"]);
-    // Chosen: Ann's, as Bob's.
-    let ws = bob.workspace("Other").await;
-    let r = bob.api.import(ws, vec![("w.zip", zip.clone())], &ImportOptions { health_member: Some("Ann".into()), ..Default::default() }).await.unwrap();
-    assert_eq!(r.health, 1);
-    let logs = health(&bob, ws).await;
-    assert!(matches!(&logs[0].data, HealthData::Workout(w) if w.activity == "Yoga"));
-    assert_eq!(logs[0].user_id, bob.id());
-    // None.
-    let ws3 = bob.workspace("Third").await;
-    let err = bob.api.import(ws3, vec![("w.zip", zip)], &ImportOptions { health_member: Some(String::new()), ..Default::default() }).await;
-    let r = err.unwrap();
-    assert_eq!(r.health, 0);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -188,7 +135,7 @@ async fn who_may_import_and_what_is_refused() {
     // Inside a page the viewer may edit through a share: allowed.
     let shared = owner.page("Shared").await;
     owner.share(shared, viewer.email(), note_core::api::ShareRole::Editor).await;
-    let r = viewer.api.import(owner.ws, md(), &ImportOptions { parent: Some(shared), ..Default::default() }).await.unwrap();
+    let r = viewer.api.import(owner.ws, md(), &ImportOptions { parent: Some(shared) }).await.unwrap();
     assert_eq!(r.pages, 1);
     let tree = owner.tree(owner.ws).await;
     let a = by_title(&tree.pages, owner.ws, "A");

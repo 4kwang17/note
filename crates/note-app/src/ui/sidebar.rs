@@ -1,4 +1,4 @@
-//! The sidebar: Health, the page tree in sections with drag and drop (between rows, onto the
+//! The sidebar: the page tree in sections with drag and drop (between rows, onto the
 //! Notes or Private heading for the top level, into the open page's body, and from sub-page
 //! blocks of the page), and Search and Settings pinned under them. A vault's tree is one
 //! section, Notes (its favourites on top, the trash last; the vault's menu on its heading); a
@@ -65,8 +65,6 @@ pub fn show(ui: &mut Ui, st: &mut State) {
 
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 1.0;
-        health(ui, st);
-        ui.add_space(8.0);
         sections(ui, st);
         ui.add_space(40.0);
     });
@@ -154,13 +152,6 @@ fn sections(ui: &mut Ui, st: &mut State) {
         }
         ui.add_space(12.0);
         trash_section(ui, st, &groups.trash);
-    }
-}
-
-/// The health log (a guest's page has none of its own).
-fn health(ui: &mut Ui, st: &mut State) {
-    if !st.is_guest() {
-        nav_row(ui, st, ICON_FAVORITE, "Health", None, st.route == Route::Health, |st| st.navigate(Route::Health));
     }
 }
 
@@ -257,7 +248,7 @@ fn top_level_drop(ui: &mut Ui, st: &mut State, heading: Rect) {
 /// The rail's width, its frame's margins included.
 pub const RAIL: f32 = 52.0;
 
-/// The sidebar as a rail of icons: Health, Notes (its tree pops out over the page and goes once
+/// The sidebar as a rail of icons: Notes (its tree pops out over the page and goes once
 /// something is opened), and Search, the full sidebar and Settings at the
 /// bottom.
 pub fn rail(ui: &mut Ui, st: &mut State) {
@@ -282,12 +273,6 @@ pub fn rail(ui: &mut Ui, st: &mut State) {
             st.navigate(Route::Settings);
         }
     });
-    if !st.is_guest() && rail_button(ui, &p, ICON_FAVORITE, "Health", st.route == Route::Health).on_hover_text("Health").clicked() {
-        st.navigate(Route::Health);
-    }
-    ui.add_space(4.0);
-    let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 9.0), Sense::hover());
-    ui.painter().hline(line.x_range().shrink(6.0), line.center().y, Stroke::new(1.0, p.border));
     let name = if st.is_vault() { "Notes" } else { "Pages" };
     let notes = rail_button(ui, &p, ICON_DESCRIPTION, name, matches!(st.route, Route::Page(_))).on_hover_text(name);
     pop_out(ui, st, &notes, sections);
@@ -414,19 +399,6 @@ fn paint_row(ui: &Ui, p: &Palette, resp: &egui::Response, icon: MaterialIcon, la
     }
     ui.painter().text(pos2(rect.left() + 16.0, rect.center().y), Align2::CENTER_CENTER, icon.codepoint, egui::FontId::new(18.0, icon.font_family()), p.muted);
     ui.painter().text(pos2(rect.left() + 32.0, rect.center().y), Align2::LEFT_CENTER, label, font(14.0), if active { p.text } else { p.text.gamma_multiply(0.9) });
-}
-
-fn nav_row(ui: &mut Ui, st: &mut State, icon: MaterialIcon, label: &str, shortcut: Option<&str>, active: bool, action: impl FnOnce(&mut State)) {
-    let p = st.palette;
-    let resp = plain_row(ui, &p, icon, label, active);
-    if let Some(s) = shortcut
-        && resp.hovered()
-    {
-        ui.painter().text(pos2(resp.rect.right() - 8.0, resp.rect.center().y), Align2::RIGHT_CENTER, s, font(11.5), p.faint);
-    }
-    if resp.clicked() {
-        action(st);
-    }
 }
 
 /// A guest's heading: the page someone hosts, who hosts it, and leaving it.

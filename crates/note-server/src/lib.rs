@@ -1,5 +1,5 @@
 //! Notes server: accounts, workspaces, the page tree, live page bodies (Yjs over a
-//! WebSocket), sharing, search, files, export and health logs — over HTTP JSON,
+//! WebSocket), sharing, search, files and export — over HTTP JSON,
 //! stored in SQLite.
 //!
 //! The desktop app can also run this server in-process for single-machine use, listening on
@@ -15,7 +15,6 @@ pub mod docs;
 pub mod embedded;
 pub mod error;
 pub mod export_api;
-pub mod health;
 pub mod hosted;
 pub mod hub;
 pub mod import_api;
@@ -87,7 +86,6 @@ pub fn router(state: AppState) -> Router {
         .merge(assets::routes())
         .merge(export_api::routes())
         .merge(import_api::routes())
-        .merge(health::routes())
         .merge(vault::routes())
         .merge(ws::routes())
         .merge(landing::routes())

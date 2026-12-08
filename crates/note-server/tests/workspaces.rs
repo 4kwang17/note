@@ -5,7 +5,7 @@ mod common;
 
 use common::*;
 use note_core::api::{
-    CreateInvite, CreateWorkspace, Food, HealthEntry, Id, Invite, InvitePreview, InviteStatus, Me, Member,
+    CreateInvite, CreateWorkspace, Id, Invite, InvitePreview, InviteStatus, Me, Member,
     PageLink, PageTree, Role, SearchHit, Topic, UpdateMember, UpdateWorkspace, Workspace,
 };
 
@@ -305,9 +305,6 @@ async fn non_members_get_404_from_every_workspace_endpoint() {
     expect_status(api.delete::<()>(&format!("/api/workspaces/{ws}")).await, nf);
     expect_status(outsider.search(ws, "").await, nf);
     expect_status(outsider.search(ws, "getting").await, nf);
-    expect_status(api.get_query::<Vec<HealthEntry>>(&format!("/api/workspaces/{ws}/health"), &[("from", "2026-10-01"), ("to", "2026-10-31")]).await, nf);
-    expect_status(api.get::<Vec<chrono::NaiveDate>>(&format!("/api/workspaces/{ws}/workout-days")).await, nf);
-    expect_status(api.get::<Vec<Food>>(&format!("/api/workspaces/{ws}/foods")).await, nf);
     expect_status(api.download_query("/api/export", &[("scope", "workspace"), ("workspace", &ws.to_string())]).await, nf);
     expect_status(outsider.try_create_page(ws, None, "Sneaky").await, nf);
     // An unknown workspace looks the same.

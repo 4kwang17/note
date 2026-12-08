@@ -51,7 +51,6 @@ webbrowser = "1"
 # The QR code of a page hosted on Wi-Fi, for phones.
 qrcode = { version = "0.15", default-features = false, features = ["std"] }
 yrs.workspace = true
-iana-time-zone = "0.1"
 # The file reader (reader/): PDFs drawn in pure Rust, spreadsheets, and the XML inside Word,
 # PowerPoint and OpenDocument files (which are zips).
 hayro = "0.9"

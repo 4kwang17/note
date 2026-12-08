@@ -4,24 +4,20 @@
 //! Each page is `Title.md`, or `Title/Title.md` with its included sub-pages inside `Title/`
 //! (see [`plan_layout`]). Uploaded files are copied to `assets/`, and links to them, to
 //! sub-pages and to other exported pages become relative links. A page that fails to render
-//! is left out and reported in [`ERRORS_FILE`]; its sub-pages are still exported. A
-//! workspace export adds the health logs under `Health/`.
+//! is left out and reported in [`ERRORS_FILE`]; its sub-pages are still exported.
 
-mod health_md;
 mod layout;
 pub(crate) mod links;
 mod safe_name;
 
-use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 
 use thiserror::Error;
 
-use crate::api::{ExportScope, HealthEntry, Id};
+use crate::api::{ExportScope, Id};
 use crate::doc::Block;
 use crate::doc::markdown::blocks_to_markdown;
 use crate::icons::emoji_prefix;
-use health_md::render_health_markdown;
 use links::{
     encode_link_path, escape_label, extract_asset_ids, rewrite_asset_links, rewrite_page_links,
     rewrite_subpage_links,
@@ -32,10 +28,6 @@ pub use safe_name::{dedupe_name, safe_name};
 
 /// Lists what a partial export left out, at the root of the archive.
 pub const ERRORS_FILE: &str = "_export-errors.txt";
-
-/// Root names taken by the workspace data (`Health/`) when it is exported, so no page is written
-/// over it.
-const EXTRAS_NAMES: [&str; 1] = ["health"];
 
 /// A page that may be exported.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -68,13 +60,6 @@ pub trait ExportSource {
     fn asset(&self, asset_id: &str) -> Option<(String, Vec<u8>)>;
 }
 
-/// A workspace's data besides its pages.
-#[derive(Clone, Debug, Default)]
-pub struct ExportExtras {
-    /// Health entries and the names of the members who logged them.
-    pub health: Option<(Vec<HealthEntry>, HashMap<Id, String>)>,
-}
-
 #[derive(Clone, Debug)]
 pub struct ExportInput {
     /// The pages that may be exported; children whose parent is included follow it unless
@@ -85,8 +70,6 @@ pub struct ExportInput {
     pub mode: ExportScope,
     /// Workspace name or root page title; names the zip.
     pub archive_name: String,
-    /// Workspace exports only.
-    pub extras: Option<ExportExtras>,
 }
 
 /// A file of the zip, at a POSIX path relative to its root.
@@ -119,25 +102,11 @@ fn is_js_space(c: char) -> bool {
     c == '\u{feff}' || (c.is_whitespace() && c != '\u{85}')
 }
 
-/// Order of titles and names, close to JS `localeCompare`: case is ignored first, then
-/// lowercase sorts before uppercase.
-fn collate(a: &str, b: &str) -> Ordering {
-    a.to_lowercase()
-        .cmp(&b.to_lowercase())
-        .then_with(|| b.cmp(a))
-}
-
 /// A page's file and its Markdown body, with links not yet resolved.
 struct Rendered<'a> {
     file: PlannedFile,
     page: &'a ExportPage,
     body: String,
-}
-
-/// The health logs as `Health/Sleep.md`, `Health/Diet.md` and `Health/Workouts.md`: (path,
-/// Markdown).
-pub fn health_markdown(entries: &[HealthEntry], member_names: &HashMap<Id, String>) -> Vec<(String, String)> {
-    render_health_markdown(entries, member_names)
 }
 
 /// Resolves the links of a page body rendered by [`blocks_to_markdown`] for its file at
@@ -271,12 +240,7 @@ pub fn build_export(
     source: &dyn ExportSource,
 ) -> Result<ExportOutput, ExportError> {
     let pages: HashMap<Id, &ExportPage> = input.pages.iter().map(|p| (p.id, p)).collect();
-    let reserved: &[&str] = if input.extras.is_some() {
-        &EXTRAS_NAMES
-    } else {
-        &[]
-    };
-    let plan = layout::plan(&input.pages, &input.root_ids, input.mode, reserved);
+    let plan = plan_layout(&input.pages, &input.root_ids, input.mode);
 
     let mut errors = Vec::new();
     let rendered = render_pages(plan, &pages, source, &mut errors);
@@ -299,9 +263,6 @@ pub fn build_export(
             )
         })
         .collect();
-    if let Some((entries, member_names)) = input.extras.as_ref().and_then(|e| e.health.as_ref()) {
-        files.extend(render_health_markdown(entries, member_names));
-    }
 
     let lone_page = input.mode == ExportScope::Page
         && input.root_ids.len() == 1
@@ -343,7 +304,6 @@ mod tests {
     use std::cell::RefCell;
 
     use super::*;
-    use crate::api::{HealthData, Intensity, WorkoutData};
     use crate::doc::{BlockProps, BlockType};
     use crate::rich::{MarkPatch, RichText};
 
@@ -375,7 +335,6 @@ mod tests {
             root_ids: roots.to_vec(),
             mode,
             archive_name: archive_name.into(),
-            extras: None,
         }
     }
 
@@ -824,88 +783,6 @@ mod tests {
         assert_eq!(
             text(&files, "Team/Notes.md"),
             "# Notes\n\nSee [Plans](../Plans.md) and Gone\n"
-        );
-    }
-
-    #[test]
-    fn workspace_data_comes_after_the_pages_and_before_the_uploads() {
-        let a = id(1);
-        let workout = HealthEntry {
-            id: id(200),
-            workspace_id: id(101),
-            user_id: id(300),
-            date: "2026-10-09".parse().unwrap(),
-            note: String::new(),
-            created_at: "2026-10-09T08:00:00Z".parse().unwrap(),
-            data: HealthData::Workout(WorkoutData {
-                activity: "Run".into(),
-                duration_sec: 1500,
-                distance_km: Some(5.0),
-                intensity: Intensity::Medium,
-                calories: None,
-            }),
-        };
-        let mut input = input(
-            vec![page(a, None, "A", "a")],
-            &[a],
-            ExportScope::Workspace,
-            "Space",
-        );
-        input.extras = Some(ExportExtras {
-            health: Some((vec![workout], HashMap::from([(id(300), "Ann".to_owned())]))),
-        });
-        let source = Fake::default()
-            .body(a, vec![image(ID, "", "x")])
-            .asset(ID, "x.png", &[1]);
-        let (_, files) = archive(build_export(&input, &source));
-        let asset = format!("assets/{ID}-x.png");
-        assert_eq!(
-            paths(&files),
-            [
-                "A.md",
-                "Health/Sleep.md",
-                "Health/Diet.md",
-                "Health/Workouts.md",
-                asset.as_str()
-            ]
-        );
-        assert!(
-            text(&files, "Health/Workouts.md")
-                .contains("| 2026-10-09 | Ann | Run | 25:00 | 5 | 5:00 | medium |  |  |")
-        );
-    }
-
-    #[test]
-    fn pages_never_take_the_names_of_workspace_data() {
-        let (cal, health, sleep) = (id(1), id(2), id(3));
-        let pages = vec![
-            page(cal, None, "Calendar", "a"),
-            page(health, None, "HEALTH", "b"),
-            page(sleep, Some(health), "Sleep", "c"),
-        ];
-        let mut with_extras = input(pages.clone(), &[cal, health], ExportScope::Workspace, "W");
-        with_extras.extras = Some(ExportExtras {
-            health: Some((vec![], HashMap::new())),
-        });
-        let (_, files) = archive(build_export(&with_extras, &Fake::default()));
-        assert_eq!(
-            paths(&files),
-            [
-                "Calendar.md",
-                "HEALTH (2)/HEALTH (2).md",
-                "HEALTH (2)/Sleep.md",
-                "Health/Sleep.md",
-                "Health/Diet.md",
-                "Health/Workouts.md"
-            ]
-        );
-        let (_, files) = archive(build_export(
-            &input(pages, &[cal, health], ExportScope::Workspace, "W"),
-            &Fake::default(),
-        ));
-        assert_eq!(
-            paths(&files),
-            ["Calendar.md", "HEALTH/HEALTH.md", "HEALTH/Sleep.md"]
         );
     }
 }

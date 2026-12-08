@@ -126,9 +126,9 @@ pub fn show(ui: &mut Ui, st: &mut State) {
             ui.add_space(4.0);
             // A server keeps its notes in its database, not in files.
             let tagline = match welcome(st).step {
-                Step::Server | Step::Account => "Pages inside pages and a health log, written together live on a server.",
+                Step::Server | Step::Account => "Pages inside pages, written together live on a server.",
                 Step::Guest => "A page someone is hosting on this Wi-Fi, to read and write together.",
-                Step::Choose | Step::NewVault => "Pages inside pages and a health log, kept as Markdown files in a folder you choose.",
+                Step::Choose | Step::NewVault => "Pages inside pages, kept as Markdown files in a folder you choose.",
             };
             ui.label(RichText::new(tagline).color(p.muted));
             ui.add_space(24.0);

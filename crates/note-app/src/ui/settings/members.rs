@@ -61,7 +61,7 @@ pub fn show(ui: &mut Ui, st: &mut State) {
 
     parts::group(ui, &p, "Roles");
     parts::row(ui, &p, "Owner", "Manages the workspace: its name, members and invite links.", |_| {});
-    parts::row(ui, &p, "Editor", "Adds and edits pages, events and health logs.", |_| {});
+    parts::row(ui, &p, "Editor", "Adds and edits pages.", |_| {});
     parts::row(ui, &p, "Viewer", "Reads along, but can't add or change anything.", |_| {});
 
     match action {

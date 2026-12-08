@@ -1,7 +1,7 @@
 //! Writing the cache back to the vault: pages to their files (moved when renamed or moved;
 //! to `.trash/` with their folders when trashed, to `.deleted/` when deleted from there:
-//! Notes never deletes a note), uploads to their pages' folders, the sidecars, the health
-//! logs, foods and the workspace's own settings.
+//! Notes never deletes a note), uploads to their pages' folders, the sidecars and the
+//! workspace's own settings.
 
 use std::collections::{HashMap, HashSet};
 
@@ -9,7 +9,7 @@ use note_core::api::Id;
 use note_core::doc::Block;
 use note_core::doc::markdown::blocks_to_markdown;
 use note_core::export::{ExportPage, resolve_links};
-use note_core::vault::{self as layout, DataMeta, PageMeta, SavedBlock, TreePage, VaultMeta, file_of, hash};
+use note_core::vault::{self as layout, PageMeta, SavedBlock, TreePage, VaultMeta, file_of, hash};
 
 use super::files;
 use super::{Dirty, PageRow, Synced, Vault, load_rows, save_json};
@@ -80,13 +80,6 @@ impl Context {
 /// A page's Markdown for its file at `file`.
 pub(super) fn render_page(ctx: &Context, refs: &HashMap<Id, &ExportPage>, blocks: &[Block], file: &str) -> String {
     resolve_links(&blocks_to_markdown(blocks), file, &ctx.files, &ctx.assets, refs)
-}
-
-/// The names on the health logs: the owner's.
-pub(super) async fn member_names(st: &AppState, vault: &Vault) -> ApiResult<HashMap<Id, String>> {
-    let user = vault.user();
-    let name: String = st.db.run(move |c| Ok(c.query_row("SELECT name FROM users WHERE id = ?", [id_str(user)], |r| r.get(0))?)).await?;
-    Ok(HashMap::from([(user, name)]))
 }
 
 fn name_of(path: &str) -> &str {
@@ -439,36 +432,6 @@ pub(super) async fn write(st: &AppState, vault: &Vault, s: &mut Synced, dirty: D
         files::prune(&root, &dir);
     }
 
-    if all || dirty.health {
-        let entries = st.db.run(move |c| crate::health::all_entries(c, ws)).await?;
-        let names = member_names(st, vault).await?;
-        let out = note_core::export::health_markdown(&entries, &names);
-        let rendered: String = out.iter().map(|(_, md)| md.as_str()).collect();
-        let h = hash(rendered.as_bytes());
-        let exists = out.iter().any(|(path, _)| files::abs(&root, path).exists());
-        let mut meta = s.health.clone();
-        if h != meta.rendered_hash && (exists || !entries.is_empty()) {
-            for (path, md) in &out {
-                let seen = files::write(&root, path, md.as_bytes())?;
-                s.seen.insert(path.clone(), seen);
-            }
-            let paths: Vec<&str> = super::ingest::HEALTH_FILES.iter().map(|(_, p)| *p).collect();
-            meta.file_hash = super::ingest::data_hash_of(&root, &paths);
-        }
-        meta.rendered_hash = h;
-        meta.items = entries;
-        if meta != s.health {
-            s.seen.insert(layout::HEALTH_META.into(), save_json(&root, layout::HEALTH_META, &meta)?);
-            s.health = meta;
-        }
-    }
-    if all || dirty.foods {
-        let foods = st.db.run(move |c| crate::health::all_foods(c, ws)).await?;
-        if foods != s.foods.items {
-            s.foods = DataMeta { items: foods, ..Default::default() };
-            s.seen.insert(layout::FOODS_META.into(), save_json(&root, layout::FOODS_META, &s.foods)?);
-        }
-    }
     if all || dirty.meta || dirty.tree {
         let user = vault.user();
         let meta = st

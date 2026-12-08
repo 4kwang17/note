@@ -48,8 +48,8 @@ pub fn show(ui: &mut Ui, st: &mut State) {
     let p = st.palette;
     let Some(me) = st.me.clone() else { return };
     if st.is_vault() {
-        // No account: the name goes on health logs.
-        parts::title(ui, &p, "Profile", "Your name and picture, on your health logs.");
+        // No account: the name shows beside the cursor for guests of a hosted page.
+        parts::title(ui, &p, "Profile", "Your name and picture, as guests of a page you host see them.");
         identity(ui, st, &me);
         return;
     }

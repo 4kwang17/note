@@ -7,7 +7,7 @@
 use std::path::Path;
 use std::str::FromStr;
 
-use chrono::{DateTime, NaiveDate, SecondsFormat, Utc};
+use chrono::{DateTime, SecondsFormat, Utc};
 use r2d2::Pool;
 use r2d2_sqlite::SqliteConnectionManager;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior};
@@ -211,6 +211,13 @@ DROP INDEX pages_daily_date_key;
 DROP INDEX pages_daily_root_key;
 ALTER TABLE pages DROP COLUMN daily_date;
 ALTER TABLE pages DROP COLUMN daily_root;
+"#, r#"
+-- Health (sleep, meal and workout logs, foods) was removed (2026-12-08). A vault's `Health/*.md`
+-- are ordinary notes from now on: its files are read afresh at the next start (as after a
+-- crash), so the unchanged ones are taken in as pages too.
+DROP TABLE health_entries;
+DROP TABLE health_foods;
+DELETE FROM vault_state;
 "#];
 
 pub type DbPool = Pool<SqliteConnectionManager>;
@@ -315,14 +322,6 @@ pub fn parse_ts(s: &str) -> DateTime<Utc> {
     DateTime::parse_from_rfc3339(s).map(|t| t.with_timezone(&Utc)).unwrap_or_default()
 }
 
-pub fn parse_date(s: &str) -> Option<NaiveDate> {
-    NaiveDate::parse_from_str(s, "%Y-%m-%d").ok()
-}
-
-pub fn date_str(d: NaiveDate) -> String {
-    d.format("%Y-%m-%d").to_string()
-}
-
 pub fn id_str(id: Uuid) -> String {
     id.to_string()
 }
@@ -350,11 +349,6 @@ pub fn get_ts(row: &Row, col: &str) -> rusqlite::Result<DateTime<Utc>> {
 pub fn get_opt_ts(row: &Row, col: &str) -> rusqlite::Result<Option<DateTime<Utc>>> {
     let s: Option<String> = row.get(col)?;
     Ok(s.map(|s| parse_ts(&s)))
-}
-
-pub fn get_opt_date(row: &Row, col: &str) -> rusqlite::Result<Option<NaiveDate>> {
-    let s: Option<String> = row.get(col)?;
-    Ok(s.and_then(|s| parse_date(&s)))
 }
 
 /// `query_row` that maps "no rows" to `None`.

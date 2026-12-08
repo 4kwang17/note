@@ -78,16 +78,6 @@ fn place(
 /// with [`dedupe_name`]); `assets` is reserved at the root. A [`ExportScope::Page`] export
 /// leaves children out. Each page appears at most once, even in a parent cycle.
 pub fn plan_layout(pages: &[ExportPage], root_ids: &[Id], mode: ExportScope) -> Vec<PlannedFile> {
-    plan(pages, root_ids, mode, &[])
-}
-
-/// [`plan_layout`] with more (lowercase) names reserved at the root.
-pub(super) fn plan(
-    pages: &[ExportPage],
-    root_ids: &[Id],
-    mode: ExportScope,
-    reserved: &[&str],
-) -> Vec<PlannedFile> {
     let by_id: HashMap<Id, &ExportPage> = pages.iter().map(|p| (p.id, p)).collect();
     let mut children_of: HashMap<Id, Vec<&ExportPage>> = HashMap::new();
     if mode != ExportScope::Page {
@@ -103,11 +93,7 @@ pub(super) fn plan(
 
     let mut out: Vec<PlannedFile> = Vec::new();
     let mut seen = HashSet::new();
-    let mut root_taken: HashSet<String> = [ASSETS_DIR]
-        .iter()
-        .chain(reserved)
-        .map(std::string::ToString::to_string)
-        .collect();
+    let mut root_taken: HashSet<String> = HashSet::from([ASSETS_DIR.to_owned()]);
     for id in root_ids {
         let Some(&root) = by_id.get(id) else { continue };
         if !seen.insert(root.id) {

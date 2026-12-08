@@ -1,5 +1,5 @@
 //! Drives the Import dialog on the built-in server: the sources, a dropped workspace export
-//! (preview with two people's health logs, then the import), a folder,
+//! (preview, then the import), a folder,
 //! and the drop hint. Saves screenshots in light and dark:
 //! `cargo test -p note-app --test import_screens -- --nocapture`. Set `NOTES_SCREENS` to
 //! choose where the PNGs go.
@@ -15,7 +15,6 @@ use note_app::NotesApp;
 use note_app::app::{Route, State};
 use note_app::theme::ThemePref;
 use note_app::ui::import::{self, Stage};
-use note_core::api::HealthEntry;
 
 mod common;
 
@@ -43,19 +42,13 @@ impl egui::DroppedFile for Dropped {
     }
 }
 
-/// A workspace export: pages, a picture and two people's workouts.
+/// A workspace export: pages and a picture.
 fn export_zip(dir: &Path) -> PathBuf {
     let files: Vec<(&str, Vec<u8>)> = vec![
         ("Trip plan/Trip plan.md", "# ✈️ Trip plan\n\nFlights on Friday.\n\n[🧳 Packing list](Packing%20list.md)\n".into()),
         ("Trip plan/Packing list.md", "# 🧳 Packing list\n\n- [x] Passport\n- [ ] Charger\n".into()),
-        ("Reading.md", "# 📚 Reading\n\n> 💡 One chapter a day\n".into()),
-        ("Health/Sleep.md", "# Sleep\n\nNo entries.\n".into()),
-        ("Health/Diet.md", "# Diet\n\nNo entries.\n".into()),
-        (
-            "Health/Workouts.md",
-            "# Workouts\n\n| Date | Member | Activity | Duration | Distance (km) | Pace (min/km) | Intensity | Calories | Note |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- |\n| 2026-10-10 | Ann | Run | 40:00 | 8 | 5:00 | high | 350 |  |\n| 2026-10-11 | Ann | Yoga | 30:00 |  |  | low |  |  |\n| 2026-10-11 | Bob | Swim | 45:00 |  |  | medium |  |  |\n"
-                .into(),
-        ),
+        ("Reading.md", "# 📚 Reading\n\n> 💡 One chapter a day\n\n![](assets/11111111-2222-3333-4444-555555555555-cover.png)\n".into()),
+        ("assets/11111111-2222-3333-4444-555555555555-cover.png", note_app::reader::samples::png(4, 4)),
     ];
     let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     for (name, data) in files {
@@ -101,9 +94,7 @@ fn import_dialog() {
     wait(&mut h, "the preview", |st| matches!(stage(st), Some(Stage::Preview(_))));
     {
         let Some(Stage::Preview(pv)) = stage(&h.state().state) else { unreachable!() };
-        assert_eq!(pv.summary.pages, 3);
-        assert_eq!(pv.summary.health, vec![("Ann".to_owned(), 2), ("Bob".to_owned(), 1)]);
-        assert_eq!(pv.health_member.as_deref(), Some("Ann"), "named like me");
+        assert_eq!((pv.summary.pages, pv.summary.files), (3, 1));
     }
     shot(&mut h, "import-03-preview");
     {
@@ -133,12 +124,8 @@ fn import_dialog() {
         let packing = st.pages.values().find(|p| p.title == "Packing list").unwrap();
         assert_eq!(packing.parent_id, Some(trip.id));
         let Some(Stage::Done(r)) = stage(st) else { unreachable!() };
-        assert_eq!((r.pages, r.health), (3, 2));
-        assert_eq!(r.warnings, vec!["Health logs of Bob weren't imported: logs can only be imported as your own"]);
-        let ws = st.workspace.unwrap();
-        let api = st.net.api.clone();
-        let logs: Vec<HealthEntry> = st.net.rt.block_on(api.get(&format!("/api/workspaces/{ws}/health?from=2026-10-01&to=2026-10-31"))).unwrap();
-        assert_eq!(logs.len(), 2);
+        assert_eq!((r.pages, r.files), (3, 1));
+        assert!(r.warnings.is_empty(), "{:?}", r.warnings);
     }
     click_button(&mut h, "Open");
     wait(&mut h, "the first page", |st| matches!(st.route, Route::Page(_)) && st.ui.import.is_none());

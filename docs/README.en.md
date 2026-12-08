@@ -4,7 +4,7 @@
 
 # Notes
 
-**Your notes as Markdown files in a folder you choose, with a health log and a reader for your computer's files.**
+**Your notes as Markdown files in a folder you choose, with a reader for your computer's files.**
 
 🌐 **English** · [한국어](README.ko.md) · [日本語](README.ja.md)
 
@@ -14,7 +14,7 @@
 
 </div>
 
-A notes app with pages inside pages, a block editor, linked pages and a health log. It keeps your notes as plain Markdown files in a folder of your own, a **vault**, so other apps (Obsidian included) can open them too and nothing needs an account. When you want to write together live, Notes can also connect to a server instead.
+A notes app with pages inside pages, a block editor and linked pages. It keeps your notes as plain Markdown files in a folder of your own, a **vault**, so other apps (Obsidian included) can open them too and nothing needs an account. When you want to write together live, Notes can also connect to a server instead.
 
 It is a desktop app for macOS, Windows and Linux, written entirely in Rust.
 
@@ -36,19 +36,13 @@ It is a desktop app for macOS, Windows and Linux, written entirely in Rust.
 - **Organise pages in a tree.** Put pages inside other pages (they become folders), drag them around in the sidebar, give them an emoji or icon, and mark favourites. Deleted pages go to the Trash first; restore them from there, or delete them for good one by one or all at once with **Empty trash**.
 - **Link pages.** Type `[[` to link another page. A page shows which pages link to it.
 - **Find anything.** Press ⌘K to search page titles and text, in any language, and the names of the other files in your vault.
-- **Log your health.** Record sleep, meals and workouts, and see 7- or 30-day charts. Meals use a food list in Korean and English.
 - **Read documents from your computer.** Open a PDF, a Word or OpenDocument document, an RTF file, a slide deck, a spreadsheet, a CSV, Markdown or text file, or a picture (**Open a file…**, ⌘O, or **Open with → Notes** in your file manager): Notes shows it beside your notes, and text, code and Markdown files can be edited right there. See [Reading files](#reading).
 - **Work together.** Sync your vault folder between computers, or use a Notes server to edit the same page at the same time and see each other's cursors.
 - **Show a page on the Wi-Fi.** Host one page, with the pages inside it, for the people on the same network: phones and laptops read it live in any browser, and people with Notes join it to read or edit it with you. See [Hosting a page on the Wi-Fi](#host-page).
 - **Ask AI.** Ask Claude or Gemini about the open page, have selected text rewritten, and (if you turn them on) get autocomplete and new paragraphs, with your own API keys.
 - **Bring your notes with you.** Import from Notion, Obsidian, Markdown, HTML and CSV files. Export a page or everything as Markdown.
 
-<table>
-<tr>
-<td width="50%"><img src="images/editor.png" alt=""></td>
-<td width="50%"><img src="images/health.png" alt=""></td>
-</tr>
-</table>
+<p align="center"><img src="images/editor.png" width="760" alt=""></p>
 
 <a name="install"></a>
 
@@ -108,13 +102,13 @@ The first time, Notes opens the `NOTE` folder next to the Notes app as your vaul
 
 Vaults you opened before are listed at the top, so next time it's one click. Notes reopens the last one by itself.
 
-Used Notes before vaults existed? Open **Settings → Server & account → Move to a vault…** and pick an empty folder: your pages, files and health logs are copied into a new vault, which then opens.
+Used Notes before vaults existed? Open **Settings → Server & account → Move to a vault…** and pick an empty folder: your pages and files are copied into a new vault, which then opens.
 
 <a name="everyday"></a>
 
 ### ✍️ Everyday use
 
-- **The sidebar:** **Health** on top, **Notes** (your pages, favourites first and the **Trash** last; ⋯ beside it is the vault's menu, with **Open a file…**), and at the bottom **Search** and ⚙ **Settings**. The ◧ button beside Search shrinks it to a strip of icons (**Health** and **Notes** on top, **Search** and ⚙ at the bottom), where **Notes** pops out when clicked; the same button there brings it back. « (**Hide sidebar**, beside it in both) hides the sidebar altogether, and so does dragging its edge on past the strip of icons; ☰ at the top left, ⌘\\ or dragging the window's left edge brings it back as it was. ⌘\\ also hides it; dragging its edge narrow or wide switches between icons and full.
+- **The sidebar:** **Notes** (your pages, favourites first and the **Trash** last; ⋯ beside it is the vault's menu, with **Open a file…**), and at the bottom **Search** and ⚙ **Settings**. The ◧ button beside Search shrinks it to a strip of icons (**Notes** on top, **Search** and ⚙ at the bottom), where **Notes** pops out when clicked; the same button there brings it back. « (**Hide sidebar**, beside it in both) hides the sidebar altogether, and so does dragging its edge on past the strip of icons; ☰ at the top left, ⌘\\ or dragging the window's left edge brings it back as it was. ⌘\\ also hides it; dragging its edge narrow or wide switches between icons and full.
 - **New page:** ⌘N, or **New page** in the sidebar.
 - **Add a block:** type `/` and choose, or use shortcuts as you type: `# ` for a heading, `- ` for a list, `[] ` for a to-do, `> ` for a quote.
 - **Format text:** select it to see the toolbar, or use ⌘B (bold), ⌘I (italic), ⌘U (underline), ⌘K (link). The toolbar starts with the block's type (such as **Text** or **Heading 1**); click it to turn the block into another type. Below it are text and background colours, bold, italic, underline, strikethrough, code, equation, link and **Clear formatting**.
@@ -149,7 +143,6 @@ My notes/
 ├── Trip plan/            its sub-pages, and pictures and files you add to it
 │   ├── Packing list.md
 │   └── map.png
-├── Health/               Sleep.md, Diet.md and Workouts.md, as tables
 ├── .notes/               what Markdown can't hold (keep it with the vault)
 ├── .trash/               pages in the Trash, each with its folder
 └── .deleted/             pages deleted from the Trash (Notes never deletes a note; empty it yourself)
@@ -267,7 +260,7 @@ To keep using an Obsidian vault or a folder of Markdown notes, just open it as a
 To put the imported pages inside an existing page, use **Import into this page…** in that page's ⋯ menu.
 
 - A Notion database becomes a page holding the database as a spreadsheet, `Name.xlsx`, with every row; click it to open it in your spreadsheet app. Its rows are the page's sub-pages.
-- Importing the same pages twice makes two copies. Health logs that are already there aren't added again.
+- Importing the same pages twice makes two copies.
 - Files over 10 MB are left out, and one import can be up to 1 GB in total.
 
 <p align="center"><img src="images/import.png" width="640" alt=""></p>
@@ -277,7 +270,7 @@ To put the imported pages inside an existing page, use **Import into this page�
 ### 💾 Keeping a backup
 
 - **A vault:** copy the folder, or keep it in a git repository or a synced folder. That's everything; include the hidden `.notes/` folder.
-- **Export:** Settings → General → **Export workspace** saves every page, file and health log in one `.zip`, which you can import again later. A page's ⋯ menu → **Export as Markdown** saves that page as one `.md` file, with any pictures and files in an `assets/` folder beside it; **Export with sub-pages** saves a `.zip`.
+- **Export:** Settings → General → **Export workspace** saves every page and file in one `.zip`, which you can import again later. A page's ⋯ menu → **Export as Markdown** saves that page as one `.md` file, with any pictures and files in an `assets/` folder beside it; **Export with sub-pages** saves a `.zip`.
 - **A server on this computer:** its database is in `home/server/` in the Notes folder (the folder holding Notes). Quit Notes and copy that folder.
 
 <a name="shortcuts"></a>
@@ -368,9 +361,9 @@ crates/
   note-core/    shared model: page bodies as Yjs documents of blocks (doc/), rich text and
                 marks, Markdown in and out, fractional ordering keys, access rules (tree.rs),
                 export, import (import/), vault layout and sidecars (vault.rs),
-                health rules, date keys (dates.rs), API types (api.rs)
+                API types (api.rs)
   note-server/  Axum + SQLite: accounts, workspaces, pages, sharing, live sync over a
-                WebSocket, search (FTS5 trigram), files, export/import, health,
+                WebSocket, search (FTS5 trigram), files, export/import,
                 keeping a vault (vault/), and pages hosted on the Wi-Fi (hosted/)
   note-app/     egui desktop app: networking (net.rs), state and actions (app.rs), the block
                 editor (editor/), screens (ui/), asking Claude or Gemini (ai.rs), the computer's
@@ -386,7 +379,7 @@ scripts/
 
 - **One app, always one server.** The app always talks to note-server code. For a vault it keeps the server inside the app without a socket: no port is opened, requests go straight to its router and live editing runs over in-memory channels, so a vault works on a computer with no network. When hosting it runs one in-process over HTTP and a WebSocket (on `127.0.0.1`, or on all interfaces with network sharing on); otherwise it connects to a remote one.
 - **Page bodies** are Yjs documents ([yrs](https://github.com/y-crdt/y-crdt)). All blocks live in one map keyed by block id; each block stores its type, parent, a fractional sort key, its text (a `Y.Text` whose formatting attributes are the marks) and its properties. Moving a block only rewrites its parent and key, so a concurrent move and edit both survive.
-- **Live sync.** One WebSocket per session. Subscribing to a page exchanges state vectors, so each side sends exactly what the other lacks; edits are then relayed as Yjs updates. The server keeps open pages in memory, saves them every second, and derives search text and `[[link]]` rows from them. Change notices ("pages changed", "health changed"…) on the same socket keep sidebars and views fresh. Offline edits are kept and sent when the connection returns.
+- **Live sync.** One WebSocket per session. Subscribing to a page exchanges state vectors, so each side sends exactly what the other lacks; edits are then relayed as Yjs updates. The server keeps open pages in memory, saves them every second, and derives search text and `[[link]]` rows from them. Change notices ("pages changed", "members changed"…) on the same socket keep sidebars and views fresh. Offline edits are kept and sent when the connection returns.
 - **Access.** The access rules (who may view, edit or share which page) live in `note_core::tree`. The server applies them on every request and subscription, and re-checks open pages as soon as a share changes.
 - **AI** (`note-app/src/ai.rs`) calls the providers from the app itself, never through a note-server: Claude's Messages API over HTTP (Rust has no official SDK; Sonnet requests opt into `fallbacks: "default"`, so a request its safeguards decline is answered by Anthropic's recommended fallback model), and Gemini's `generateContent`. Keys come from the environment or `.env` files (the app's data folder, the working folder, the executable's folder and those above it); `ANTHROPIC_BASE_URL` and `GEMINI_BASE_URL` point the calls elsewhere, as `tests/ai_screens.rs` does with a stand-in server. Usage and settings are kept in the app's preferences; the keys never are.
 - **Opening files in their apps** (`note-app/src/open_with.rs`): a file on a page opens in the computer's default app for it (`open` on a Mac, Explorer on Windows, `xdg-open` elsewhere; `NOTES_OPENER` names another program, as `tests/open_files.rs` does). The app downloads the file to `<NOTES_HOME>/open/<id>/`, opens it, and watches the copy: once a save has settled it sends the file back with `PUT /api/assets/{id}`, which keeps the file's id and name and needs edit rights on its page. In a vault that rewrites the vault's own file. Programs, scripts and shortcuts (`reader::is_runnable`: by extension, and elsewhere than Windows by the runnable mark on files that aren't documents) are never handed on, from a page or from the reader. On Linux (`note-app/src/file_types.rs`) each start writes Notes' own `.desktop` file and icon into the user's applications, with the documents it reads as its types, so file managers offer **Open with → Notes**. It never becomes a default, and opening a file whose default app is Notes says so instead of starting Notes again. `notes --register-file-types` does this alone.
@@ -396,7 +389,7 @@ scripts/
 - **One window** (`note-app/src/instance.rs`): the running Notes listens on a local port named, with a random secret, in `<NOTES_HOME>/instance` (readable only by its user). A Notes started while it runs sends it the secret and its file and ends, and the running one shows the file and comes forward; with nothing listening there, it starts as usual. So **Open with → Notes** on a file while Notes is open goes to that window, never to a second Notes that couldn't open the vault (one Notes per vault, `app::vault_lock`).
 - **Hosting a page on the Wi-Fi** (`note-server/src/hosted/`, `note-app/src/ui/host.rs`): `hosted::start` gives one page of the app's in-process server (a vault's embedded one, or the server hosted for others) a listener of its own on every interface at a free port, with a random 128-bit key in its link (`http://IP:PORT/p/KEY`). Browsers get server-rendered HTML (`note_core::doc::html` turns the blocks into HTML; files are served only to a page of the tree that shows them) under a strict Content-Security-Policy with a script nonce; the script asks for the page again every two seconds (`?part=1`, answered `304` while its ETag holds) and keeps open toggles open. Notes joins with `GET /api/hosted?key=` and `POST /api/hosted/join`, which makes a guest account (`guest-…@hosted.invalid`; signing up with that domain is refused) and shares the page with it as an editor or viewer. The listener passes a guest's requests on to the usual router only when the route is on its allow-list and every page id in it is in the hosted tree (`hosted::allowed`), and refuses tokens of anyone but this page's guests, the owner's included; the access rules then apply as for any share. `/api/me` and the tree give the guest the page as their one workspace. Stopping removes the guests and their shares (pages they made stay, the host's) and keeps the listener 3 s so their apps get a 401 and leave; guests left behind by a crash are removed when the server opens again (`hosted::forget_guests`). **Read aloud** in the browser: the app hands each hosted page a `hosted::Speech` (`voice/hosted.rs`, only when the voices are set up), and the page gets `GET /p/KEY/speech/ID` (the pieces' blocks, a tag of their wording, the voices) and `GET /p/KEY/speech/ID/N?v=TAG&voice=V` (one piece as WAV: `409` when the wording changed, `503` while the voices load). The pieces are the ones Notes reads (`page_utterances` over `editor::rows`, closed toggles left out), made by the app's own voice program with its settings and saved in the same cache; the title comes first, and blocks carry `data-b` ids for the highlight (the title an empty one). The page's script plays them in one `<audio>` from blob URLs (CSP `media-src blob:`), unlocked by the tap on **Read aloud** with a short silent clip, since phones let only a tap start sound. The app's frame (`voice::tick`) keeps what the listener sees up to date and starts the voices when a browser asks. The app keeps its hosted pages in `State::hosting` and stops them when a page goes to the Trash, the notes close or Notes quits; a guest's Notes is `ServerChoice::Guest { url, title, host, back }` and goes back to the `back` vault when the page goes. `NOTES_LAN_IP` stands in for the computer's address in the link, as `tests/host_screens.rs` does.
 - **Notion databases** become an `.xlsx` file (`note_core::import::xlsx`: one sheet, header frozen and bold, plain numbers as numbers, links to row pages as their names) from the database's `_all.csv` with every row, plus the row pages as sub-pages.
-- **Import** (`note_core::import`) turns the uploaded files into a plan — pages, assets, health rows and warnings — without touching the database. The server (`import_api.rs`) then writes the plan in one transaction, skipping health rows that already exist. A workspace export is recognised by its `Health/Sleep.md`, `Diet.md` or `Workouts.md`. Quiz blocks keep one question in their own text format (`note_core::quiz` parses and grades it), written to Markdown as a ```` ```quiz ```` fence.
+- **Import** (`note_core::import`) turns the uploaded files into a plan — pages, assets and warnings — without touching the database. The server (`import_api.rs`) then writes the plan in one transaction. Quiz blocks keep one question in their own text format (`note_core::quiz` parses and grades it), written to Markdown as a ```` ```quiz ```` fence.
 - **Reading aloud and dictation** (`voice.rs`, `ui/voice.rs`) use `voice/server.py --pipe`, set up from **Settings → Voice → Set up** (`voice/setup.rs`: uv, found or installed into `voice/.uv/`, a Python 3.11 `.venv`, PyTorch with CUDA when `nvidia-smi` answers, `requirements.txt`, Qwen3-TTS, `download.py`; output in `voice-setup.log`; the models run on CUDA, Apple silicon's GPU (MPS) or the CPU, `voice/voice_device.py`, `NOTES_VOICE_DEVICE` to choose; `.venv/setup-unfinished` until the last step ends, so a setup cut off isn't taken as done) or by hand as in `voice/README.md`. Each JSON-line `tts` request carries the language of one run of words. Han-only words use Japanese when the page contains kana, otherwise Chinese. English uses Kokoro + Seed-VC v2 with the selected accent; before that, `voice/english.rs` writes out what Kokoro's reader gets wrong (Roman numerals, days of the month, times, ranges, units with SI prefixes and powers, powers of ten, angles, fractions, abbreviations) and keeps sentences whole across initials and titles; its `prepare` runs before typed maths is read, so “2×10−8 cm”, “120∘” and “α-irone” aren't read as maths. Qwen3-TTS reads Japanese and Korean with the character’s reference clip and its transcript, and Mandarin with the speaker embedding alone. The server finishes the active request and stops one engine before starting the other. Notes saves WAVs in `voice-cache/` under a versioned SHA-256 key for voice, language, speed, English accent and text. The 1 GiB cache evicts the least recently used files. Mixed-engine readings generate missing runs in engine order, starting with the current run’s engine. **Prepare audio** starts with English. Rodio plays in page order with up to three runs buffered. Dictation sends a WAV to Whisper in `stt.py`.
 
 <a name="vault-internals"></a>
@@ -406,9 +399,9 @@ scripts/
 A server started with `Config::for_vault(folder, cache)` keeps its one workspace in that folder (`note-server/src/vault/`, layout and sidecar types in `note_core::vault`):
 
 - **The database is a cache.** It lives in the app's `vaults/<hash>/` and can be deleted; the vault is read in again. There is one user and one workspace, made on first use; the app gets a session from `vault::local_token` and never shows a sign-in.
-- **Reading** (`ingest.rs`): the vault's Markdown files go through `plan_import` in vault mode (only `.md` files are pages, named by their file; folders are pages; `Name/Name.md` is its folder's note). Pages are matched to their ids by path, or by content after a rename. A file whose hash matches its sidecar is in step with the cache; a changed one is merged with `vault::merge`, which keeps every top-level block whose Markdown didn't change, exactly (colours, toggles, ids). Files that disappeared send their page to the trash. `Health/*.md` is paired row by row with the entries it came from, so colours and ids survive.
+- **Reading** (`ingest.rs`): the vault's Markdown files go through `plan_import` in vault mode (only `.md` files are pages, named by their file; folders are pages; `Name/Name.md` is its folder's note). Pages are matched to their ids by path, or by content after a rename. A file whose hash matches its sidecar is in step with the cache; a changed one is merged with `vault::merge`, which keeps every top-level block whose Markdown didn't change, exactly (colours, toggles, ids). Files that disappeared send their page to the trash.
 - **Writing** (`write.rs`): after each change notice and body save, pages are laid out (`vault::layout`: a page keeps its file while its name fits its title), rendered with the export's link rewriting, and written only when the rendering differs from the one recorded at the last read or write. That's what leaves text written in other apps alone. A page moved or renamed takes its folder along (sub-pages, pictures, anything else in it); the trash is `.trash/` (the page with its folder), deleting from the Trash moves them on to `.deleted/` (Notes never deletes a note), and uploads go into their page's folder (`assets/` only until a new page has one). Writes go through a temporary file and a rename. Reading, planning and rendering run on every core (rayon); the search index finds a page's row through `page_search_rows`.
-- **Sidecars** in `.notes/` hold each page's exact blocks, icon, position and file hash (`pages/<id>.json`), plus the health logs, foods and workspace settings. A fresh cache is rebuilt from them exactly; sidecars written by another computer are applied.
+- **Sidecars** in `.notes/` hold each page's exact blocks, icon, position and file hash (`pages/<id>.json`), plus the workspace settings. A fresh cache is rebuilt from them exactly; sidecars written by another computer are applied.
 - **Watching:** a `notify` watcher (FSEvents on macOS) plus a 30-second poll trigger a read; the vault's own writes are recognised by their recorded state.
 - **One Notes per vault:** while a vault is open the app holds an OS file lock on `open.lock` in its cache folder (`app::vault_lock`, released when Notes ends however it ends). Another Notes gets `VaultInUse`, says the vault is open in another window, and keeps it as the vault to open next time.
 - **Opening:** a vault the cache already knows answers from the cache at once (the whole tree, every level) and is read in the background (`vault::first_read`, before anything is written); a fresh cache is filled before the server answers, so the app doesn't open empty.
@@ -475,4 +468,4 @@ cargo test -p note-app --test host_screens                              # hostin
 - Moving a page under a page the server doesn't know returns 403 rather than 404.
 - Re-importing the same pages creates duplicates.
 - Desktop only, apart from a page hosted on the Wi-Fi, which any browser on the same network reads (and can't edit). Invite and shared-page links open a short web page that explains how to open them in the app.
-- A page hosted on the Wi-Fi goes over plain `http` on the local network, and its link works until hosting stops. People who join it from Notes have only that page: no search or health log of its own, and no exporting or importing. A Notes that joins a hosted page closes its own vault meanwhile (and stops hosting its own pages).
+- A page hosted on the Wi-Fi goes over plain `http` on the local network, and its link works until hosting stops. People who join it from Notes have only that page: no search of their own, and no exporting or importing. A Notes that joins a hosted page closes its own vault meanwhile (and stops hosting its own pages).
