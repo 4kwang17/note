@@ -714,6 +714,34 @@ fn setup_ended(st: &mut State) {
     }
 }
 
+/// The computer's sound output. rodio asks the default device for 50 ms of buffer (2048 frames
+/// at 44.1 kHz) whatever it takes, and Bluetooth headphones on a Mac take at most 1024 ("Buffer
+/// size 2048 is not in the supported range 14..=1024"); its fallback to other devices passes
+/// over every device there, as CoreAudio names no driver. So a refused buffer is asked again
+/// at the most the device takes.
+fn open_sink() -> Result<rodio::MixerDeviceSink, rodio::DeviceSinkError> {
+    use rodio::cpal::traits::{DeviceTrait, HostTrait};
+    use rodio::cpal::{BufferSize, SupportedBufferSize};
+    rodio::DeviceSinkBuilder::open_default_sink().or_else(|first| {
+        let device = rodio::cpal::default_host().default_output_device().ok_or(first)?;
+        let config = device.default_output_config().map_err(rodio::DeviceSinkError::DefaultSinkConfigError)?;
+        let SupportedBufferSize::Range { max, .. } = *config.buffer_size() else { return rodio::DeviceSinkBuilder::from_device(device)?.with_buffer_size(BufferSize::Default).open_stream() };
+        let wanted = (config.sample_rate() / 20).next_power_of_two().min(max);
+        rodio::DeviceSinkBuilder::from_device(device)?.with_buffer_size(BufferSize::Fixed(wanted)).open_stream()
+    })
+}
+
+/// An error and the errors under it, as "what <- why <- …".
+fn error_chain(e: &dyn std::error::Error) -> String {
+    let mut text = e.to_string();
+    let mut cause = e.source();
+    while let Some(c) = cause {
+        text.push_str(&format!(" <- {c}"));
+        cause = c.source();
+    }
+    text
+}
+
 /// What's said when something needs the voices before they're set up.
 pub const NOT_SET_UP: &str = "The voices aren't set up on this computer yet: Settings → Voice → Set up.";
 
@@ -825,7 +853,7 @@ impl Voice {
 
     fn sink(&mut self) -> Result<&rodio::MixerDeviceSink, String> {
         if self.sink.is_none() {
-            let mut sink = rodio::DeviceSinkBuilder::open_default_sink().map_err(|e| format!("No sound output: {e}"))?;
+            let mut sink = open_sink().map_err(|e| format!("No sound output: {}", error_chain(&e)))?;
             sink.log_on_drop(false);
             self.sink = Some(sink);
         }
