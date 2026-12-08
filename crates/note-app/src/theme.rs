@@ -143,6 +143,17 @@ const BOLD_FACES: &[Face] = &[
     Face { path: "/usr/share/fonts/truetype/nanum/NanumGothicBold.ttf", index: 0 },
 ];
 
+/// Han the Hangul face lacks, after it: Japanese kanji (図), then simplified Chinese (图). Apple SD
+/// Gothic Neo and Malgun Gothic have only the Hanja Korean uses; Noto Sans CJK on Linux has them all.
+const JAPANESE_FACES: &[Face] = &[
+    Face { path: "/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc", index: 0 },
+    Face { path: "C:\\Windows\\Fonts\\YuGothR.ttc", index: 0 },
+];
+const CHINESE_FACES: &[Face] = &[
+    Face { path: "/System/Library/Fonts/Hiragino Sans GB.ttc", index: 0 },
+    Face { path: "C:\\Windows\\Fonts\\msyh.ttc", index: 0 },
+];
+
 const MONO_FACES: &[Face] = &[
     Face { path: "/System/Library/Fonts/Menlo.ttc", index: 0 },
     Face { path: "C:\\Windows\\Fonts\\consola.ttf", index: 0 },
@@ -211,6 +222,12 @@ pub fn fonts_for(style: Style) -> FontDefinitions {
         defs.font_data.insert("ui-regular".into(), Arc::new(data));
         prop.push("ui-regular".into());
     }
+    for (name, faces) in [("ui-japanese", JAPANESE_FACES), ("ui-chinese", CHINESE_FACES)] {
+        if let Some(data) = load(faces) {
+            defs.font_data.insert(name.into(), Arc::new(data));
+            prop.push(name.into());
+        }
+    }
     let fallbacks = defs.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
     prop.extend(fallbacks.iter().cloned());
     defs.font_data.insert("ui-emoji".into(), Arc::new(FontData::from_static(EMOJI_FONT)));
@@ -244,9 +261,11 @@ pub fn fonts_for(style: Style) -> FontDefinitions {
     }
     mono_list.extend(defs.families.get(&FontFamily::Monospace).cloned().unwrap_or_default());
     add_emoji(&mut mono_list);
-    // Hangul inside code.
-    if defs.font_data.contains_key("ui-regular") {
-        mono_list.push("ui-regular".into());
+    // Hangul and Han inside code.
+    for name in ["ui-regular", "ui-japanese", "ui-chinese"] {
+        if defs.font_data.contains_key(name) {
+            mono_list.push(name.into());
+        }
     }
     defs.families.insert(FontFamily::Monospace, mono_list);
     defs
