@@ -113,7 +113,7 @@ pub fn measured_right(ui: &Ui, right_end: egui::Id, width: f32) {
 pub fn top_bar(ui: &mut Ui, st: &mut State, content: impl FnOnce(&mut Ui, &mut State)) {
     let p = st.palette;
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), TOP_BAR), Sense::hover());
-    // The study site's header sits on a hairline.
+    // Sharp's header sits on a hairline.
     if p.style == crate::theme::Style::Study {
         ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, p.border));
     }

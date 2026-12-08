@@ -1,6 +1,6 @@
-//! Quiz questions, written the way the study site writes them, and their grading.
+//! Quiz questions as written in Markdown, and their grading.
 //!
-//! A quiz block's text is one question: a `[kind]` line (the site's `### Q1 [mcq]` heading
+//! A quiz block's text is one question: a `[kind]` line (a `### Q1 [mcq]` heading
 //! is read too), the question in Markdown, the answer in the kind's own form, then
 //! `Explanation:` and why:
 //!
@@ -401,36 +401,13 @@ pub fn parse(source: &str) -> Result<Question, String> {
     Ok(q)
 }
 
-/// `[mcq]`, or the site's `### Q1 [mcq]`.
+/// `[mcq]`, or a heading `### Q1 [mcq]`.
 fn head_kind(line: &str) -> Option<Kind> {
     let t = line.trim();
     let t = t.strip_prefix("###").map(str::trim_start).unwrap_or(t);
     let t = if t.starts_with(['Q', 'q']) { t[1..].trim_start_matches(|c: char| c.is_ascii_digit()).trim_start() } else { t };
     let inner = t.strip_prefix('[')?.split_once(']')?.0;
     Kind::parse(inner)
-}
-
-/// The site's quiz section split into questions: each `### Qn [kind]` heading and the lines
-/// up to the next, as quiz block text (`[kind]` first).
-pub fn split_section(section: &str) -> Vec<String> {
-    let lines: Vec<&str> = section.lines().collect();
-    let inside = fenced(&lines);
-    let mut out: Vec<Vec<String>> = Vec::new();
-    for (l, f) in lines.iter().zip(&inside) {
-        if !f && l.trim_start().starts_with("###") {
-            match head_kind(l) {
-                Some(kind) => out.push(vec![format!("[{}]", kind.as_str())]),
-                None => out.push(Vec::new()),
-            }
-            continue;
-        }
-        if let Some(q) = out.last_mut()
-            && !q.is_empty()
-        {
-            q.push((*l).to_owned());
-        }
-    }
-    out.into_iter().filter(|q| !q.is_empty()).map(|q| q.join("\n").trim_end().to_owned()).collect()
 }
 
 /// Lower case without accents, punctuation, a leading article or extra spaces.
@@ -612,7 +589,7 @@ mod tests {
         assert!(!grade(&q, &Response::Choices(vec![0])));
         assert!(!answered(&q, &Response::Choices(vec![])));
 
-        // The site's heading, and a multi-line stem with a list inside.
+        // A heading, and a multi-line stem with a list inside.
         let src = "### Q6 [multi]\nWhich are entries? Select all that apply.\n\n```\n- [x] not an option, inside a fence\n```\n\n- [x] Question setters\n- [x] People affected\n- [ ] Inferred data\n\nExplanation: The people column lists data owners and others.";
         let q = parse(src).unwrap();
         assert_eq!(q.kind, Kind::Multi);
@@ -690,14 +667,5 @@ mod tests {
         assert!(parse("[num]\nQ?\n\nanswer: lots").unwrap_err().contains("number"));
         assert!(parse("[essay]\nQ?").is_err());
         assert!(parse("[tf]\nExplanatio– a dash at byte 10.\n\nanswer: true\n\nExplanation: Fine.").is_ok(), "no slicing inside a character");
-    }
-
-    #[test]
-    fn splits_the_sites_quiz_section() {
-        let section = "### Q1 [mcq]\nFirst?\n\n- [x] a\n- [ ] b\n\nExplanation: Because.\n\n### Q2 [tf]\nSecond.\n\nanswer: true\n\nExplanation: So.\n";
-        let qs = split_section(section);
-        assert_eq!(qs.len(), 2);
-        assert!(qs[0].starts_with("[mcq]\nFirst?") && qs[0].ends_with("Because."));
-        assert_eq!(parse(&qs[1]).unwrap().truth, Some(true));
     }
 }

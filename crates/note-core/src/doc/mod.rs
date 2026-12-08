@@ -76,7 +76,7 @@ pub enum BlockType {
     Table,
     Equation,
     Subpage,
-    /// A quiz question ([`crate::quiz`]), its text in the study site's format.
+    /// A quiz question ([`crate::quiz`]), its text in the quiz format.
     Quiz,
 }
 
@@ -154,7 +154,7 @@ impl BlockType {
     }
 }
 
-/// Callout colours, the study site's box colours.
+/// Callout colours, the colours of their boxes.
 pub const CALLOUT_COLORS: [&str; 9] = ["indigo", "rose", "teal", "amber", "red", "slate", "green", "violet", "blue"];
 /// The colour of a callout that names none.
 pub const CALLOUT_DEFAULT: &str = "blue";

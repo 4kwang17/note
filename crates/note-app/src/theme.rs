@@ -158,7 +158,7 @@ const MATH_FACES: &[Face] = &[
     Face { path: "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", index: 0 },
 ];
 
-/// Geist, the study site's typeface, for the Sharp style (Latin; Hangul falls back to the
+/// Geist, the Sharp style's typeface (Latin; Hangul falls back to the
 /// system face). SIL Open Font License, see `assets/fonts/Geist-OFL.txt`.
 pub(crate) const GEIST: &[u8] = include_bytes!("../assets/fonts/Geist-Regular.ttf");
 const GEIST_SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/Geist-SemiBold.ttf");
@@ -262,7 +262,7 @@ pub enum ThemePref {
     Paper,
 }
 
-/// The app's look as a whole: its own, or the study site's (Geist, neutral greys, an indigo
+/// The app's look as a whole: its own, or Sharp (Geist, neutral greys, an indigo
 /// accent, rounder corners).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Style {
@@ -280,7 +280,7 @@ pub enum Accent {
     Green,
     Rose,
     Orange,
-    /// The study site's.
+    /// Sharp's.
     Indigo,
 }
 
@@ -425,7 +425,7 @@ impl Palette {
         }
     }
 
-    /// The study site's colours: neutral greys (no warm tint), near-black and near-white text,
+    /// Sharp's colours: neutral greys (no warm tint), near-black and near-white text,
     /// inline code in the text colour.
     fn study(self) -> Palette {
         let grey = |v: u8| Color32::from_rgb(v, v, v);
@@ -495,7 +495,7 @@ impl Palette {
     }
 
     /// A callout's colour (see `note_core::doc::CALLOUT_COLORS`): the bar and the tint of its
-    /// box, as the study site draws them. A callout without one (or with an unknown one) is
+    /// box. A callout without one (or with an unknown one) is
     /// [`note_core::doc::CALLOUT_DEFAULT`].
     pub fn callout_color(&self, name: &str) -> Color32 {
         let (light, dark) = match name {
@@ -515,7 +515,7 @@ impl Palette {
     }
 
     /// A named text colour (see `note_core::rich::TEXT_COLORS`; the callout colours name the
-    /// study site's box labels).
+    /// boxes' labels).
     pub fn text_color(&self, name: &str) -> Color32 {
         let (light, dark) = match name {
             "indigo" => ((67, 56, 202), (165, 180, 252)),
@@ -636,7 +636,7 @@ fn paper_visuals(v: &mut Visuals, p: &Palette) {
     v.widgets.open.weak_bg_fill = tone(213);
 }
 
-/// The study site's surfaces: neutral button greys, popovers a step above the page, and rounder
+/// Sharp's surfaces: neutral button greys, popovers a step above the page, and rounder
 /// corners (its 10 px radius).
 fn study_visuals(v: &mut Visuals, p: &Palette) {
     let grey = |v: u8| Color32::from_rgb(v, v, v);

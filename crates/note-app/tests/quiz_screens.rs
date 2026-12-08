@@ -1,4 +1,4 @@
-//! Quiz blocks and the study site's coloured boxes on a page: answered by clicking and typing,
+//! Quiz blocks and coloured callout boxes on a page: answered by clicking and typing,
 //! checked, wrong then right. Saves screenshots:
 //! `cargo test -p note-app --test quiz_screens -- --nocapture` (`NOTES_SCREENS` picks the folder).
 

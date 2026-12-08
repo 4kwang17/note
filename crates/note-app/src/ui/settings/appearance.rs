@@ -39,7 +39,7 @@ pub fn show(ui: &mut Ui, st: &mut State) {
     });
     if let Some(s) = style {
         st.prefs.style = s;
-        // The study site's accent, unless one was picked.
+        // Sharp's accent, unless one was picked.
         if s == Style::Study && st.prefs.accent == Accent::Neutral {
             st.prefs.accent = Accent::Indigo;
         }

@@ -27,7 +27,7 @@ egui_extras = { version = "0.37", features = ["image", "gif", "webp", "syntect"]
 egui_material_icons = "0.9"
 futures-util = "0.3"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico"] }
-# Drawing the study site's inline SVG diagrams as pictures when importing it (ui/import.rs).
+# Drawing SVG files as pictures in the reader (reader/mod.rs).
 resvg = "0.48"
 # Reading pages aloud and recording dictation (voice.rs); its cpal records the microphone.
 rodio = { version = "0.23", default-features = false, features = ["playback", "recording", "wav"] }

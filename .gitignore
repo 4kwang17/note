@@ -3,10 +3,8 @@
 /data
 *.sqlite3
 *.sqlite3-*
-# The default vault (NOTE/ in the Notes folder, with the Gallery's pictures and videos in
-# NOTE/.gallery/): kept empty in git, its notes ignored.
-/NOTE/*
-!/NOTE/.gitkeep
+# The default vault (NOTE/ in the Notes folder; Notes makes it on first run).
+/NOTE/
 # The voice server's Python, models and outputs (voice/README.md sets them up).
 /voice/.venv/
 /voice/models/
@@ -17,9 +15,6 @@
 # The app's own files (home/ in the Notes folder: prefs, vault caches, saved audio, working
 # copies of attached files; NOTES_HOME names another folder).
 /home/
-# The study site (study/ in the Notes folder: its lessons, slide pictures and authoring
-# tools), read by the study site import.
-/study/
 
 # API keys for asking AI (ANTHROPIC_API_KEY, GEMINI_API_KEY; see the guides).
 .env

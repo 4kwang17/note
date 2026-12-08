@@ -1,5 +1,5 @@
 //! The quiz block when it isn't being edited: the question as a card, answered in place and
-//! checked with the study site's grading ([`note_core::quiz`]). Answers belong to the open
+//! checked with [`note_core::quiz`]'s grading. Answers belong to the open
 //! page (they aren't saved), like toggles left open.
 
 use std::ops::Range;
@@ -104,7 +104,7 @@ impl Rng {
     }
 }
 
-/// Green and red for right and wrong, as the study site's.
+/// Green and red for right and wrong.
 fn good(p: &Palette) -> Color32 {
     if p.dark { Color32::from_rgb(74, 222, 128) } else { Color32::from_rgb(22, 163, 74) }
 }

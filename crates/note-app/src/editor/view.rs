@@ -217,7 +217,7 @@ struct CalloutBox {
 }
 
 impl CalloutBox {
-    /// Draws the box down to `bottom` (its last row's), as the study site does: a tint of its
+    /// Draws the box down to `bottom` (its last row's): a tint of its
     /// colour, a border mixed from it, and a bar on the left; then leaves room below. Returns
     /// its bottom, where a box around it ends at the earliest.
     fn close(self, ui: &mut Ui, bottom: f32, p: &Palette) -> f32 {
@@ -330,7 +330,7 @@ impl PageEditor {
         });
         let mut rects: Vec<(String, Rect)> = Vec::with_capacity(self.rows.len());
         let left = ui.cursor().left();
-        // Callouts are boxes (as the study site draws them) holding the blocks inside them:
+        // Callouts are boxes holding the blocks inside them:
         // each box is drawn behind its row and theirs once they're laid out.
         let mut boxes: Vec<CalloutBox> = Vec::new();
         let mut last_bottom = ui.cursor().top();
@@ -2750,7 +2750,7 @@ impl PageEditor {
                 }
             }
             parsed => {
-                // The question's text, in the study site's format; what's missing under it.
+                // The question's text, in the quiz format; what's missing under it.
                 Frame::new().fill(p.code_bg.gamma_multiply(0.7)).corner_radius(CornerRadius::same(6)).inner_margin(Margin::symmetric(14, 10)).show(ui, |ui| {
                     ui.vertical(|ui| {
                         ui.set_width(width - 28.0);
