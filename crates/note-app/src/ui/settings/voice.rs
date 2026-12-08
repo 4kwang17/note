@@ -20,22 +20,44 @@ pub fn show(ui: &mut Ui, st: &mut State) {
         "Voice",
         "Read pages aloud (🔊 on a page) and type by speaking (🎤). The voices and dictation come from Notes' own voice program, which runs inside Notes on this computer (no network needed); Notes starts it when it's needed.",
     );
-    if st.voice.server.state == Server::Unknown {
-        Voice::check(st, false);
-    }
-
-    let mut start = false;
-    parts::row(ui, &p, "Voices", server_about(&st.voice.server.state, st.voice.voices.len()), |ui| match &st.voice.server.state {
-        Server::Up => {
-            ui.label(RichText::new(ICON_CHECK_CIRCLE.codepoint).size(18.0).color(p.link));
-        }
-        Server::Starting(_) => {
+    if let Some(setup) = &st.voice.setup {
+        let progress = setup.progress();
+        let about = format!("Step {} of {}: {}…\n{}", progress.step + 1, voice::setup::STEPS.len(), voice::setup::STEPS[progress.step], progress.line);
+        let mut cancel = false;
+        parts::row(ui, &p, "Voices", about, |ui| {
             ui.spinner();
+            cancel = parts::button(ui, "Cancel", true).clicked();
+        });
+        if cancel {
+            setup.cancel();
         }
-        _ => start = parts::button(ui, "Start", true).clicked(),
-    });
-    if start {
-        Voice::check(st, true);
+        parts::hint(ui, &p, format!("Everything the setup does is written to {}.", voice::setup_log().display()));
+    } else if !voice::set_up() {
+        let mut start = false;
+        parts::row(ui, &p, "Voices", "Not set up on this computer yet. Setting up downloads Python, PyTorch and the voice models (10–15 GB) and takes a while; then the voices work offline.", |ui| {
+            start = parts::button(ui, if st.voice.setup_error.is_some() { "Try again" } else { "Set up" }, true).clicked();
+        });
+        parts::error_line(ui, &p, st.voice.setup_error.as_deref());
+        if start {
+            voice::start_setup(st);
+        }
+    } else {
+        if st.voice.server.state == Server::Unknown {
+            Voice::check(st, false);
+        }
+        let mut start = false;
+        parts::row(ui, &p, "Voices", server_about(&st.voice.server.state, st.voice.voices.len()), |ui| match &st.voice.server.state {
+            Server::Up => {
+                ui.label(RichText::new(ICON_CHECK_CIRCLE.codepoint).size(18.0).color(p.link));
+            }
+            Server::Starting(_) => {
+                ui.spinner();
+            }
+            _ => start = parts::button(ui, "Start", true).clicked(),
+        });
+        if start {
+            Voice::check(st, true);
+        }
     }
 
     parts::group(ui, &p, "Reading aloud");

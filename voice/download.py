@@ -21,15 +21,16 @@ MODELS = Path(__file__).resolve().parent / "models"
 SKIP = ["*.gif", "*.png", "*.md", ".gitattributes", "app.py", "*requirements.txt"]
 
 
-def github_code(repo: str, dest: Path, keep: set[str]) -> None:
-    """Unpack the top-level entries named in `keep` from a GitHub repo's main branch into dest."""
+def github_code(repo: str, dest: Path, keep) -> None:
+    """Unpack the top-level entries named in `keep` (a set, or a test of a name) from a GitHub repo's main branch into dest."""
     url = f"https://github.com/{repo}/archive/refs/heads/main.zip"
     with urllib.request.urlopen(url) as r:
         z = zipfile.ZipFile(io.BytesIO(r.read()))
     root = z.namelist()[0]
     for name in z.namelist():
         rel = name[len(root):]
-        if rel and not name.endswith("/") and rel.split("/")[0] in keep:
+        top = rel.split("/")[0]
+        if rel and not name.endswith("/") and (keep(top, rel) if callable(keep) else top in keep):
             out = dest / rel
             out.parent.mkdir(parents=True, exist_ok=True)
             out.write_bytes(z.read(name))
@@ -61,6 +62,8 @@ def main() -> None:
     snapshot_download("hexgrad/Kokoro-82M", allow_patterns=["config.json", "kokoro-v1_0.pth", "voices/af_heart.pt", "voices/jf_alpha.pt"])
     print("Seed-VC v2 (Plachtaa/seed-vc code + checkpoints, HuBERT, Whisper tokenizer, BigVGAN, CAM++) ...")
     svc = MODELS / "seed-vc"
+    if not (svc / "modules" / "v2" / "vc_wrapper.py").exists() and not shutil.which("git"):  # no git: the whole repo's zip, code kept
+        github_code("Plachtaa/seed-vc", svc, lambda top, rel: top in {"modules", "configs", "LICENSE"} or ("/" not in rel and rel.endswith(".py")))
     if not (svc / "modules" / "v2" / "vc_wrapper.py").exists():  # the repo is large (example audio): sparse clone of the code
         shutil.rmtree(svc, ignore_errors=True)
         subprocess.run(["git", "clone", "-q", "--depth", "1", "--filter=blob:none", "--no-checkout", "https://github.com/Plachtaa/seed-vc", str(svc)], check=True)

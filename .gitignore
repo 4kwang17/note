@@ -7,6 +7,7 @@
 /NOTE/
 # The voice server's Python, models and outputs (voice/README.md sets them up).
 /voice/.venv/
+/voice/.uv/
 /voice/models/
 /voice/refs/
 /voice/__pycache__/

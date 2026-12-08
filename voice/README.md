@@ -38,20 +38,25 @@ mostly unintelligible), and CAM++ speaker similarity to the character is ~0.75-0
 The character models are fan-made from game/anime voice lines. Use them privately on your own computer/Wi-Fi only;
 don't redistribute them or expose this server to the internet.
 
-## Setup (Windows, once)
+## Setup (once)
+
+In Notes, open **Settings → Voice** and choose **Set up**. It runs the steps below itself (on Windows, macOS and Linux), shows
+each one and writes their output to `voice-setup.log` in the Notes data folder: it uses `uv` from the computer or installs it
+into `voice/.uv/`, makes `.venv` with Python 3.11, installs PyTorch (the CUDA 12.8 build when `nvidia-smi` answers, else the
+CPU build, which works but is several times slower), `requirements.txt`, then Qwen3-TTS, and runs `download.py`. Until it
+finishes, `.venv/setup-unfinished` tells Notes the environment isn't ready; choosing **Try again** picks up where it stopped.
+
+By hand, from `voice/` (on Windows use `.venv/Scripts/python.exe` in place of `.venv/bin/python`):
 
 ```sh
-cd voice
 uv venv --python 3.11 .venv
-uv pip install --python .venv/Scripts/python.exe torch torchaudio --index-url https://download.pytorch.org/whl/cu128
-uv pip install --python .venv/Scripts/python.exe numpy scipy librosa numba unidecode pyopenjtalk-plus jaconv jamo ko_pron cn2an pypinyin jieba eng_to_ipa inflect e2k huggingface_hub soundfile regex indic_transliteration num_thai "kokoro>=0.9" "misaki[en]" munch einops pydub hydra-core pyyaml "transformers>=4.46,<5" matplotlib
+uv pip install --python .venv/bin/python torch torchaudio --index-url https://download.pytorch.org/whl/cu128   # without an NVIDIA GPU, drop --index-url
+uv pip install --python .venv/bin/python -r requirements.txt
 ```
-
-Without an NVIDIA GPU, install the CPU torch build instead (drop `--index-url`); it works but is several times slower.
 
 ### Qwen3-TTS setup
 
-From `voice/`, install Qwen3-TTS in the same environment and download the models. On Windows use `.venv/Scripts/python.exe` in place of `.venv/bin/python`.
+Then install Qwen3-TTS in the same environment (without its own pinned requirements) and download the models:
 
 ```sh
 uv pip install --python .venv/bin/python --no-deps qwen-tts==0.1.1 accelerate==1.12.0 sox onnxruntime

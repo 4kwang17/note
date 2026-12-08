@@ -81,6 +81,13 @@ pub fn voice_menu(ui: &mut Ui, st: &mut State, speeds: bool) {
                 ui.label(RichText::new("The voices are starting…").font(font(12.5)).color(p.muted));
             });
         }
+        _ if !voice::set_up() => {
+            ui.label(RichText::new("The voices aren't set up on this computer yet.").font(font(12.0)).color(p.muted));
+            if ui.button("Set up the voices…").clicked() {
+                voice::open_setup(st);
+                ui.close();
+            }
+        }
         Server::Missing(why) => {
             ui.label(RichText::new(why).font(font(12.0)).color(p.muted));
             if ui.button("Start the voices").clicked() {

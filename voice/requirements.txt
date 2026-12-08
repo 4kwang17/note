@@ -1,0 +1,31 @@
+# The voice server's packages, after PyTorch (torch, torchaudio) and before Qwen3-TTS, which is
+# installed with --no-deps (see README.md). Settings → Voice → Set up installs them all.
+numpy
+scipy
+librosa
+numba
+unidecode
+pyopenjtalk-plus
+jaconv
+jamo
+ko_pron
+cn2an
+pypinyin
+jieba
+eng_to_ipa
+inflect
+e2k
+huggingface_hub
+soundfile
+regex
+indic_transliteration
+num_thai
+kokoro>=0.9
+misaki[en]
+munch
+einops
+pydub
+hydra-core
+pyyaml
+transformers>=4.46,<5
+matplotlib

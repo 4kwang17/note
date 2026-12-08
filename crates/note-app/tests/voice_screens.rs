@@ -439,5 +439,17 @@ fn reading_aloud_and_dictation() {
     h.get_by_label("Korean").click();
     h.run_steps(3);
     assert_eq!(h.state().state.prefs.voice.reading_language, "ko");
+
+    // A copy of Notes without the voices offers to set them up; a folder that isn't Notes'
+    // voice folder says so, and the setup can be tried again.
+    // SAFETY: the setup's thread reads its folder as it starts, nothing else meanwhile.
+    unsafe { std::env::set_var("NOTES_VOICE_DIR", no_voices.path()) };
+    h.run_steps(3);
+    shot(&mut h, "voice-04c-set-up");
+    h.get_by_label("Set up").click();
+    wait(&mut h, "the setup's end", |st| st.voice.setup.is_none() && st.voice.setup_error.is_some());
+    assert!(h.state().state.voice.setup_error.as_ref().unwrap().contains("isn't Notes' voice folder"));
+    assert!(h.query_by_label("Try again").is_some());
+    unsafe { std::env::remove_var("NOTES_VOICE_DIR") };
     h.state_mut().state.shutdown();
 }

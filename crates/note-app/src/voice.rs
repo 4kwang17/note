@@ -8,6 +8,7 @@
 mod cache;
 mod english;
 mod hosted;
+pub mod setup;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{BufRead, Write};
@@ -172,6 +173,10 @@ pub struct Voice {
     pub accent_drag: Option<f32>,
     /// What hosted pages' browsers read aloud with.
     hosted: Arc<Mutex<hosted::Shared>>,
+    /// Setting the voices up (Settings → Voice), while it runs.
+    pub setup: Option<setup::Setup>,
+    /// Why the last setup didn't finish.
+    pub setup_error: Option<String>,
 }
 
 /// The voices' state and, once started, the program giving them.
@@ -661,12 +666,56 @@ pub fn wav(samples: &[f32], rate: u32) -> Vec<u8> {
     out
 }
 
-/// The voices' Python and script, in Notes' `voice/` folder.
+/// The voices' Python and script, in Notes' `voice/` folder, once set up.
 fn server_command() -> Option<(PathBuf, PathBuf)> {
     let dir = crate::open_with::voice_dir();
-    let python = if cfg!(windows) { dir.join(".venv").join("Scripts").join("python.exe") } else { dir.join(".venv").join("bin").join("python") };
-    (python.is_file() && dir.join("server.py").is_file()).then(|| (python, dir.join("server.py")))
+    let python = setup::venv_python(&dir);
+    (python.is_file() && dir.join("server.py").is_file() && !setup::unfinished(&dir)).then(|| (python, dir.join("server.py")))
 }
+
+/// The voices are set up on this computer (their Python, fully installed).
+pub fn set_up() -> bool {
+    server_command().is_some()
+}
+
+/// What a setup writes, step by step.
+pub fn setup_log() -> PathBuf {
+    crate::prefs::home().join("voice-setup.log")
+}
+
+/// Starts setting the voices up (see [`setup`]).
+pub fn start_setup(st: &mut State) {
+    if st.voice.setup.is_some() {
+        return;
+    }
+    st.voice.stop_server();
+    st.voice.setup_error = None;
+    let ctx = st.ctx();
+    st.voice.setup = Some(setup::Setup::start(crate::open_with::voice_dir(), setup_log(), move || ctx.request_repaint()));
+}
+
+/// Opens Settings → Voice, where the voices are set up.
+pub fn open_setup(st: &mut State) {
+    st.navigate(crate::app::Route::Settings);
+    st.ui.settings.section = crate::ui::settings::Section::Voice;
+}
+
+/// A setup that has ended: the voices start, or the settings say why not.
+fn setup_ended(st: &mut State) {
+    let Some(Some(done)) = st.voice.setup.as_ref().map(|s| s.progress().done) else { return };
+    st.voice.setup = None;
+    match done {
+        Ok(()) => {
+            st.voice.server.state = Server::Unknown;
+            Voice::warm_up(st);
+            st.toast("The voices are set up. They're loading now, which takes about a minute.");
+        }
+        Err(why) => st.voice.setup_error = Some(why),
+    }
+}
+
+/// What's said when something needs the voices before they're set up.
+pub const NOT_SET_UP: &str = "The voices aren't set up on this computer yet: Settings → Voice → Set up.";
 
 /// Where the voice program's messages go.
 fn log_path() -> PathBuf {
@@ -741,7 +790,7 @@ impl Voice {
     /// loads its models (about 30 s).
     fn start_engine() -> Result<Arc<Engine>, String> {
         let Some((python, script)) = server_command() else {
-            return Err("The voices aren't set up (voice/.venv in the Notes folder; see voice/README.md).".into());
+            return Err(NOT_SET_UP.into());
         };
         let errors = std::fs::File::create(log_path()).map(Stdio::from).unwrap_or_else(|_| Stdio::null());
         let mut cmd = Command::new(python);
@@ -920,9 +969,11 @@ pub fn tick(st: &mut State) {
 
 /// Fetches speech ahead, and plays the next sentence when one ends.
 fn advance(st: &mut State) {
-    // The voices Notes started: asked every 2 s until they answer.
+    setup_ended(st);
+    // The voices Notes started: asked every 2 s until they answer (one that ends is caught by
+    // the asking). Their first start, recording the reference clips, took 133 s on a Mac's CPU.
     if let Server::Starting(since) = st.voice.server.state {
-        if since.elapsed() > Duration::from_secs(120) {
+        if since.elapsed() > Duration::from_secs(300) {
             st.voice.server.state = Server::Missing(format!("The voices didn't start; see {}.", log_path().display()));
         } else if st.voice.server.checked.is_none_or(|t| t.elapsed() > Duration::from_secs(2)) {
             Voice::check(st, false);
@@ -1088,7 +1139,11 @@ fn fetch_audio(st: &mut State, k: usize) {
         if let Server::Missing(why) = &st.voice.server.state {
             let error = format!("Couldn't read aloud: {why}");
             st.voice.stop_reading();
-            st.error(error);
+            if set_up() {
+                st.error(error);
+            } else {
+                st.toast_with_action(NOT_SET_UP, "Set up", open_setup);
+            }
         }
         return;
     }
