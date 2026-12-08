@@ -214,6 +214,17 @@ fn render_block(b: &Block, links: &dyn Links, out: &mut String) {
         BlockType::Table => {
             out.push_str(&format!("<div class=\"table\"{style}><table>"));
             let cols = b.columns();
+            // Widths set in Notes, as hints the browser fits to the screen.
+            if b.props.widths.iter().any(|w| *w > 0.0) {
+                out.push_str("<colgroup>");
+                for c in 0..cols {
+                    match b.props.widths.get(c) {
+                        Some(w) if *w > 0.0 => out.push_str(&format!("<col style=\"width:{w:.0}px\">")),
+                        _ => out.push_str("<col>"),
+                    }
+                }
+                out.push_str("</colgroup>");
+            }
             for (r, row) in b.rows.iter().enumerate() {
                 let cell = if r == 0 && b.props.header { "th" } else { "td" };
                 out.push_str("<tr>");

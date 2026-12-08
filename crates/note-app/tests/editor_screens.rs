@@ -251,6 +251,78 @@ fn all_blocks() {
     h.remove_cursor();
     h.run_steps(2);
 
+    // The table: the bars beside and below add a column and a row; a column's right edge
+    // resizes it; the handles' menus move and delete rows and columns.
+    let table_rect = |h: &Harness<'_, NotesApp>| {
+        let ed = h.state().state.editor.as_ref().unwrap();
+        let i = ed.rows.iter().position(|r| r.block.kind == BlockType::Table).unwrap();
+        (ed.rows[i].block.clone(), ed.row_rects[i].1)
+    };
+    let (_, rect) = table_rect(&h);
+    h.hover_at(rect.left_top() + egui::vec2(40.0, 20.0));
+    h.run_steps(4);
+    shot_hovering(&mut h, "17-table-hover");
+    {
+        use egui_kittest::kittest::Queryable;
+        h.get_by_label("Add a column").click();
+    }
+    h.run_steps(4);
+    assert_eq!(table_rect(&h).0.columns(), 4, "the bar beside adds a column");
+    let edge = {
+        use egui_kittest::kittest::Queryable;
+        h.get_all_by_label("Resize column").next().unwrap().rect().center()
+    };
+    h.drag_at(edge);
+    h.run_steps(2);
+    for k in 1..=6 {
+        h.hover_at(edge + egui::vec2(20.0 * k as f32, 0.0));
+        h.step();
+    }
+    h.drop_at(edge + egui::vec2(120.0, 0.0));
+    h.run_steps(4);
+    let (table, rect) = table_rect(&h);
+    assert!(table.props.widths.first().is_some_and(|w| *w > 150.0), "dragging the edge widens the column: {:?}", table.props.widths);
+    // The first column's handle: Move right takes its cells and width along.
+    h.hover_at(rect.left_top() + egui::vec2(30.0, 12.0));
+    h.run_steps(3);
+    {
+        use egui_kittest::kittest::Queryable;
+        h.get_by_label("Column options").click();
+    }
+    h.run_steps(3);
+    shot_hovering(&mut h, "18-table-column-menu");
+    {
+        use egui_kittest::kittest::Queryable;
+        h.get_by_label_contains("Move right").click();
+    }
+    h.run_steps(4);
+    let (table, _) = table_rect(&h);
+    assert_eq!((table.rows[0][1].as_str(), table.props.widths.get(1).is_some_and(|w| *w > 150.0)), ("Day", true), "the column moved with its width: {:?}", table.props.widths);
+    // The menu stays open, on the moved column.
+    {
+        use egui_kittest::kittest::Queryable;
+        h.get_by_label_contains("Delete column").click();
+    }
+    h.run_steps(4);
+    let (table, rect) = table_rect(&h);
+    assert_eq!((table.columns(), table.rows[0][0].as_str(), table.props.widths.as_slice()), (3, "Run", &[][..]), "Delete column takes it and its width");
+    // A row's handle: Insert below.
+    h.hover_at(rect.left_top() + egui::vec2(20.0, 50.0));
+    h.run_steps(3);
+    {
+        use egui_kittest::kittest::Queryable;
+        h.get_by_label("Row options").click();
+    }
+    h.run_steps(3);
+    {
+        use egui_kittest::kittest::Queryable;
+        h.get_by_label_contains("Insert below").click();
+    }
+    h.run_steps(4);
+    assert_eq!(table_rect(&h).0.rows.len(), 4, "Insert below adds a row");
+    h.remove_cursor();
+    h.run_steps(2);
+
     // Dark mode.
     {
         let st = &mut h.state_mut().state;

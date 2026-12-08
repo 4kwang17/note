@@ -56,6 +56,7 @@ mod key {
     pub const PAGE: &str = "page";
     pub const HEADER: &str = "header";
     pub const INDENT: &str = "indent";
+    pub const WIDTHS: &str = "widths";
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -187,6 +188,10 @@ pub struct BlockProps {
     pub page: String,
     /// Table: the first row is a header row.
     pub header: bool,
+    /// Table: each column's width in points, 0 for one fitted to the page (none: all fitted).
+    /// Kept in the vault's sidecars, not in Markdown.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub widths: Vec<f32>,
     /// Steps further in than its place in the tree: Tab where there is no block above to go
     /// inside. Kept in the vault's sidecars, not in Markdown.
     #[serde(default, skip_serializing_if = "is_zero")]
@@ -195,6 +200,14 @@ pub struct BlockProps {
 
 /// The most steps a block goes in with [`BlockProps::indent`].
 pub const MAX_INDENT: u8 = 8;
+
+/// The narrowest and widest a table column is set to ([`BlockProps::widths`]).
+pub const COLUMN_WIDTH: std::ops::RangeInclusive<f32> = 40.0..=1200.0;
+
+/// A set column width kept in [`COLUMN_WIDTH`]; 0 (or less, or not a number) stays fitted.
+fn column_width(w: f64) -> f32 {
+    if w.is_nan() || w <= 0.0 { 0.0 } else { (w as f32).clamp(*COLUMN_WIDTH.start(), *COLUMN_WIDTH.end()) }
+}
 
 fn is_zero(n: &u8) -> bool {
     *n == 0
@@ -548,6 +561,7 @@ impl BlockDoc {
                 width: out_f64(rec.get(txn, key::WIDTH)).map_or(0.0, |w| w.clamp(0.0, 1.0) as f32),
                 page: out_str(rec.get(txn, key::PAGE)).unwrap_or_default(),
                 header: out_bool(rec.get(txn, key::HEADER)),
+                widths: read_widths(txn, &rec),
                 indent: out_f64(rec.get(txn, key::INDENT)).map_or(0, |n| n.clamp(0.0, MAX_INDENT as f64) as u8),
             };
             recs.insert(
@@ -684,6 +698,9 @@ impl BlockDoc {
             }
             BlockType::Table => {
                 rec.insert(txn, key::HEADER, Any::Bool(p.header));
+                if p.widths.iter().any(|w| *w > 0.0) {
+                    write_widths(txn, rec, &p.widths);
+                }
             }
             _ => {}
         }
@@ -945,6 +962,12 @@ impl BlockDoc {
             let at = (at as u32).min(row.len(txn));
             let _: TextRef = row.insert(txn, at, TextPrelim::new(""));
         }
+        // The new column starts fitted; the set widths stay with their columns.
+        self.edit_widths(txn, id, |w| {
+            if at <= w.len() {
+                w.insert(at, 0.0);
+            }
+        });
     }
 
     pub fn table_remove_col(&self, txn: &mut TransactionMut, id: &str, at: usize) {
@@ -959,7 +982,102 @@ impl BlockDoc {
                 row.remove(txn, at as u32);
             }
         }
+        self.edit_widths(txn, id, |w| {
+            if at < w.len() {
+                w.remove(at);
+            }
+        });
     }
+
+    /// Moves a row to another place (`to` counts the rows as they are), its cells with it.
+    pub fn table_move_row(&self, txn: &mut TransactionMut, id: &str, from: usize, to: usize) {
+        let Some(rows) = self.rows_ref(txn, id) else { return };
+        let n = rows.len(txn) as usize;
+        if from >= n || to >= n || from == to {
+            return;
+        }
+        // A Y.Array can't move an item: the row is read, removed and written again.
+        let cells: Vec<RichText> = match rows.get(txn, from as u32) {
+            Some(Out::YArray(row)) => row.iter(txn).map(|c| if let Out::YText(t) = c { RichText::from_ytext(&t, txn) } else { RichText::new() }).collect(),
+            _ => return,
+        };
+        rows.remove(txn, from as u32);
+        let row: ArrayRef = rows.insert(txn, to as u32, ArrayPrelim::default());
+        for (c, cell) in cells.iter().enumerate() {
+            let t: TextRef = row.insert(txn, c as u32, TextPrelim::new(""));
+            Self::write_text(txn, &t, cell);
+        }
+    }
+
+    /// Moves a column to another place (`to` counts the columns as they are), with its width.
+    pub fn table_move_col(&self, txn: &mut TransactionMut, id: &str, from: usize, to: usize) {
+        let Some(rows) = self.rows_ref(txn, id) else { return };
+        let list: Vec<ArrayRef> = rows.iter(txn).filter_map(|r| if let Out::YArray(r) = r { Some(r) } else { None }).collect();
+        let cols = list.iter().map(|r| r.len(txn)).max().unwrap_or(0) as usize;
+        if from >= cols || to >= cols || from == to {
+            return;
+        }
+        for row in list {
+            let len = row.len(txn) as usize;
+            let cell = match row.get(txn, from as u32) {
+                Some(Out::YText(t)) => RichText::from_ytext(&t, txn),
+                _ => RichText::new(),
+            };
+            if from < len {
+                row.remove(txn, from as u32);
+            }
+            let at = (to as u32).min(row.len(txn));
+            let t: TextRef = row.insert(txn, at, TextPrelim::new(""));
+            Self::write_text(txn, &t, &cell);
+        }
+        self.edit_widths(txn, id, |w| {
+            w.resize(w.len().max(cols), 0.0);
+            let moved = w.remove(from);
+            w.insert(to, moved);
+        });
+    }
+
+    /// Sets one column's width in points (0: fitted to the page again).
+    pub fn set_column_width(&self, txn: &mut TransactionMut, id: &str, col: usize, width: f32) {
+        let width = column_width(f64::from(width));
+        self.edit_widths(txn, id, |w| {
+            if w.len() <= col {
+                w.resize(col + 1, 0.0);
+            }
+            w[col] = width;
+        });
+    }
+
+    /// Changes a table's column widths; the list goes when no column has one set.
+    fn edit_widths(&self, txn: &mut TransactionMut, id: &str, f: impl FnOnce(&mut Vec<f32>)) {
+        let Some(rec) = self.record(txn, id) else { return };
+        let mut widths = read_widths(txn, &rec);
+        let before = widths.clone();
+        f(&mut widths);
+        while widths.last() == Some(&0.0) {
+            widths.pop();
+        }
+        if widths == before {
+            return;
+        }
+        if widths.is_empty() {
+            rec.remove(txn, key::WIDTHS);
+        } else {
+            write_widths(txn, &rec, &widths);
+        }
+    }
+}
+
+fn read_widths<T: ReadTxn>(txn: &T, rec: &MapRef) -> Vec<f32> {
+    match rec.get(txn, key::WIDTHS) {
+        Some(Out::Any(Any::Array(a))) => a.iter().map(|w| out_f64(Some(Out::Any(w.clone()))).map_or(0.0, column_width)).collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn write_widths(txn: &mut TransactionMut, rec: &MapRef, widths: &[f32]) {
+    let list: Vec<Any> = widths.iter().map(|w| Any::from(f64::from(column_width(f64::from(*w))))).collect();
+    rec.insert(txn, key::WIDTHS, Any::Array(list.into()));
 }
 
 /// A fresh document with one empty paragraph (what a new page starts with).
@@ -1077,6 +1195,44 @@ mod tests {
         assert_eq!(code.props.language, "rust");
         assert!(code.text.runs()[0].marks.is_plain());
         let _ = txn.encode_update_v1();
+    }
+
+    #[test]
+    fn table_columns_keep_their_widths_and_cells_when_moved() {
+        let doc = Doc::new();
+        let bd = BlockDoc::new(&doc);
+        let mut txn = doc.transact_mut();
+        let t = bd.insert(&mut txn, &NewBlock::table(2, 3), &Placement::End(ROOT.into()));
+        for c in 0..3 {
+            bd.set_text(&mut txn, &TextTarget::cell(&t, 0, c), &RichText::plain(["a", "b", "c"][c]));
+        }
+        let read = |txn: &TransactionMut| {
+            let b = bd.read(txn).blocks[0].clone();
+            (b.rows[0].iter().map(|c| c.as_str().to_owned()).collect::<Vec<_>>().join(""), b.props.widths)
+        };
+        // Set, kept in range; a column added before shifts them, one removed takes its own.
+        bd.set_column_width(&mut txn, &t, 1, 200.0);
+        bd.set_column_width(&mut txn, &t, 2, 5.0);
+        assert_eq!(read(&txn), ("abc".into(), vec![0.0, 200.0, 40.0]));
+        bd.table_insert_col(&mut txn, &t, 0);
+        assert_eq!(read(&txn), ("abc".into(), vec![0.0, 0.0, 200.0, 40.0]));
+        bd.table_remove_col(&mut txn, &t, 0);
+        assert_eq!(read(&txn), ("abc".into(), vec![0.0, 200.0, 40.0]));
+        // A column moved takes its width and cells; a row moved its cells.
+        bd.table_move_col(&mut txn, &t, 1, 0);
+        assert_eq!(read(&txn), ("bac".into(), vec![200.0, 0.0, 40.0]));
+        bd.table_move_row(&mut txn, &t, 0, 1);
+        assert_eq!(bd.read(&txn).blocks[0].rows[1][0].as_str(), "b");
+        // Fitted again: the list goes.
+        bd.set_column_width(&mut txn, &t, 0, 0.0);
+        bd.set_column_width(&mut txn, &t, 2, 0.0);
+        assert!(read(&txn).1.is_empty());
+        // Sidecars keep them; Markdown doesn't.
+        bd.set_column_width(&mut txn, &t, 1, 150.0);
+        let b = bd.read(&txn).blocks[0].clone();
+        let json = serde_json::to_string(&b.props).unwrap();
+        assert_eq!(serde_json::from_str::<BlockProps>(&json).unwrap().widths, vec![0.0, 150.0]);
+        assert!(!markdown::blocks_to_markdown(&[b]).contains("150"));
     }
 
     #[test]

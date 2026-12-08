@@ -12,7 +12,7 @@ use note_core::rich::{MarkPatch, Marks, RichText, TEXT_COLORS};
 
 use super::buffer::RichBuffer;
 use super::layout::{TextStyle, layout_code, layout_with};
-use super::{Cmd, CursorReq, Drag, DropAt, LinkPicker, PageEditor, Slash, SuggestionKind, SuggestionState};
+use super::{Cmd, CursorReq, Drag, DropAt, LinkPicker, PageEditor, Slash, SuggestionKind, SuggestionState, TableAxis};
 use crate::ai::{Ask, REWRITES};
 use crate::theme::{Palette, bold, font};
 use crate::ui::images::{ImageCache, ImageState};
@@ -2930,81 +2930,253 @@ impl PageEditor {
         }
     }
 
+    /// A table: columns fitted to the page until one is given a width (drag its right edge;
+    /// double-click it to fit it again), wider than the page scrolling sideways. While it's
+    /// hovered, a handle on the column's top edge and the row's left edge opens a menu (insert,
+    /// move, delete), and the bars beside and below add a column and a row.
     fn table_ui(&mut self, ui: &mut Ui, i: usize, width: f32, p: &Palette) {
+        ui.vertical(|ui| self.table_in(ui, i, width, p));
+    }
+
+    fn table_in(&mut self, ui: &mut Ui, i: usize, width: f32, p: &Palette) {
         let editable = self.can_edit();
         let id = self.rows[i].block.id.clone();
         let rows = self.rows[i].block.rows.len();
         let cols = self.rows[i].block.columns().max(1);
         let header = self.rows[i].block.props.header;
-        let col_w = ((width - 30.0) / cols as f32).clamp(80.0, 260.0);
+        let fitted = ((width - 30.0) / cols as f32).clamp(80.0, 260.0);
+        let mut widths: Vec<f32> = (0..cols).map(|c| self.rows[i].block.props.widths.get(c).copied().filter(|w| *w > 0.0).unwrap_or(fitted)).collect();
+        if let Some((rid, c, w)) = &self.ui_table_resize
+            && *rid == id
+            && *c < cols
+        {
+            widths[*c] = *w;
+        }
+        let lefts: Vec<f32> = std::iter::once(0.0).chain(widths.iter().scan(0.0, |x, w| {
+            *x += w;
+            Some(*x)
+        })).collect();
+        let total = lefts[cols];
         let style = TextStyle { size: 14.5, bold: false, mono: false, color: p.text, strike: false, line_height: 1.45 };
-        ui.vertical(|ui| {
+        let hovered = self.row_rects.iter().any(|(rid, r)| *rid == id && ui.rect_contains_pointer(r.expand(8.0)));
+        let menu = self.ui_table_menu.clone().filter(|(t, ..)| *t == id).map(|(_, axis, n)| (axis, n));
+        let resizing = self.ui_table_resize.as_ref().is_some_and(|(t, ..)| *t == id);
+        let controls = editable && (hovered || menu.is_some() || resizing);
+        // Room beside and below for the bars that add a column and a row.
+        const BAR: f32 = 18.0;
+        let scroll = egui::ScrollArea::horizontal().id_salt(("table-scroll", &id)).show(ui, |ui| ui.vertical(|ui| {
             let start = ui.cursor().min;
-            let mut row_bottoms = Vec::new();
+            let mut bottoms = Vec::new();
             for r in 0..rows {
                 let top = ui.cursor().top();
+                // The header's shade goes under its text, drawn after it.
+                let shade = ui.painter().add(egui::Shape::Noop);
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
-                    for c in 0..cols {
+                    for (c, w) in widths.iter().enumerate() {
                         let cell_style = if header && r == 0 { TextStyle { bold: true, ..style } } else { style };
                         Frame::new().inner_margin(Margin::symmetric(8, 6)).show(ui, |ui| {
-                            ui.set_width(col_w - 16.0);
-                            self.text_ui(ui, i, TextTarget::cell(&id, r, c), cell_style, col_w - 16.0, "", p);
+                            ui.set_width(w - 16.0);
+                            self.text_ui(ui, i, TextTarget::cell(&id, r, c), cell_style, w - 16.0, "", p);
                         });
                     }
                 });
                 let bottom = ui.cursor().top() - ui.spacing().item_spacing.y;
                 if header && r == 0 {
-                    ui.painter().rect_filled(Rect::from_min_max(pos2(start.x, top), pos2(start.x + col_w * cols as f32, bottom)), 0.0, p.code_bg.gamma_multiply(0.6));
+                    ui.painter().set(shade, egui::Shape::rect_filled(Rect::from_min_max(pos2(start.x, top), pos2(start.x + total, bottom)), 0.0, p.code_bg.gamma_multiply(0.6)));
                 }
-                row_bottoms.push(bottom);
+                bottoms.push(bottom);
+            }
+            let bottom = bottoms.last().copied().unwrap_or(start.y);
+            let tops: Vec<f32> = std::iter::once(start.y).chain(bottoms.iter().copied()).collect();
+            // The row or column whose menu is open, shaded.
+            let x = |c: usize| start.x + lefts[c];
+            match menu {
+                Some((TableAxis::Row, r)) if r < rows => {
+                    ui.painter().rect_filled(Rect::from_min_max(pos2(start.x, tops[r]), pos2(start.x + total, tops[r + 1])), 0.0, p.selection.gamma_multiply(0.5));
+                }
+                Some((TableAxis::Col, c)) if c < cols => {
+                    ui.painter().rect_filled(Rect::from_min_max(pos2(x(c), start.y), pos2(x(c + 1), bottom)), 0.0, p.selection.gamma_multiply(0.5));
+                }
+                _ => {}
             }
             // Grid lines.
-            let right = start.x + col_w * cols as f32;
-            let bottom = row_bottoms.last().copied().unwrap_or(start.y);
             let stroke = Stroke::new(1.0, p.border);
-            ui.painter().rect_stroke(Rect::from_min_max(start, pos2(right, bottom)), 0.0, stroke, egui::StrokeKind::Middle);
-            for b in &row_bottoms[..row_bottoms.len().saturating_sub(1)] {
-                ui.painter().hline(start.x..=right, *b, stroke);
+            ui.painter().rect_stroke(Rect::from_min_max(start, pos2(start.x + total, bottom)), 0.0, stroke, egui::StrokeKind::Middle);
+            for b in &bottoms[..bottoms.len().saturating_sub(1)] {
+                ui.painter().hline(start.x..=start.x + total, *b, stroke);
             }
             for c in 1..cols {
-                ui.painter().vline(start.x + col_w * c as f32, start.y..=bottom, stroke);
+                ui.painter().vline(x(c), start.y..=bottom, stroke);
             }
-            // Table controls while the table is hovered or being edited.
-            let hovered = self.row_rects.iter().any(|(rid, r)| *rid == id && ui.rect_contains_pointer(r.expand(8.0)));
-            let editing = self.caret.as_ref().is_some_and(|(t, _, _)| t.block == id);
-            if editable && (hovered || editing) {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    let small = |t: &str| egui::RichText::new(t).size(12.0).color(p.muted);
-                    if ui.add(egui::Button::new(small("+ Row")).frame_when_inactive(false)).clicked() {
-                        self.cmds.push(Cmd::TableRow { id: id.clone(), at: rows, insert: true });
-                    }
-                    if ui.add(egui::Button::new(small("+ Column")).frame_when_inactive(false)).clicked() {
-                        self.cmds.push(Cmd::TableCol { id: id.clone(), at: cols, insert: true });
-                    }
-                    // Row/column of the caret.
-                    if let Some((t, _, _)) = &self.caret
-                        && t.block == id
-                        && let Some((cr, cc)) = t.cell
-                    {
-                        if rows > 1 && ui.add(egui::Button::new(small("− Row")).frame_when_inactive(false)).on_hover_text("Delete the caret's row").clicked() {
-                            self.cmds.push(Cmd::TableRow { id: id.clone(), at: cr, insert: false });
-                        }
-                        if cols > 1 && ui.add(egui::Button::new(small("− Column")).frame_when_inactive(false)).on_hover_text("Delete the caret's column").clicked() {
-                            self.cmds.push(Cmd::TableCol { id: id.clone(), at: cc, insert: false });
-                        }
-                    }
+            if !editable {
+                return (start, tops);
+            }
+            // Each column's right edge resizes it.
+            for c in 0..cols {
+                let edge = Rect::from_x_y_ranges(x(c + 1) - 3.0..=x(c + 1) + 3.0, start.y..=bottom);
+                let resp = ui.interact(edge, EguiId::unique(("table-col-edge", &id, c)), Sense::click_and_drag()).on_hover_text("Drag to resize, double-click to fit the page");
+                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Splitter, true, "Resize column"));
+                if resp.hovered() || resp.dragged() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeColumn);
+                    ui.painter().vline(x(c + 1), start.y..=bottom, Stroke::new(2.0, p.accent));
+                }
+                if resp.dragged()
+                    && let Some(pos) = ui.ctx().pointer_interact_pos()
+                {
+                    let w = (pos.x - x(c)).clamp(*note_core::doc::COLUMN_WIDTH.start(), *note_core::doc::COLUMN_WIDTH.end());
+                    self.ui_table_resize = Some((id.clone(), c, w));
+                    ui.ctx().request_repaint();
+                }
+                // (A click's release also ends a drag, so the double-click goes first.)
+                if resp.double_clicked() {
+                    self.cmds.push(Cmd::TableWidth { id: id.clone(), col: c, width: 0.0 });
+                    self.ui_table_resize = None;
+                } else if resp.drag_stopped()
+                    && let Some((_, _, w)) = self.ui_table_resize.take()
+                {
+                    self.cmds.push(Cmd::TableWidth { id: id.clone(), col: c, width: w });
+                }
+            }
+            // The bars adding a column beside and a row below. Their room is kept while hidden,
+            // so the page doesn't jump when they show.
+            let add_col = ui.allocate_rect(Rect::from_min_max(pos2(start.x + total + 4.0, start.y), pos2(start.x + total + BAR, bottom)), Sense::click());
+            let add_row = ui.allocate_rect(Rect::from_min_max(pos2(start.x, bottom + 4.0), pos2(start.x + total, bottom + BAR)), Sense::click());
+            for (resp, tip, cmd) in [
+                (add_col, "Add a column", Cmd::TableCol { id: id.clone(), at: cols, insert: true }),
+                (add_row, "Add a row", Cmd::TableRow { id: id.clone(), at: rows, insert: true }),
+            ] {
+                if !controls {
+                    continue;
+                }
+                let on = resp.hovered();
+                ui.painter().rect_filled(resp.rect, CornerRadius::same(3), if on { p.hover } else { p.code_bg.gamma_multiply(0.5) });
+                ui.painter().text(resp.rect.center(), Align2::CENTER_CENTER, ICON_ADD.codepoint, egui::FontId::proportional(14.0), if on { p.text } else { p.faint });
+                let resp = resp.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand);
+                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
+                if resp.clicked() {
+                    self.cmds.push(cmd);
+                }
+            }
+            (start, tops)
+        }).inner);
+        if !editable {
+            return;
+        }
+        // The handles, outside the scrolled part so they can sit across its edges.
+        let (start, tops) = scroll.inner;
+        let view = scroll.inner_rect;
+        let bottom = *tops.last().unwrap_or(&start.y);
+        let x = |c: usize| start.x + lefts[c];
+        let pointer = ui.ctx().pointer_hover_pos().filter(|_| controls);
+        let left = start.x.max(view.left());
+        let col_handle = |c: usize| Rect::from_center_size(pos2((x(c) + x(c + 1)) / 2.0, start.y), vec2(22.0, 12.0));
+        let row_handle = |r: usize| Rect::from_center_size(pos2(left, (tops[r] + tops[r + 1]) / 2.0), vec2(12.0, 22.0));
+        let near_col = pointer.filter(|q| (start.y - 14.0..=bottom).contains(&q.y)).and_then(|q| (0..cols).find(|c| (x(*c)..x(c + 1)).contains(&q.x)));
+        let near_row = pointer.filter(|q| (left - 16.0..=view.right()).contains(&q.x)).and_then(|q| (0..rows).find(|r| (tops[*r]..tops[r + 1]).contains(&q.y)));
+        for (axis, n) in [near_col.map(|c| (TableAxis::Col, c)), near_row.map(|r| (TableAxis::Row, r)), menu].into_iter().flatten() {
+            let rect = match axis {
+                TableAxis::Col if n < cols => col_handle(n),
+                TableAxis::Row if n < rows => row_handle(n),
+                _ => continue,
+            };
+            // (Only the sides of the scrolled part: its rect says nothing of its height.)
+            if !(view.left() - 8.0..=view.right() + 8.0).contains(&rect.center().x) {
+                continue;
+            }
+            let (label, tip) = match axis {
+                TableAxis::Col => ("Column options", "Click for column options"),
+                TableAxis::Row => ("Row options", "Click for row options"),
+            };
+            let resp = ui.interact(rect.expand(2.0), EguiId::unique(("table-handle", &id, axis, n)), Sense::click()).on_hover_text(tip);
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+            let open = menu == Some((axis, n));
+            ui.painter().rect(rect, CornerRadius::same(4), if open { p.accent } else if resp.hovered() { p.hover } else { p.card }, Stroke::new(1.0, if open { p.accent } else { p.border }), egui::StrokeKind::Inside);
+            // Six dots, along the edge.
+            let dot = if open { p.card } else { p.muted };
+            for a in [-1.0, 0.0, 1.0] {
+                for b in [-1.5, 1.5] {
+                    let off = if axis == TableAxis::Col { vec2(a * 4.0, b) } else { vec2(b, a * 4.0) };
+                    ui.painter().circle_filled(rect.center() + off, 1.1, dot);
+                }
+            }
+            if resp.clicked() {
+                self.ui_table_menu = if open { None } else { Some((id.clone(), axis, n)) };
+            }
+        }
+        let Some((axis, n)) = menu else { return };
+        let anchor = match axis {
+            TableAxis::Col if n < cols => col_handle(n),
+            TableAxis::Row if n < rows => row_handle(n),
+            _ => {
+                self.ui_table_menu = None;
+                return;
+            }
+        };
+        let mut close = false;
+        let popup = egui::Popup::new(EguiId::unique(("table-menu", &id)), ui.ctx().clone(), egui::PopupAnchor::from(anchor), ui.layer_id())
+            .open(true)
+            .width(180.0)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .kind(egui::PopupKind::Menu)
+            .layout(egui::Layout::top_down_justified(egui::Align::Min))
+            .style(egui::containers::menu::menu_style);
+        let set_width = self.rows[i].block.props.widths.get(n).is_some_and(|w| *w > 0.0);
+        let shown = popup.show(|ui| {
+            let item = |ui: &mut Ui, i: egui_material_icons::MaterialIcon, label: &str, enabled: bool| ui.add_enabled(enabled, egui::Button::new(format!("{}  {label}", i.codepoint)).frame_when_inactive(false).min_size(vec2(ui.available_width(), 0.0))).clicked();
+            let (count, cmd_at): (usize, &dyn Fn(usize, bool) -> Cmd) = match axis {
+                TableAxis::Row => (rows, &|at, insert| Cmd::TableRow { id: id.clone(), at, insert }),
+                TableAxis::Col => (cols, &|at, insert| Cmd::TableCol { id: id.clone(), at, insert }),
+            };
+            let names = match axis {
+                TableAxis::Row => [(ICON_ARROW_UPWARD, "Insert above"), (ICON_ARROW_DOWNWARD, "Insert below"), (ICON_NORTH, "Move up"), (ICON_SOUTH, "Move down"), (ICON_DELETE, "Delete row")],
+                TableAxis::Col => [(ICON_ARROW_BACK, "Insert left"), (ICON_ARROW_FORWARD, "Insert right"), (ICON_WEST, "Move left"), (ICON_EAST, "Move right"), (ICON_DELETE, "Delete column")],
+            };
+            let mut chosen = None;
+            if item(ui, names[0].0, names[0].1, true) {
+                chosen = Some(cmd_at(n, true));
+            }
+            if item(ui, names[1].0, names[1].1, true) {
+                chosen = Some(cmd_at(n + 1, true));
+            }
+            if item(ui, names[2].0, names[2].1, n > 0) {
+                chosen = Some(Cmd::TableMove { id: id.clone(), axis, from: n, to: n - 1 });
+            }
+            if item(ui, names[3].0, names[3].1, n + 1 < count) {
+                chosen = Some(Cmd::TableMove { id: id.clone(), axis, from: n, to: n + 1 });
+            }
+            ui.separator();
+            match axis {
+                TableAxis::Row => {
                     let mut h = header;
-                    if ui.checkbox(&mut h, small("Header row")).changed() {
-                        self.cmds.push(Cmd::TableHeader { id: id.clone(), on: h });
+                    if ui.checkbox(&mut h, "Header row").changed() {
+                        chosen = Some(Cmd::TableHeader { id: id.clone(), on: h });
                     }
-                });
-            } else if editable {
-                // Keep the space so the page doesn't jump when the controls appear.
-                ui.add_space(ui.spacing().interact_size.y);
+                }
+                TableAxis::Col => {
+                    if item(ui, ICON_FIT_SCREEN, "Fit to page", set_width) {
+                        chosen = Some(Cmd::TableWidth { id: id.clone(), col: n, width: 0.0 });
+                    }
+                }
+            }
+            ui.separator();
+            let delete = egui::RichText::new(format!("{}  {}", names[4].0.codepoint, names[4].1)).color(p.danger);
+            if ui.add_enabled(count > 1, egui::Button::new(delete).frame_when_inactive(false).min_size(vec2(ui.available_width(), 0.0))).clicked() {
+                chosen = Some(cmd_at(n, false));
+            }
+            if let Some(cmd) = chosen {
+                // The row or column moves with what it holds: its menu follows it.
+                if let Cmd::TableMove { to, .. } = &cmd {
+                    self.ui_table_menu = Some((id.clone(), axis, *to));
+                } else {
+                    close = true;
+                }
+                self.cmds.push(cmd);
             }
         });
+        if close || shown.is_some_and(|r| r.response.should_close()) {
+            self.ui_table_menu = None;
+        }
     }
 }
 

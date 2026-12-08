@@ -116,8 +116,19 @@ pub enum Cmd {
     TableRow { id: String, at: usize, insert: bool },
     TableCol { id: String, at: usize, insert: bool },
     TableHeader { id: String, on: bool },
+    /// A row or column moved to another place, its cells (and a column's width) with it.
+    TableMove { id: String, axis: TableAxis, from: usize, to: usize },
+    /// A column's width in points; 0 fits it to the page again.
+    TableWidth { id: String, col: usize, width: f32 },
     Undo,
     Redo,
+}
+
+/// A table's rows or columns, for their handles' menus.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TableAxis {
+    Row,
+    Col,
 }
 
 /// A remote person's cursor, as last reported.
@@ -278,6 +289,10 @@ pub struct PageEditor {
     /// An image being resized and its width so far.
     pub(crate) ui_resizing: Option<String>,
     pub(crate) ui_resize_width: Option<f32>,
+    /// A table row's or column's handle clicked: its menu is open.
+    pub(crate) ui_table_menu: Option<(String, TableAxis, usize)>,
+    /// A table column whose right edge is being dragged, and its width so far.
+    pub(crate) ui_table_resize: Option<(String, usize, f32)>,
     /// The download button of the file block drawn last, for a click on it while selected.
     pub(crate) ui_download: Option<(String, egui::Rect)>,
     /// Where a box selection started, from the top left of the scrolled page.
@@ -360,6 +375,8 @@ impl PageEditor {
             ui_pick_after: None,
             ui_resizing: None,
             ui_resize_width: None,
+            ui_table_menu: None,
+            ui_table_resize: None,
             ui_download: None,
             ui_marquee: None,
             ui_handle_pressed: None,
@@ -1011,6 +1028,17 @@ impl PageEditor {
             Cmd::TableHeader { id, on } => {
                 let mut txn = self.session.txn();
                 blocks.set_header(&mut txn, &id, on);
+            }
+            Cmd::TableMove { id, axis, from, to } => {
+                let mut txn = self.session.txn();
+                match axis {
+                    TableAxis::Row => blocks.table_move_row(&mut txn, &id, from, to),
+                    TableAxis::Col => blocks.table_move_col(&mut txn, &id, from, to),
+                }
+            }
+            Cmd::TableWidth { id, col, width } => {
+                let mut txn = self.session.txn();
+                blocks.set_column_width(&mut txn, &id, col, width);
             }
             Cmd::Undo => {
                 let before = (self.subpage_ids(), self.caret_text());
