@@ -15,6 +15,8 @@ import traceback
 import types
 from pathlib import Path
 
+import voice_device  # before torch
+
 KINDS = {
     # name: (code dir, config, weights, how English text is fed to the model)
     "bluearchive": ("bluearchive", "saved_model/config.json", "saved_model/model.pth", "katakana"),
@@ -68,7 +70,7 @@ def main(kind: str) -> None:
     from text.symbols import symbols as default_symbols
     from katakana import to_katakana
 
-    device = "cuda" if torch.cuda.is_available() else "cpu"
+    device = voice_device.pick()
     if "pqmf" in sys.modules:  # the Blue Archive copy of PQMF ignores its device argument (that Space ran on CPU only)
         pqmf = sys.modules["pqmf"].PQMF
         init = pqmf.__init__

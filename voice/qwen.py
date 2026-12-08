@@ -11,6 +11,8 @@ import os
 import sys
 import traceback
 
+import voice_device  # before torch
+
 MODEL = "Qwen/Qwen3-TTS-12Hz-1.7B-Base"
 # The Japanese transcript helps Japanese and Korean, but carries the reference's accent into Chinese.
 LANGUAGES = {"ja": ("Japanese", "icl"), "ko": ("Korean", "icl"), "zh": ("Chinese", "voice-only")}
@@ -24,8 +26,9 @@ def load():
     except ImportError as e:
         raise RuntimeError(f"Qwen3-TTS is unavailable ({e}). Follow the Qwen3-TTS setup in voice/README.md.") from e
 
-    cuda = torch.cuda.is_available()
-    return Qwen3TTSModel.from_pretrained(MODEL, device_map="cuda:0" if cuda else "cpu", dtype=torch.bfloat16 if cuda else torch.float32, attn_implementation="sdpa", local_files_only=True)
+    device = voice_device.pick()
+    dtype = {"cuda": torch.bfloat16, "mps": torch.float16}.get(device, torch.float32)
+    return Qwen3TTSModel.from_pretrained(MODEL, device_map="cuda:0" if device == "cuda" else device, dtype=dtype, attn_implementation="sdpa", local_files_only=True)
 
 
 def main() -> None:

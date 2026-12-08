@@ -17,6 +17,8 @@ import sys
 
 import numpy as np
 
+import voice_device  # before torch
+
 MODEL = os.environ.get("STUDY_STT_MODEL", "openai/whisper-small")
 
 
@@ -24,12 +26,12 @@ def load():
     import torch
     from transformers import pipeline
 
-    cuda = torch.cuda.is_available()
+    device = voice_device.pick()
     return pipeline(
         "automatic-speech-recognition",
         model=MODEL,
-        device=0 if cuda else -1,
-        torch_dtype=torch.float16 if cuda else torch.float32,
+        device=0 if device == "cuda" else device,
+        torch_dtype=voice_device.half(device),
         chunk_length_s=30,
     )
 

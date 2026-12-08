@@ -43,7 +43,7 @@ don't redistribute them or expose this server to the internet.
 In Notes, open **Settings → Voice** and choose **Set up**. It runs the steps below itself (on Windows, macOS and Linux), shows
 each one and writes their output to `voice-setup.log` in the Notes data folder: it uses `uv` from the computer or installs it
 into `voice/.uv/`, makes `.venv` with Python 3.11, installs PyTorch (the CUDA 12.8 build when `nvidia-smi` answers, else the
-CPU build, which works but is several times slower), `requirements.txt`, then Qwen3-TTS, and runs `download.py`. Until it
+standard build), `requirements.txt`, then Qwen3-TTS, and runs `download.py`. Until it
 finishes, `.venv/setup-unfinished` tells Notes the environment isn't ready; choosing **Try again** picks up where it stopped.
 
 By hand, from `voice/` (on Windows use `.venv/Scripts/python.exe` in place of `.venv/bin/python`):
@@ -66,6 +66,13 @@ uv pip install --python .venv/bin/python --no-deps qwen-tts==0.1.1 accelerate==1
 `download.py` installs the character models and caches the English models, Whisper and `Qwen/Qwen3-TTS-12Hz-1.7B-Base`, including its speech tokenizer. Qwen uses
 `HF_HUB_OFFLINE=1`. To check one character after setup, run `.venv/bin/python test_languages.py arona`.
 It runs English, Japanese, Korean, English again and Chinese, times synthesis across swaps, saves each language's WAV and prints what Whisper heard. To sample four different voices in English or Japanese, run `test_voices.py` or `test_voices.py ja` with the same Python.
+
+### Where the models run
+
+`voice_device.py` puts every model on an NVIDIA GPU (CUDA), else Apple silicon's GPU (MPS, in half precision, with the few
+operations Metal lacks on the CPU), else the CPU; `NOTES_VOICE_DEVICE=cuda|mps|cpu` picks one. On an M1 Pro, MPS reads a
+4-second English sentence in 11.5 s (CPU 17.4 s), Korean in 11.9 s (39.9 s) and Japanese in 7.8 s (21.2 s), with Whisper
+hearing the same words; a CPU-only machine works but is several times slower than that.
 
 ## Run
 

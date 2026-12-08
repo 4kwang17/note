@@ -19,6 +19,8 @@ import sys
 import traceback
 from pathlib import Path
 
+import voice_device  # before torch
+
 HERE = Path(__file__).resolve().parent
 SEED_VC = HERE / "models" / "seed-vc"
 
@@ -45,8 +47,8 @@ def main() -> None:
     from omegaconf import DictConfig
 
     logging.getLogger().setLevel(logging.WARNING)
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    dtype = torch.float16 if device.type == "cuda" else torch.float32
+    device = torch.device(voice_device.pick())
+    dtype = voice_device.half(device.type)
 
     kokoro = KPipeline(lang_code="a", repo_id="hexgrad/Kokoro-82M", device=device.type)
     vc = instantiate(DictConfig(yaml.safe_load(open("configs/v2/vc_wrapper.yaml", encoding="utf-8"))))
